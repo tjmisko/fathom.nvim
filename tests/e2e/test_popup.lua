@@ -148,6 +148,27 @@ T["should cycle the type backwards when <S-Tab> is pressed"] = function()
   eq(stored_type(), "note")
 end
 
+T["should move between the file's hunks with <C-n> and <C-p> when they are configured"] = function()
+  local lines = vim.fn.readfile(repo .. "/api.lua")
+  lines[5], lines[25] = "local x5 = 'changed'", "local x25 = 'changed'"
+  vim.fn.writefile(lines, repo .. "/api.lua")
+  child.lua([[
+    local km = require("review.config").get().keymaps
+    km.next_hunk, km.prev_hunk = "<C-n>", "<C-p>"
+  ]])
+  child.cmd("Review")
+  E.wait_ready("api.lua")
+  child.type_keys("1G", "<C-n>")
+  eq(child.fn.line("."), 5)
+  child.type_keys("<C-n>")
+  eq(child.fn.line("."), 15)
+  child.type_keys("<C-n>")
+  eq(child.fn.line("."), 25)
+  child.type_keys("<C-p>")
+  eq(child.fn.line("."), 15)
+  eq(child.lua_get([[vim.fn.maparg("<C-n>", "n", false, true).buffer]]), 1)
+end
+
 T["should default to an issue when the popup opens"] = function()
   open_popup()
   child.type_keys("broken", "<C-s>")

@@ -54,6 +54,8 @@ local M = {}
 ---@field readonly_toggle_reviewed string|false
 ---@field toggle_reviewed_stay string|false
 ---@field mark_reviewed_next string|false
+---@field next_hunk string|false
+---@field prev_hunk string|false
 
 ---@class ReviewCodediffConfig
 ---@field readonly boolean
@@ -81,6 +83,8 @@ M.defaults = {
     delete_comment = "<localleader>cd",
     edit_comment = "<localleader>ce",
     -- Navigation
+    next_hunk = false,
+    prev_hunk = false,
     next_comment = "]n",
     prev_comment = "[n",
     next_file = "<Tab>",
