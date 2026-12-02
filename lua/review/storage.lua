@@ -39,6 +39,14 @@ local function hash(str)
   return string.format("%x", h)
 end
 
+---Set REVIEW_STORE_DIR to keep a review's comments and marks in their own
+---directory, e.g. one per pull request.
+---@return string|nil
+local function store_dir()
+  local dir = vim.env.REVIEW_STORE_DIR
+  return (dir and dir ~= "") and dir or nil
+end
+
 ---@return string|nil project hash for the current repo, nil outside git
 local function project_hash()
   local git_root = get_git_root()
@@ -53,6 +61,9 @@ end
 ---review is closed (or :Review clear), which archives and clears them.
 ---@return string|nil
 function M.get_storage_path()
+  if store_dir() then
+    return store_dir() .. "/comments.json"
+  end
   local h = project_hash()
   if not h then
     return nil
@@ -64,6 +75,9 @@ end
 ---cached git root: this is looked up on every explorer render.
 ---@return string|nil
 function M.reviewed_path()
+  if store_dir() then
+    return store_dir() .. "/reviewed.json"
+  end
   local root = require("review.utils").git_root()
   return root and string.format("%s/%s.reviewed.json", data_dir, hash(root))
 end
@@ -71,6 +85,9 @@ end
 ---Where releases before the per-repo store kept the current branch's comments.
 ---@return string|nil
 function M.legacy_storage_path()
+  if store_dir() then
+    return nil
+  end
   local h = project_hash()
   local branch = M.git_branch()
   if not h or not branch then
@@ -94,7 +111,7 @@ function M.archive()
   end
   local dir = M.archive_dir()
   pcall(vim.fn.mkdir, dir, "p")
-  local h = vim.fn.fnamemodify(path, ":t:r")
+  local h = store_dir() and vim.fn.fnamemodify(store_dir(), ":t") or vim.fn.fnamemodify(path, ":t:r")
   local target = string.format("%s/%s-%s.json", dir, h, os.date("%Y%m%d-%H%M%S"))
   local n = 1
   while vim.fn.filereadable(target) == 1 do
@@ -102,6 +119,10 @@ function M.archive()
     n = n + 1
   end
   if os.rename(path, target) then
+    return target
+  end
+  -- rename fails across filesystems
+  if vim.fn.writefile(vim.fn.readfile(path, "b"), target, "b") == 0 and os.remove(path) then
     return target
   end
   return nil

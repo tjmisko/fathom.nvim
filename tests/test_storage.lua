@@ -34,6 +34,39 @@ T["get_storage_path"]["legacy path carried the branch name"] = function()
   expect_match(legacy, "/review/%x+%-" .. vim.pesc(safe_branch) .. "%.json$")
 end
 
+T["store dir"] = MiniTest.new_set({
+  hooks = {
+    post_case = function()
+      vim.env.REVIEW_STORE_DIR = nil
+    end,
+  },
+})
+
+T["store dir"]["should keep comments and marks in REVIEW_STORE_DIR when it is set"] = function()
+  local dir = vim.fn.tempname() .. "/pr-12"
+  vim.env.REVIEW_STORE_DIR = dir
+  eq(storage.get_storage_path(), dir .. "/comments.json")
+  eq(storage.reviewed_path(), dir .. "/reviewed.json")
+  eq(storage.legacy_storage_path(), nil)
+
+  storage.save({ { id = "1", text = "x" } })
+  storage.save_reviewed({ ["aaa bbb a.lua"] = 1 })
+  eq(vim.fn.filereadable(dir .. "/comments.json"), 1)
+  eq(storage.load()[1].text, "x")
+  eq(vim.tbl_count(storage.load_reviewed()), 1)
+
+  local archived = storage.archive()
+  expect_match(archived, "/archive/pr%-12%-%d+%-%d+%.json$")
+  eq(vim.fn.filereadable(dir .. "/comments.json"), 0)
+  os.remove(archived)
+  vim.fn.delete(dir, "rf")
+end
+
+T["store dir"]["should use the per-repo store when REVIEW_STORE_DIR is empty"] = function()
+  vim.env.REVIEW_STORE_DIR = ""
+  expect_match(storage.get_storage_path(), "/review/%x+%.json$")
+end
+
 T["reviewed"] = MiniTest.new_set()
 
 T["reviewed"]["round-trips the marks and clear removes them"] = function()
