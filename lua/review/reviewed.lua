@@ -315,11 +315,93 @@ function M.reset()
   end
 end
 
-local wrapper = nil
+local file_wrapper, group_wrapper = nil, nil
 
----Show a check mark on reviewed rows of codediff's file panel. codediff reads
----the formatter on every render, and its setup replaces the options table,
----so this runs again on each review session.
+local function current_explorer()
+  local tabpage = hooks.get_current_tabpage()
+  return tabpage and hooks.get_explorer(tabpage)
+end
+
+---`+1 ~2 -1` hunk counts, colored like gitsigns.
+local function hunk_segments(counts)
+  local segments = {}
+  for _, part in ipairs({ { "added", "+", "Added" }, { "changed", "~", "Changed" }, { "removed", "-", "Removed" } }) do
+    local n = counts[part[1]]
+    if n > 0 then
+      table.insert(segments, { text = part[2] .. n .. " ", hl = part[3] })
+    end
+  end
+  return segments
+end
+
+---@param text string
+local function winbar_escape(text)
+  return (text:gsub("%%", "%%%%"))
+end
+
+-- Group rows of the render in progress, pinned together once it ends.
+local pending_groups = nil
+
+---Pin the group headers in the panel's winbar, with reviewed / total on the
+---right above the check marks.
+local function set_winbar(explorer, groups)
+  if not (explorer.winid and vim.api.nvim_win_is_valid(explorer.winid)) then
+    return
+  end
+  local parts, checked, total = {}, 0, 0
+  for _, group in ipairs(groups) do
+    if #group.files > 0 or #groups == 1 then
+      for _, region in ipairs(group.layout.left or {}) do
+        for _, segment in ipairs(region.segments or {}) do
+          table.insert(parts, "%#" .. (segment.hl or "WinBar") .. "#" .. winbar_escape(segment.text))
+        end
+      end
+    end
+    for _, file in ipairs(group.files) do
+      total = total + 1
+      if M.is_reviewed(explorer, file) then
+        checked = checked + 1
+      end
+    end
+  end
+  -- After the check mark come a space, the status letter and its margin
+  local ok, cfg = pcall(require, "codediff.config")
+  local margin = ok and cfg.options.explorer.status_right_margin or 1
+  table.insert(parts, "%=%#ReviewReviewed#" .. checked .. "/" .. total .. "%#WinBar#" .. string.rep(" ", 2 + margin))
+  local winbar = table.concat(parts)
+  -- Setting it re-renders the panel, which comes back here
+  if vim.wo[explorer.winid].winbar ~= winbar then
+    vim.wo[explorer.winid].winbar = winbar
+  end
+end
+
+---@param explorer table
+---@param name string the group's name
+---@param layout table the group row's layout
+---@param files table[]
+local function pin_group(explorer, name, layout, files)
+  if not pending_groups then
+    pending_groups = {}
+    vim.schedule(function()
+      local groups = pending_groups
+      pending_groups = nil
+      set_winbar(explorer, groups)
+    end)
+  end
+  -- Several renders can run before the winbar is set; keep each group once
+  for _, group in ipairs(pending_groups) do
+    if group.name == name then
+      group.layout, group.files = layout, files
+      return
+    end
+  end
+  table.insert(pending_groups, { name = name, layout = layout, files = files })
+end
+
+---Show hunk counts and a check mark on reviewed rows of codediff's file panel,
+---and pin the group header above it. codediff reads the formatters on every
+---render, and its setup replaces the options table, so this runs again on
+---each review session.
 local function install_formatter()
   local ok_cfg, cfg = pcall(require, "codediff.config")
   local ok_defaults, defaults = pcall(require, "codediff.ui.explorer.formatters")
@@ -328,21 +410,38 @@ local function install_formatter()
   end
   local formatters = cfg.options.explorer.formatters or {}
   cfg.options.explorer.formatters = formatters
-  if wrapper and formatters.file == wrapper then
-    return
-  end
-  local inner = formatters.file or defaults.file
-  wrapper = function(ctx)
-    local layout = inner(ctx)
-    local tabpage = hooks.get_current_tabpage()
-    local explorer = tabpage and hooks.get_explorer(tabpage)
-    if explorer and M.is_reviewed(explorer, ctx) then
+  if not file_wrapper or formatters.file ~= file_wrapper then
+    local inner = formatters.file or defaults.file
+    file_wrapper = function(ctx)
+      local layout = inner(ctx)
+      local explorer = current_explorer()
+      if not explorer then
+        return layout
+      end
       layout = vim.tbl_extend("force", {}, layout)
-      layout.right = { { segments = { { text = "✓ ", hl = "ReviewReviewed" } } }, unpack(layout.right or {}) }
+      local mark = M.is_reviewed(explorer, ctx) and "✓ " or "  "
+      local right = { { segments = { { text = mark, hl = "ReviewReviewed" } } } }
+      local counts = require("review.hunks").for_file(explorer, ctx)
+      if counts then
+        table.insert(right, 1, { segments = hunk_segments(counts), truncate_priority = 3 })
+      end
+      layout.right = vim.list_extend(right, layout.right or {})
+      return layout
     end
-    return layout
+    formatters.file = file_wrapper
   end
-  formatters.file = wrapper
+  if not group_wrapper or formatters.group ~= group_wrapper then
+    local inner = formatters.group or defaults.group
+    group_wrapper = function(ctx)
+      local layout = inner(ctx)
+      local explorer = current_explorer()
+      if explorer then
+        pin_group(explorer, ctx.name, layout, ctx.files or {})
+      end
+      return layout
+    end
+    formatters.group = group_wrapper
+  end
 end
 
 ---The review's file for a buffer on disk, or nil.
@@ -400,15 +499,16 @@ local function carry_marks_on_write(tabpage)
 end
 
 ---Hook into a review session. The explorer has already rendered once without
----the formatter, so redraw it when there are marks to show.
+---the formatters, so redraw it.
 ---@param tabpage number
 function M.attach(tabpage)
   install_formatter()
   carry_marks_on_write(tabpage)
   local explorer = hooks.get_explorer(tabpage)
-  if explorer and next(get_marks()) ~= nil then
-    redraw(explorer)
+  if not explorer then
+    return
   end
+  redraw(explorer)
 end
 
 return M
