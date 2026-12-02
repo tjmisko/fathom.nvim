@@ -29,7 +29,7 @@ T["generate_markdown"]["includes file and comment in output"] = function()
   local default_header = table.concat({
     "I reviewed your code and have the following comments. Please address them.",
     "",
-    "Comment types: ISSUE (problems to fix), SUGGESTION (improvements), NOTE (observations), PRAISE (positive feedback)",
+    "Comment types: ISSUE (problems to fix), SUGGESTION (improvements), QUESTION (please answer), NOTE (observations)",
     "Lines prefixed with ~ refer to the old (left) side of the diff.",
   }, "\n")
   eq(md:sub(1, #default_header), default_header)

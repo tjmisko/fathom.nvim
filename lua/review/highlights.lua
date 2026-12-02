@@ -6,6 +6,7 @@ function M.setup()
     ReviewSuggestion = "DiagnosticHint",
     ReviewIssue = "DiagnosticWarn",
     ReviewPraise = "DiagnosticOk",
+    ReviewQuestion = "Statement",
     ReviewSign = "Comment",
     ReviewVirtText = "Comment",
     ReviewPickerHash = "Identifier",
@@ -23,6 +24,7 @@ function M.setup()
   vim.api.nvim_set_hl(0, "ReviewSuggestionLine", { bg = "#152015", underline = false, default = true })
   vim.api.nvim_set_hl(0, "ReviewIssueLine", { bg = "#28250d", underline = false, default = true })
   vim.api.nvim_set_hl(0, "ReviewPraiseLine", { bg = "#15152a", underline = false, default = true })
+  vim.api.nvim_set_hl(0, "ReviewQuestionLine", { bg = "#22152a", underline = false, default = true })
 
   vim.fn.sign_define("ReviewComment", {
     text = "●",

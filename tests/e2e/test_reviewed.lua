@@ -123,6 +123,62 @@ T["a mark drops when the file changes"] = function()
   eq(reviewed_rows(), "b.lua")
 end
 
+---The explorer window's winbar, evaluated.
+local function winbar_text()
+  return child.lua_get([[(function()
+    local e = require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
+    return vim.api.nvim_eval_statusline(vim.wo[e.winid].winbar, { winid = e.winid, use_winbar = true }).str
+  end)()]])
+end
+
+T["should pin the reviewed count in the panel's winbar when a file is marked"] = function()
+  open_review()
+  E.wait_for(string.format([[(%s):find("0/3", 1, true) ~= nil]], "vim.wo[require('review.hooks').get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar"), "0/3")
+  child.type_keys("r")
+  E.wait_ready("b.lua")
+  E.wait_for(string.format([[(%s):find("1/3", 1, true) ~= nil]], "vim.wo[require('review.hooks').get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar"), "1/3")
+  expect_match(winbar_text(), "^ Changes .*1/3   $")
+end
+
+T["should keep the winbar header visible when the panel scrolls"] = function()
+  open_review()
+  child.lua([[(function()
+    local e = require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
+    vim.api.nvim_win_call(e.winid, function() vim.fn.winrestview({ topline = 3 }) end)
+  end)()]])
+  expect_match(winbar_text(), "0/3")
+end
+
+T["should show each file's hunk counts on its row when the file has changes"] = function()
+  vim.fn.writefile({ "local M = { x = 1 }", "", "return M", "", "-- end" }, repo .. "/c.lua")
+  open_review()
+  -- a.lua: one added hunk; c.lua: one changed line and lines added at the end
+  E.wait_for(string.format([[(%s):find("+1", 1, true) ~= nil]], E.EXPLORER_TEXT), "hunk counts")
+  expect_match(row("a.lua"), "%+1  ")
+  expect_match(row("c.lua"), "%+1 ~1  ")
+  local a_col = row("a.lua"):find("+1", 1, true)
+  eq(row("b.lua"):find("+1", 1, true), a_col)
+end
+
+T["should open the first unreviewed file when a review with marks is resumed"] = function()
+  open_review()
+  child.type_keys("r") -- marks a.lua
+  E.wait_ready("b.lua")
+  child.cmd("tabclose")
+  child.lua([[require("review.hooks").on_session_closed()]])
+  child.cmd("Review")
+  E.wait_ready("b.lua")
+  eq(child.lua_get([[require("review.hooks").get_cursor_position()]]), "b.lua")
+end
+
+T["should open the first file when a resumed review has no marks"] = function()
+  open_review()
+  child.cmd("tabclose")
+  child.lua([[require("review.hooks").on_session_closed()]])
+  child.cmd("Review")
+  E.wait_ready("a.lua")
+end
+
 T["r on the last file says all files are reviewed, and :Review clear drops the marks"] = function()
   open_review()
   child.type_keys("r")
@@ -156,7 +212,8 @@ T["marks persist across restarts"] = function()
   child.type_keys("r")
   E.wait_ready("b.lua")
   E.restart(repo)
-  open_review()
+  child.cmd("Review")
+  E.wait_ready("b.lua") -- resumes on the first unreviewed file
   E.wait_for(string.format([[(%s):find("✓", 1, true) ~= nil]], E.EXPLORER_TEXT), "check mark after restart")
   eq(reviewed_rows(), "a.lua")
 end

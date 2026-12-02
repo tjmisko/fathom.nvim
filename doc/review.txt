@@ -311,7 +311,7 @@ them, set them after you call setup() or in a |ColorScheme| autocommand.
 The export is a header and a numbered markdown list: >markdown
     I reviewed your code and have the following comments. Please address them.
 
-    Comment types: ISSUE (problems to fix), SUGGESTION (improvements), NOTE (observations), PRAISE (positive feedback)
+    Comment types: ISSUE (problems to fix), SUGGESTION (improvements), QUESTION (please answer), NOTE (observations)
     Lines prefixed with ~ refer to the old (left) side of the diff.
 
     1. **[ISSUE]** `src/api.ts:23` - This endpoint does not handle errors

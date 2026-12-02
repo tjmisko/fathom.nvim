@@ -63,7 +63,7 @@ T["adds a note on the current line of a plain buffer"] = function()
   child.cmd("edit api.lua")
   child.type_keys("3G")
   add_note_here("plain note")
-  eq(summary(), "note@api.lua:3")
+  eq(summary(), "issue@api.lua:3")
   E.wait_for([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("review"), 0, -1, {}) >= 1]], "note rendered")
 end
 
@@ -73,7 +73,7 @@ T["adds a range note from a visual selection"] = function()
   E.wait_for(E.IN_POPUP, "popup")
   child.type_keys("range note", "<C-s>")
   E.wait_for([[require("review.store").count() == 1]], "note stored")
-  eq(summary(), "note@utils.lua:1-3")
+  eq(summary(), "issue@utils.lua:1-3")
 end
 
 T["renders notes when the file is opened again"] = function()
@@ -95,7 +95,7 @@ T["notes appear in the review and in the export"] = function()
   E.wait_for([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("review"), 0, -1, {}) >= 1]], "note on the diff pane")
   child.type_keys("C")
   E.wait_for([[vim.bo.filetype == "markdown"]], "preview")
-  expect_match(child.fn.getreg("+"), "%*%*%[NOTE%]%*%* `api%.lua:4` %- seen from the diff too")
+  expect_match(child.fn.getreg("+"), "%*%*%[ISSUE%]%*%* `api%.lua:4` %- seen from the diff too")
 end
 
 T["edits and deletes the note at the cursor"] = function()

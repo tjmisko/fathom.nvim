@@ -54,7 +54,7 @@ local function selected_hl(type_hl)
   return name
 end
 
----@param initial_type? "note"|"suggestion"|"issue"|"praise"
+---@param initial_type? "note"|"suggestion"|"issue"|"praise"|"question"
 ---@param initial_text? string
 ---@param callback fun(comment_type: string|nil, text: string|nil)
 function M.open(initial_type, initial_text, callback)
@@ -80,7 +80,7 @@ function M.open(initial_type, initial_text, callback)
   end
 
   local cfg = config.get()
-  local type_keys = { "note", "suggestion", "issue", "praise" }
+  local type_keys = cfg.comment_order
   local current_type_idx = 1
 
 
@@ -253,6 +253,8 @@ function M.open(initial_type, initial_text, callback)
   vim.api.nvim_set_current_win(text_popup.winid)
   -- Set after focusing so FileType autocmds (setlocal spell...) apply to this window
   vim.bo[text_popup.bufnr].filetype = "markdown"
+  vim.wo[text_popup.winid].wrap = true
+  vim.wo[text_popup.winid].linebreak = true
   vim.cmd("startinsert")
 
   local km = cfg.keymaps
