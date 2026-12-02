@@ -160,6 +160,11 @@ are optional. The example shows the default values.
         readonly = true,
       },
 
+      focus = {
+        enabled = false,  -- Core files first, then Peripheral
+        file = nil,       -- nil reads $REVIEW_FOCUS_FILE
+      },
+
       branch = {
         base = nil,
         pick_base = false,
