@@ -148,14 +148,15 @@ T["#38 closing the review restores modifiable on the working-tree buffer"] = fun
   eq(child.lua_get([[vim.bo.readonly]]), false)
 end
 
-T["#40 popup title shows the configured submit key"] = function()
+T["should show no key hints in the popup titles when a submit key is configured"] = function()
   child.lua([[require("review.config").setup({ keymaps = { popup_submit = "<C-CR>" } })]])
   open_review()
   child.type_keys("3G", "i")
   wait_for(IN_POPUP, "popup")
   local screen = table.concat(vim.tbl_map(function(line) return table.concat(line) end, child.get_screenshot().text), "\n")
-  expect_match(screen, "Comment (C-CR: submit)", true)
-  expect_no_match(screen, "C-s: submit", true)
+  expect_match(screen, " Comment ", true)
+  expect_no_match(screen, "submit", true)
+  expect_no_match(screen, "TAB", true)
 end
 
 return T

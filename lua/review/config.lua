@@ -48,6 +48,7 @@ local M = {}
 ---@field popup_cancel string|false
 ---@field show_help string|false
 ---@field popup_cycle_type string|false
+---@field popup_cycle_type_prev string|false
 ---@field toggle_reviewed string|false
 ---@field readonly_toggle_reviewed string|false
 ---@field toggle_reviewed_stay string|false
@@ -103,6 +104,7 @@ M.defaults = {
     popup_submit = "<C-s>",
     popup_cancel = "q",
     popup_cycle_type = "<Tab>",
+    popup_cycle_type_prev = "<S-Tab>",
   },
   branch = {
     base = nil, -- automatic base for :Review branch; nil detects origin/HEAD, main, or master
