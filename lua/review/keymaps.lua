@@ -114,6 +114,8 @@ local function show_help()
   entry("next_comment", "Next comment", nav_entries)
   entry("prev_comment", "Previous comment", nav_entries)
   entry(readonly and "readonly_toggle_reviewed" or "toggle_reviewed", "Mark file reviewed, go to next", nav_entries)
+  entry("toggle_reviewed_stay", "Toggle file reviewed", nav_entries)
+  entry("mark_reviewed_next", "Mark file reviewed, go to next unreviewed", nav_entries)
   entry("next_file", "Next unreviewed file", nav_entries)
   entry("prev_file", "Previous unreviewed file", nav_entries)
   local ok_cd, cd_config = pcall(require, "codediff.config")
@@ -256,6 +258,19 @@ local function set_buffer_keymaps(bufnr)
     end
   end
 
+  set(km.toggle_reviewed_stay, function()
+    local explorer_obj = hooks.get_explorer(vim.api.nvim_get_current_tabpage())
+    if explorer_obj then
+      reviewed.toggle_current(explorer_obj, { stay = true })
+    end
+  end, "Toggle file reviewed")
+  set(km.mark_reviewed_next, function()
+    local explorer_obj = hooks.get_explorer(vim.api.nvim_get_current_tabpage())
+    if explorer_obj and reviewed.toggle_current(explorer_obj, { mark_only = true }) then
+      vim.defer_fn(jump_to_first_hunk, 100)
+    end
+  end, "Mark file reviewed, go to next unreviewed")
+
   if readonly then
     -- READONLY MODE: Full review keymaps
     set(km.readonly_add, function() comments.add_with_menu() end, "Add comment (pick type)")
@@ -305,6 +320,43 @@ local function set_buffer_keymaps(bufnr)
   keymapped_buffers[bufnr] = mapped
 end
 
+---The file on the explorer row under the cursor, or nil on a group or directory row.
+---@param explorer table
+---@return table|nil
+local function explorer_cursor_file(explorer)
+  local node = explorer.tree:get_node()
+  if not node or not node.data or not node.data.path or node.data.type == "group" or node.data.type == "directory" then
+    return nil
+  end
+  return node.data
+end
+
+---Reviewed marks on the file panel act on the row under the cursor.
+---@param explorer table
+local function set_explorer_keymaps(explorer)
+  local bufnr = explorer.bufnr
+  if not (bufnr and vim.api.nvim_buf_is_valid(bufnr)) then return end
+  clear_buffer_keymaps(bufnr)
+
+  local km = config.get().keymaps
+  local mapped = {}
+  local function set(lhs, opts, desc)
+    if not is_enabled(lhs) then return end
+    vim.keymap.set("n", lhs, function()
+      local file = explorer_cursor_file(explorer)
+      if file then
+        reviewed.toggle_current(explorer, vim.tbl_extend("force", opts, { file = file }))
+      end
+    end, { buffer = bufnr, noremap = true, silent = true, nowait = true, desc = desc })
+    table.insert(mapped, { "n", lhs })
+  end
+
+  set(km.toggle_reviewed_stay, { stay = true }, "Toggle file reviewed")
+  set(km.mark_reviewed_next, { mark_only = true }, "Mark file reviewed, go to next unreviewed")
+
+  keymapped_buffers[bufnr] = mapped
+end
+
 -- Autocmd group for keymaps
 local augroup = nil
 
@@ -335,6 +387,11 @@ function M.setup_keymaps(tabpage)
     if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
       set_buffer_keymaps(bufnr)
     end
+  end
+
+  local explorer_obj = hooks.get_explorer(tabpage)
+  if explorer_obj then
+    set_explorer_keymaps(explorer_obj)
   end
 
   -- Set up autocmd to apply keymaps only on codediff diff buffers

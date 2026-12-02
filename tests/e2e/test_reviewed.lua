@@ -161,6 +161,94 @@ T["marks persist across restarts"] = function()
   eq(reviewed_rows(), "a.lua")
 end
 
+local function map_toggles()
+  child.lua([[
+    local km = require("review.config").get().keymaps
+    km.toggle_reviewed_stay = "<Space><Space>"
+    km.mark_reviewed_next = "<C-CR>"
+  ]])
+end
+
+---Focus the file panel with its cursor on the row for `name`.
+local function focus_explorer_row(name)
+  child.lua(string.format([[
+    local e = require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
+    vim.api.nvim_set_current_win(e.winid)
+    for line, text in ipairs(vim.api.nvim_buf_get_lines(e.bufnr, 0, -1, false)) do
+      if text:find(%q, 1, true) then
+        vim.api.nvim_win_set_cursor(e.winid, { line, 0 })
+        return
+      end
+    end
+    error("no explorer row for " .. %q)
+  ]], name, name))
+end
+
+local OPEN_FILE = [[require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).data.current_file_path]]
+
+local function open_file()
+  return child.lua_get(OPEN_FILE)
+end
+
+T["should toggle the open file and stay on it when toggle_reviewed_stay is pressed in a diff pane"] = function()
+  map_toggles()
+  open_review()
+  child.type_keys("<Space><Space>")
+  E.wait_for(string.format([[(%s):find("✓", 1, true) ~= nil]], E.EXPLORER_TEXT), "check mark")
+  eq(reviewed_rows(), "a.lua")
+  eq(open_file(), "a.lua")
+
+  child.type_keys("<Space><Space>")
+  E.wait_for(string.format([[(%s):find("✓", 1, true) == nil]], E.EXPLORER_TEXT), "check mark gone")
+  eq(open_file(), "a.lua")
+end
+
+T["should never unmark and should move to the next unreviewed file when mark_reviewed_next is pressed"] = function()
+  map_toggles()
+  open_review()
+  child.type_keys("<C-CR>")
+  E.wait_ready("b.lua")
+  eq(reviewed_rows(), "a.lua")
+
+  child.type_keys("[f") -- back to the reviewed a.lua
+  E.wait_ready("a.lua")
+  child.type_keys("<C-CR>")
+  E.wait_ready("b.lua")
+  eq(reviewed_rows(), "a.lua")
+end
+
+T["should toggle the row under the cursor and keep the open file when toggle_reviewed_stay is pressed in the file panel"] = function()
+  map_toggles()
+  open_review()
+  focus_explorer_row("c.lua")
+  child.type_keys("<Space><Space>")
+  E.wait_for(string.format([[(%s):find("✓", 1, true) ~= nil]], E.EXPLORER_TEXT), "check mark")
+  eq(reviewed_rows(), "c.lua")
+  eq(open_file(), "a.lua")
+
+  child.type_keys("<Space><Space>")
+  E.wait_for(string.format([[(%s):find("✓", 1, true) == nil]], E.EXPLORER_TEXT), "check mark gone")
+end
+
+T["should ignore group rows when toggle_reviewed_stay is pressed on them in the file panel"] = function()
+  map_toggles()
+  open_review()
+  focus_explorer_row("Changes")
+  child.type_keys("<Space><Space>")
+  vim.uv.sleep(200)
+  eq(reviewed_rows(), "")
+  eq(child.lua_get([[vim.tbl_count(require("review.storage").load_reviewed())]]), 0)
+end
+
+T["should mark the row under the cursor and open the next unreviewed file after it when mark_reviewed_next is pressed in the file panel"] = function()
+  map_toggles()
+  open_review()
+  focus_explorer_row("b.lua")
+  child.type_keys("<C-CR>")
+  E.wait_for(OPEN_FILE .. [[ == "c.lua"]], "c.lua open")
+  eq(reviewed_rows(), "b.lua")
+end
+
 -- Revision mode: the old side comes from the base commit and the new side from
 -- the target commit or the working tree.
 local function make_branch_repo()

@@ -202,14 +202,17 @@ local function select(explorer, file)
   end
 end
 
-local function current_index(explorer, files)
-  local data = explorer.data
+local function index_of(files, path, group)
   for i, file in ipairs(files) do
-    if file.path == data.current_file_path and file.group == data.current_file_group then
+    if file.path == path and file.group == group then
       return i
     end
   end
   return nil
+end
+
+local function current_index(explorer, files)
+  return index_of(files, explorer.data.current_file_path, explorer.data.current_file_group)
 end
 
 local function progress(explorer, files)
@@ -227,8 +230,9 @@ end
 ---navigation.
 ---@param explorer table
 ---@param direction "next"|"prev"
+---@param from? { path: string, group: string } start here instead of the open file
 ---@return boolean handled, boolean moved
-function M.skip_to_unreviewed(explorer, direction)
+function M.skip_to_unreviewed(explorer, direction, from)
   if not explorer.data.git_root then
     return false, false
   end
@@ -246,7 +250,7 @@ function M.skip_to_unreviewed(explorer, direction)
 
   local n = #files
   local step = direction == "prev" and -1 or 1
-  local cur = current_index(explorer, files)
+  local cur = from and index_of(files, from.path, from.group) or current_index(explorer, files)
   local start = cur or (step == 1 and 0 or n + 1)
   for k = 1, cur and n - 1 or n do
     local i = (start - 1 + step * k) % n + 1
@@ -267,15 +271,17 @@ end
 ---Mark the current file as reviewed and go to the next unreviewed one, or
 ---unmark it when it is already reviewed.
 ---@param explorer table
+---@param opts? { file?: table, stay?: boolean, mark_only?: boolean }
 ---@return boolean moved
-function M.toggle_current(explorer)
+function M.toggle_current(explorer, opts)
+  opts = opts or {}
   if not explorer.data.git_root then
     notify("Marking files as reviewed needs a git repository", vim.log.levels.WARN)
     return false
   end
   local files = visible_files(explorer)
   local cur = current_index(explorer, files)
-  local file = cur and files[cur] or explorer.data.current_selection
+  local file = opts.file or (cur and files[cur]) or explorer.data.current_selection
   if not file then
     return false
   end
@@ -285,7 +291,18 @@ function M.toggle_current(explorer)
     return false
   end
 
+  local function advance()
+    if opts.stay then
+      return false
+    end
+    local _, moved = M.skip_to_unreviewed(explorer, "next", file)
+    return moved
+  end
+
   local all = get_marks()
+  if all[key] and opts.mark_only then
+    return advance()
+  end
   if all[key] then
     all[key] = nil
     save(explorer, all)
@@ -298,8 +315,7 @@ function M.toggle_current(explorer)
   save(explorer, all)
   redraw(explorer)
   notify(string.format("Reviewed %s (%d/%d)", file.path, progress(explorer, files)))
-  local _, moved = M.skip_to_unreviewed(explorer, "next")
-  return moved
+  return advance()
 end
 
 ---Forget all marks (the sidecar file is removed with the comment store).

@@ -50,6 +50,8 @@ local M = {}
 ---@field popup_cycle_type string|false
 ---@field toggle_reviewed string|false
 ---@field readonly_toggle_reviewed string|false
+---@field toggle_reviewed_stay string|false
+---@field mark_reviewed_next string|false
 
 ---@class ReviewCodediffConfig
 ---@field readonly boolean
@@ -92,6 +94,9 @@ M.defaults = {
     readonly_edit = "e",
     readonly_add_file = "F",
     readonly_toggle_reviewed = "r",
+    -- Both modes and the file panel (off by default)
+    toggle_reviewed_stay = false,
+    mark_reviewed_next = false,
     -- Help
     show_help = "?",
     -- Popup keymaps
