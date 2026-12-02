@@ -345,11 +345,66 @@ local function install_formatter()
   formatters.file = wrapper
 end
 
+---The review's file for a buffer on disk, or nil.
+local function file_for_buffer(explorer, bufnr)
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  for _, file in ipairs(visible_files(explorer)) do
+    if name == explorer.data.git_root .. "/" .. file.path then
+      return file
+    end
+  end
+  return nil
+end
+
+local writes_group = vim.api.nvim_create_augroup("review_reviewed_writes", { clear = true })
+
+---Your own edits keep a file's mark: writing a reviewed file marks its new
+---contents. Changes from anywhere else still drop the mark.
+---@param tabpage number
+local function carry_marks_on_write(tabpage)
+  vim.api.nvim_clear_autocmds({ group = writes_group })
+  local carried = {}
+  vim.api.nvim_create_autocmd("BufWritePre", {
+    group = writes_group,
+    callback = function(args)
+      local explorer = hooks.get_explorer(tabpage)
+      if not (explorer and explorer.data.git_root) then
+        return
+      end
+      local file = file_for_buffer(explorer, args.buf)
+      if file and M.is_reviewed(explorer, file) then
+        carried[args.buf] = file
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd("BufWritePost", {
+    group = writes_group,
+    callback = function(args)
+      local file = carried[args.buf]
+      carried[args.buf] = nil
+      local explorer = hooks.get_explorer(tabpage)
+      if not (file and explorer) then
+        return
+      end
+      memo = nil -- the keys from before the write are stale
+      local key = keys_for(explorer)[file.group .. "\0" .. file.path]
+      if not key then
+        return
+      end
+      local all = get_marks()
+      all[key] = os.time()
+      save(explorer, all)
+      redraw(explorer)
+    end,
+  })
+end
+
 ---Hook into a review session. The explorer has already rendered once without
 ---the formatter, so redraw it when there are marks to show.
 ---@param tabpage number
 function M.attach(tabpage)
   install_formatter()
+  carry_marks_on_write(tabpage)
   local explorer = hooks.get_explorer(tabpage)
   if explorer and next(get_marks()) ~= nil then
     redraw(explorer)

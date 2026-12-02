@@ -279,6 +279,74 @@ T["should keep working on each file and print nothing when mark_reviewed_next is
   eq(child.lua_get([[vim.trim(vim.fn.execute("messages"))]]), "")
 end
 
+local function editable()
+  child.lua([[require("review.config").get().codediff.readonly = false]])
+end
+
+local function open_editable_review()
+  child.cmd("Review")
+  E.wait_for([[require("review.hooks").get_cursor_position() == "a.lua"]], "a.lua open", 15000)
+  E.wait_for([[vim.bo.modifiable and vim.fn.maparg("<Space><Space>", "n") ~= ""]], "editable right pane", 15000)
+end
+
+local function mark_count()
+  return child.lua_get([[vim.tbl_count(require("review.storage").load_reviewed())]])
+end
+
+T["should keep the mark when a reviewed file is edited and written in the review"] = function()
+  map_toggles()
+  editable()
+  open_editable_review()
+  child.type_keys("<Space><Space>")
+  E.wait_for(string.format([[(%s):find("✓", 1, true) ~= nil]], E.EXPLORER_TEXT), "check mark")
+
+  child.type_keys("ggI-- tidy ", "<Esc>", ":w<CR>")
+  E.wait_for([[vim.fn.readfile("a.lua")[1]:find("tidy", 1, true) ~= nil]], "file written")
+  child.lua([[require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).tree:render()]])
+  eq(reviewed_rows(), "a.lua")
+  eq(mark_count(), 1)
+end
+
+T["should leave an unreviewed file unreviewed when it is edited and written"] = function()
+  map_toggles()
+  editable()
+  open_editable_review()
+  child.type_keys("ggI-- tidy ", "<Esc>", ":w<CR>")
+  E.wait_for([[vim.fn.readfile("a.lua")[1]:find("tidy", 1, true) ~= nil]], "file written")
+  eq(reviewed_rows(), "")
+  eq(mark_count(), 0)
+end
+
+T["should keep the mark on own edits when reviewing the checked-out branch against its base"] = function()
+  vim.fn.delete(repo, "rf")
+  repo = E.tempdir()
+  E.git(repo, "init", "-q", "--initial-branch=main")
+  for _, name in ipairs(FILES) do
+    vim.fn.writefile({ "local M = {}", "", "return M" }, repo .. "/" .. name)
+  end
+  E.git(repo, "add", ".")
+  E.git(repo, "commit", "-q", "-m", "base")
+  E.git(repo, "checkout", "-q", "-b", "feature")
+  for _, name in ipairs(FILES) do
+    vim.fn.writefile({ "local M = {}", "", "M.x = 2", "", "return M" }, repo .. "/" .. name)
+  end
+  E.git(repo, "commit", "-q", "-am", "feature work")
+  E.restart(repo)
+  map_toggles()
+  editable()
+  child.cmd("Review branch feature main")
+  E.wait_for([[require("review.hooks").get_cursor_position() == "a.lua"]], "a.lua open", 15000)
+  E.wait_for([[vim.bo.modifiable]], "editable right pane", 15000)
+
+  child.type_keys("<Space><Space>")
+  E.wait_for(string.format([[(%s):find("✓", 1, true) ~= nil]], E.EXPLORER_TEXT), "check mark")
+  child.type_keys("ggI-- tidy ", "<Esc>", ":w<CR>")
+  E.wait_for([[vim.fn.readfile("a.lua")[1]:find("tidy", 1, true) ~= nil]], "file written")
+  child.lua([[require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).tree:render()]])
+  eq(reviewed_rows(), "a.lua")
+  eq(mark_count(), 1)
+end
+
 -- Revision mode: the old side comes from the base commit and the new side from
 -- the target commit or the working tree.
 local function make_branch_repo()
