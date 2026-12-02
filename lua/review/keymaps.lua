@@ -434,6 +434,8 @@ function M.cleanup()
   M.clear_keymaps()
 end
 
+M.jump_to_first_hunk = jump_to_first_hunk
+
 M._test = {
   format_key = format_key,
   add_section = add_section,

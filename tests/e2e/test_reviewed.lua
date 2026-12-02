@@ -160,6 +160,25 @@ T["should show each file's hunk counts on its row when the file has changes"] = 
   eq(row("b.lua"):find("+1", 1, true), a_col)
 end
 
+T["should open the first unreviewed file when a review with marks is resumed"] = function()
+  open_review()
+  child.type_keys("r") -- marks a.lua
+  E.wait_ready("b.lua")
+  child.cmd("tabclose")
+  child.lua([[require("review.hooks").on_session_closed()]])
+  child.cmd("Review")
+  E.wait_ready("b.lua")
+  eq(child.lua_get([[require("review.hooks").get_cursor_position()]]), "b.lua")
+end
+
+T["should open the first file when a resumed review has no marks"] = function()
+  open_review()
+  child.cmd("tabclose")
+  child.lua([[require("review.hooks").on_session_closed()]])
+  child.cmd("Review")
+  E.wait_ready("a.lua")
+end
+
 T["r on the last file says all files are reviewed, and :Review clear drops the marks"] = function()
   open_review()
   child.type_keys("r")
@@ -193,7 +212,8 @@ T["marks persist across restarts"] = function()
   child.type_keys("r")
   E.wait_ready("b.lua")
   E.restart(repo)
-  open_review()
+  child.cmd("Review")
+  E.wait_ready("b.lua") -- resumes on the first unreviewed file
   E.wait_for(string.format([[(%s):find("✓", 1, true) ~= nil]], E.EXPLORER_TEXT), "check mark after restart")
   eq(reviewed_rows(), "a.lua")
 end

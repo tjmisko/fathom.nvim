@@ -498,6 +498,25 @@ local function carry_marks_on_write(tabpage)
   })
 end
 
+---A resumed review opens on the first file not yet reviewed.
+local function open_first_unreviewed(explorer)
+  if not explorer.data.git_root or next(get_marks()) == nil then
+    return
+  end
+  local files = visible_files(explorer)
+  local cur = current_index(explorer, files)
+  if cur and not M.is_reviewed(explorer, files[cur]) then
+    return
+  end
+  for _, file in ipairs(files) do
+    if not M.is_reviewed(explorer, file) then
+      select(explorer, file)
+      vim.defer_fn(require("review.keymaps").jump_to_first_hunk, 100)
+      return
+    end
+  end
+end
+
 ---Hook into a review session. The explorer has already rendered once without
 ---the formatters, so redraw it.
 ---@param tabpage number
@@ -509,6 +528,7 @@ function M.attach(tabpage)
     return
   end
   redraw(explorer)
+  open_first_unreviewed(explorer)
 end
 
 return M
