@@ -249,6 +249,36 @@ T["should mark the row under the cursor and open the next unreviewed file after 
   eq(reviewed_rows(), "b.lua")
 end
 
+T["should keep working on each file and print nothing when mark_reviewed_next is pressed repeatedly in branch mode"] = function()
+  vim.fn.delete(repo, "rf")
+  repo = E.tempdir()
+  E.git(repo, "init", "-q", "--initial-branch=main")
+  for _, name in ipairs(FILES) do
+    vim.fn.writefile({ "local M = {}", "", "return M" }, repo .. "/" .. name)
+  end
+  E.git(repo, "add", ".")
+  E.git(repo, "commit", "-q", "-m", "base")
+  E.git(repo, "checkout", "-q", "-b", "feature")
+  for _, name in ipairs(FILES) do
+    vim.fn.writefile({ "local M = {}", "", "M.x = 2", "", "return M" }, repo .. "/" .. name)
+  end
+  E.git(repo, "commit", "-q", "-am", "feature work")
+  E.git(repo, "checkout", "-q", "main")
+  E.restart(repo)
+  map_toggles()
+  child.cmd("Review branch feature main")
+  E.wait_ready("a.lua")
+  child.cmd("messages clear")
+
+  child.type_keys("<C-CR>")
+  E.wait_ready("b.lua")
+  child.type_keys("<C-CR>")
+  E.wait_ready("c.lua")
+  eq(reviewed_rows(), "a.lua,b.lua")
+  -- With cmdheight=0 any message raises a hit-enter prompt that eats the next key.
+  eq(child.lua_get([[vim.trim(vim.fn.execute("messages"))]]), "")
+end
+
 -- Revision mode: the old side comes from the base commit and the new side from
 -- the target commit or the working tree.
 local function make_branch_repo()

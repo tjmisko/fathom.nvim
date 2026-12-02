@@ -215,16 +215,6 @@ local function current_index(explorer, files)
   return index_of(files, explorer.data.current_file_path, explorer.data.current_file_group)
 end
 
-local function progress(explorer, files)
-  local done = 0
-  for _, file in ipairs(files) do
-    if M.is_reviewed(explorer, file) then
-      done = done + 1
-    end
-  end
-  return done, #files
-end
-
 ---Go to the next (or previous) file that is not reviewed. Returns false when
 ---no file in the review is marked, so the caller can use codediff's own
 ---navigation.
@@ -307,14 +297,12 @@ function M.toggle_current(explorer, opts)
     all[key] = nil
     save(explorer, all)
     redraw(explorer)
-    notify(string.format("Unmarked %s (%d/%d reviewed)", file.path, progress(explorer, files)))
     return false
   end
 
   all[key] = os.time()
   save(explorer, all)
   redraw(explorer)
-  notify(string.format("Reviewed %s (%d/%d)", file.path, progress(explorer, files)))
   return advance()
 end
 
