@@ -19,7 +19,7 @@ local function refresh_marks(bufnr)
   end)
 end
 
----@param initial_type? "note"|"suggestion"|"issue"|"praise"
+---@param initial_type? "note"|"suggestion"|"issue"|"praise"|"question"
 function M.add_at_cursor(initial_type)
   local target_buf = vim.api.nvim_get_current_buf()
   local file, line, side = hooks.get_cursor_position()
@@ -34,7 +34,7 @@ function M.add_at_cursor(initial_type)
     return
   end
 
-  popup.open(initial_type or "note", nil, function(comment_type, text)
+  popup.open(initial_type, nil, function(comment_type, text)
     if comment_type and text then
       store.add(file, line, comment_type, text, nil, side)
       refresh_marks(target_buf)
@@ -48,7 +48,7 @@ function M.add_with_menu()
   M.add_at_cursor()
 end
 
----@param initial_type? "note"|"suggestion"|"issue"|"praise"
+---@param initial_type? "note"|"suggestion"|"issue"|"praise"|"question"
 function M.file_comment(initial_type)
   local target_buf = vim.api.nvim_get_current_buf()
   local file = hooks.get_cursor_position()
@@ -67,7 +67,7 @@ function M.file_comment(initial_type)
       end
     end)
   else
-    popup.open(initial_type or "note", nil, function(comment_type, text)
+    popup.open(initial_type, nil, function(comment_type, text)
       if comment_type and text then
         store.add(file, 0, comment_type, text)
         refresh_marks(target_buf)
@@ -77,7 +77,7 @@ function M.file_comment(initial_type)
   end
 end
 
----@param initial_type? "note"|"suggestion"|"issue"|"praise"
+---@param initial_type? "note"|"suggestion"|"issue"|"praise"|"question"
 ---@param start_line? number defaults to the visual selection
 ---@param end_line? number
 function M.add_for_range(initial_type, start_line, end_line)
@@ -102,7 +102,7 @@ function M.add_for_range(initial_type, start_line, end_line)
     return
   end
 
-  popup.open(initial_type or "note", nil, function(comment_type, text)
+  popup.open(initial_type, nil, function(comment_type, text)
     if comment_type and text then
       store.add(file, start_line, comment_type, text, end_line, side)
       refresh_marks(target_buf)

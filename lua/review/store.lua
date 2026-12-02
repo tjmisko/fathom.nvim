@@ -8,7 +8,7 @@ local storage = require("review.storage")
 ---@field line number
 ---@field line_end? number
 ---@field side? "old"|"new"
----@field type "note"|"suggestion"|"issue"|"praise"
+---@field type "note"|"suggestion"|"issue"|"praise"|"question"
 ---@field text string
 ---@field created_at number
 ---@field branch? string branch checked out when the comment was made
@@ -54,7 +54,7 @@ end
 
 ---@param file string
 ---@param line number
----@param type "note"|"suggestion"|"issue"|"praise"
+---@param type "note"|"suggestion"|"issue"|"praise"|"question"
 ---@param text string
 ---@param line_end? number
 ---@param side? "old"|"new"
@@ -160,7 +160,7 @@ end
 
 ---@param id string
 ---@param text string
----@param new_type? "note"|"suggestion"|"issue"|"praise"
+---@param new_type? "note"|"suggestion"|"issue"|"praise"|"question"
 ---@return boolean
 function M.update(id, text, new_type)
   for _, comments in pairs(M.comments) do

@@ -2,6 +2,7 @@ local M = {}
 
 ---@class ReviewConfig
 ---@field comment_types table<string, CommentType>
+---@field comment_order string[]
 ---@field keymaps ReviewKeymaps
 ---@field branch { base: string|nil, pick_base: boolean }
 ---@field export ReviewExportConfig
@@ -64,7 +65,10 @@ M.defaults = {
     suggestion = { key = "s", name = "Suggestion", icon = "💡", hl = "ReviewSuggestion", line_hl = "ReviewSuggestionLine" },
     issue = { key = "i", name = "Issue", icon = "⚠️", hl = "ReviewIssue", line_hl = "ReviewIssueLine" },
     praise = { key = "p", name = "Praise", icon = "✨", hl = "ReviewPraise", line_hl = "ReviewPraiseLine" },
+    question = { key = "q", name = "Question", icon = "❓", hl = "ReviewQuestion", line_hl = "ReviewQuestionLine" },
   },
+  -- The comment popup's types, in <Tab> order; the first is the default.
+  comment_order = { "issue", "suggestion", "question", "note" },
   keymaps = {
     -- Edit mode (leader-based)
     add_comment = "<localleader>cc",
@@ -114,7 +118,7 @@ M.defaults = {
     header = table.concat({
       "I reviewed your code and have the following comments. Please address them.",
       "",
-      "Comment types: ISSUE (problems to fix), SUGGESTION (improvements), NOTE (observations), PRAISE (positive feedback)",
+      "Comment types: ISSUE (problems to fix), SUGGESTION (improvements), QUESTION (please answer), NOTE (observations)",
       "Lines prefixed with ~ refer to the old (left) side of the diff.",
     }, "\n"),
     clipboard = true, -- copy exported markdown to the clipboard
@@ -134,6 +138,10 @@ function M.setup(opts)
   -- deepcopy: tbl_deep_extend assigns nested tables by reference when only
   -- one side has them, so edits to config.get() would leak into the defaults
   M.config = vim.tbl_deep_extend("force", vim.deepcopy(M.defaults), opts or {})
+  -- A list replaces the default instead of merging by index
+  if opts and opts.comment_order then
+    M.config.comment_order = vim.deepcopy(opts.comment_order)
+  end
 end
 
 ---@return ReviewConfig

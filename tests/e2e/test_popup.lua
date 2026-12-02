@@ -143,14 +143,33 @@ end
 
 T["should cycle the type backwards when <S-Tab> is pressed"] = function()
   open_popup()
-  child.type_keys("<S-Tab>", "kudos", "<C-s>")
+  child.type_keys("<S-Tab>", "fyi", "<C-s>")
   E.wait_for([[require("review.store").count() == 1]], "comment stored")
-  eq(stored_type(), "praise")
+  eq(stored_type(), "note")
+end
+
+T["should default to an issue when the popup opens"] = function()
+  open_popup()
+  child.type_keys("broken", "<C-s>")
+  E.wait_for([[require("review.store").count() == 1]], "comment stored")
+  eq(stored_type(), "issue")
+end
+
+T["should offer issue, suggestion, question and note, in that order, when cycling with <Tab>"] = function()
+  open_popup()
+  child.type_keys("<Tab><Tab>", "why this?", "<C-s>")
+  E.wait_for([[require("review.store").count() == 1]], "comment stored")
+  eq(stored_type(), "question")
+end
+
+T["should wrap long lines at word boundaries when typing in the comment buffer"] = function()
+  open_popup()
+  eq(child.lua_get([[{ vim.wo.wrap, vim.wo.linebreak }]]), { true, true })
 end
 
 T["should color the selected type chip and the borders with the type's color"] = function()
   open_popup()
-  child.type_keys("<Tab><Tab>") -- issue
+  child.type_keys("<Tab><Tab>") -- question
   local chip_hls = child.lua_get([[(function()
     local ns = vim.api.nvim_create_namespace("review_popup")
     for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
@@ -162,8 +181,8 @@ T["should color the selected type chip and the borders with the type's color"] =
     end
     return {}
   end)()]])
-  eq(chip_hls, { "ReviewNote", "ReviewSuggestion", "ReviewIssueSelected", "ReviewPraise" })
-  expect_match(child.lua_get([[vim.wo.winhighlight]]), "FloatBorder:ReviewIssue")
+  eq(chip_hls, { "ReviewIssue", "ReviewSuggestion", "ReviewQuestionSelected", "ReviewNote" })
+  expect_match(child.lua_get([[vim.wo.winhighlight]]), "FloatBorder:ReviewQuestion")
 end
 
 return T

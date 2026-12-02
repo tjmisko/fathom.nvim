@@ -275,7 +275,7 @@ The export is markdown for an AI chat:
 ```markdown
 I reviewed your code and have the following comments. Please address them.
 
-Comment types: ISSUE (problems to fix), SUGGESTION (improvements), NOTE (observations), PRAISE (positive feedback)
+Comment types: ISSUE (problems to fix), SUGGESTION (improvements), QUESTION (please answer), NOTE (observations)
 Lines prefixed with ~ refer to the old (left) side of the diff.
 
 1. **[ISSUE]** `src/components/Button.tsx:23` - Wrapping onClick creates a new function every render
