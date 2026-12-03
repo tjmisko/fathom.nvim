@@ -385,20 +385,6 @@ function M.stash_edits(dir, number)
   return result.code == 0
 end
 
----Move a paused review out of the way, stashing its edits.
----@param repo ReviewPrRepo
----@param number integer
----@param state string
-local function discard_state(repo, number, state)
-  local worktree = read_line(state .. "/worktree")
-  if worktree and M.edit_count(worktree) > 0 and M.stash_edits(worktree, number) then
-    notify("Stashed your edits (recover with: git -C " .. worktree .. " stash pop)")
-  end
-  local archive = vim.fs.dirname(vim.fs.dirname(state)) .. "/archive"
-  vim.fn.mkdir(archive, "p")
-  vim.fn.rename(state, string.format("%s/%s-pr-%d-%s", archive, vim.fs.basename(vim.fs.dirname(state)), number, os.date("%Y%m%d-%H%M%S")))
-end
-
 -- PR list: shown at once from the last run, refreshed from gh.
 
 ---@class ReviewPrItem
@@ -836,21 +822,9 @@ local function open_pr(repo, number, opts)
   local root = M.state_root(repo.url)
   local state = root .. "/pr-" .. number
   local counts = M.counts(state)
+  -- A paused review resumes until it is abandoned on the finish screen.
   if has_work(counts) then
-    local co = coroutine.running()
-    require("review.resume").ask(number, M.describe(counts), function(answer)
-      vim.schedule(function()
-        coroutine.resume(co, answer)
-      end)
-    end)
-    local choice = coroutine.yield()
-    if not choice then
-      return false
-    end
-    if choice == "discard" then
-      discard_state(repo, number, state)
-      notify("Discarded the paused review of #" .. number)
-    end
+    notify("Resuming #" .. number .. ": " .. M.describe(counts))
   end
 
   local label = "Review #" .. number .. ": "

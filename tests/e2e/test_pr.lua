@@ -114,17 +114,6 @@ local function open_review(arg)
   E.wait_ready("a.txt")
 end
 
-local ON_RESUME = [[vim.bo.filetype == "review_resume"]]
-
--- Open the paused review and answer the resume float with `key`.
-local function reopen_paused(key)
-  child.cmd("Review 7")
-  E.wait_for(ON_RESUME, "the paused review float")
-  child.type_keys(key)
-  E.wait_for(IN_REVIEW, "a review session", 15000)
-  E.wait_ready("a.txt")
-end
-
 local function finish_screen(cmd)
   child.type_keys(":" .. (cmd or "wqa") .. "<CR>")
   E.wait_for(ON_FINISH, "the finish screen")
@@ -595,7 +584,7 @@ end
 
 T["finish"] = MiniTest.new_set()
 
-T["finish"]["should pause with edits and resume them on the next open"] = function()
+T["finish"]["should resume a paused review with its edits without asking"] = function()
   start()
   open_review()
   edit_agent()
@@ -603,43 +592,29 @@ T["finish"]["should pause with edits and resume them on the next open"] = functi
   child.type_keys("p")
   E.wait_for(NO_SESSION, "the review to pause")
   eq(vim.fn.readfile(state_dir() .. "/worktree"), { agent })
-  child.cmd("Review 7")
-  E.wait_for(ON_RESUME, "the paused review float")
-  local float = table.concat(child.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
-  expect_match(float, "#7 has a paused review")
-  expect_match(float, "0 comments, 0 reviewed, 1 edited")
-  eq(child.api.nvim_win_get_config(0).relative, "editor")
-  child.type_keys("r")
-  E.wait_for(IN_REVIEW, "a review session", 15000)
+  open_review()
+  eq(child.lua_get("#_G.prompts"), 0)
+  eq(child.api.nvim_win_get_config(0).relative, "")
+  expect_match(notes(), "Resuming #7: 0 comments, 0 reviewed, 1 edited")
   eq(dirty(agent), true)
 end
 
-T["finish"]["should stash the edits when a paused review is discarded"] = function()
+T["finish"]["should start fresh after a review is abandoned and its edits discarded"] = function()
   start()
   open_review()
+  child.lua([[require("review.store").add("a.txt", 1, "note", "gone")]])
   edit_agent()
   finish_screen()
-  child.type_keys("p")
-  E.wait_for(NO_SESSION, "the review to pause")
-  reopen_paused("d")
+  child.type_keys("e", "e")
+  answers(1)
+  child.type_keys("x")
+  E.wait_for(NO_SESSION, "the review to end")
   eq(dirty(agent), false)
   expect_match(E.git(agent, "stash", "list"), "review #7: discarded edits")
-end
-
-T["finish"]["should leave a paused review alone when the resume float is cancelled"] = function()
-  start()
+  child.lua("_G.notes = {}")
   open_review()
-  edit_agent()
-  finish_screen()
-  child.type_keys("p")
-  E.wait_for(NO_SESSION, "the review to pause")
-  child.cmd("Review 7")
-  E.wait_for(ON_RESUME, "the paused review float")
-  child.type_keys("q")
-  E.wait_for([[vim.bo.filetype ~= "review_resume"]], "the float to close")
-  eq(child.lua_get(NO_SESSION), true)
-  eq(dirty(agent), true)
-  eq(vim.fn.readfile(state_dir() .. "/worktree"), { agent })
+  expect_no_match(notes(), "Resuming")
+  eq(child.lua_get([[#require("review.store").get_all()]]), 0)
 end
 
 T["finish"]["should keep comments across a pause"] = function()
@@ -649,7 +624,8 @@ T["finish"]["should keep comments across a pause"] = function()
   finish_screen()
   child.type_keys("p")
   E.wait_for(NO_SESSION, "the review to pause")
-  reopen_paused("r")
+  open_review()
+  expect_match(notes(), "Resuming #7: 1 comments")
   eq(child.lua_get([[require("review.store").get_all()[1].text]]), "keep me")
 end
 
@@ -705,7 +681,8 @@ T["finish"]["should keep edits and treat them as yours when finishing with keep"
   E.wait_for(NO_SESSION, "the review to end")
   eq(dirty(agent), true)
   eq(vim.fn.filereadable(state_dir() .. "/comments.json"), 0)
-  reopen_paused("r")
+  open_review()
+  eq(dirty(agent), true)
 end
 
 T["finish"]["should not show the edits row when there are none"] = function()
