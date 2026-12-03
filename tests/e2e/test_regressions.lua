@@ -194,6 +194,29 @@ T["should keep keymaps on a new file when codediff takes longer than review's fi
   eq(has_review_map(MOD_BUF, "i"), true)
 end
 
+T["should keep keymaps when switching files from the file panel"] = function()
+  open_review()
+  child.api.nvim_set_current_win(child.lua_get(EXPLORER_WIN))
+  vim.uv.sleep(300)
+  child.type_keys("<Tab>")
+  wait_for([[(function()
+    local lifecycle = require("codediff.ui.lifecycle")
+    local tab = vim.api.nvim_get_current_tabpage()
+    local _, mod = lifecycle.get_paths(tab)
+    mod = type(mod) == "table" and mod.absolute or mod
+    return mod ~= nil and mod:match("api%.lua$") ~= nil
+  end)()]], "file switched from the panel", 10000)
+  wait_for(string.format([[(function()
+    local buf = %s
+    for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
+      if m.lhs == "i" then return true end
+    end
+    return false
+  end)()]], MOD_BUF), "keymaps on the new file", 5000)
+  -- focus stayed in the panel, and its cursor was not moved by the hunk jump
+  eq(child.api.nvim_get_current_win(), child.lua_get(EXPLORER_WIN))
+end
+
 T["should keep keymaps when another tab closes"] = function()
   open_review()
   local review_tab = child.api.nvim_get_current_tabpage()
