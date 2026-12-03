@@ -194,4 +194,18 @@ T["should keep keymaps on a new file when codediff takes longer than review's fi
   eq(has_review_map(MOD_BUF, "i"), true)
 end
 
+T["should keep keymaps when another tab closes"] = function()
+  open_review()
+  local review_tab = child.api.nvim_get_current_tabpage()
+  child.cmd("tabnew")
+  child.api.nvim_set_current_tabpage(review_tab)
+  vim.uv.sleep(300) -- TabEnter's deferred setup has run
+  child.cmd("tabclose " .. child.fn.tabpagenr("$")) -- close the other tab from the review tab
+  vim.uv.sleep(300)
+  eq(has_review_map(MOD_BUF, "i"), true)
+  -- the BufEnter autocmd survived too: a file switch still gets keymaps
+  child.type_keys("<Tab>")
+  E.wait_ready("api.lua")
+end
+
 return T
