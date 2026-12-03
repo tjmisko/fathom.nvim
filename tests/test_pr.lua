@@ -1,5 +1,5 @@
 local H = dofile("tests/helpers.lua")
-local eq = H.eq
+local eq, neq, expect_match = H.eq, H.neq, H.expect_match
 local pr = require("review.pr")
 
 local T = MiniTest.new_set()
@@ -112,6 +112,112 @@ T["ancestors"]["should read a parent when the command name has spaces and parens
   vim.fn.mkdir(dir .. "/50", "p")
   vim.fn.writefile({ "50 (a (b) c) S 40 1 1" }, dir .. "/50/stat")
   eq(pr.ancestors(dir, 50)[40], true)
+end
+
+-- The spinner shown while gh and git run.
+local progress = pr._progress
+
+local function floats()
+  return vim.tbl_filter(function(win)
+    return vim.api.nvim_win_get_config(win).relative ~= ""
+  end, vim.api.nvim_list_wins())
+end
+
+local function spinner_lines()
+  return vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(progress.win()), 0, -1, false)
+end
+
+local function idle(ms)
+  vim.wait(ms, function() return false end)
+end
+
+T["progress"] = MiniTest.new_set({
+  hooks = {
+    post_case = function()
+      progress.stop()
+    end,
+  },
+})
+
+T["progress"]["should show one line in one window however often the step changes"] = function()
+  progress.set("Review #7: reading the pull request…")
+  progress.set("Review #7: fetching…")
+  progress.set("Review #7: finding the checkout…")
+  eq(#floats(), 1)
+  local lines = spinner_lines()
+  eq(#lines, 1)
+  expect_match(lines[1], "finding the checkout", true)
+  eq(lines[1]:find("fetching", 1, true), nil)
+end
+
+T["progress"]["should keep animating on a single line"] = function()
+  progress.set("Review #7: fetching…")
+  local first = spinner_lines()[1]
+  idle(350)
+  eq(#floats(), 1)
+  local lines = spinner_lines()
+  eq(#lines, 1)
+  neq(lines[1], first)
+  expect_match(lines[1], "Review #7: fetching…", true)
+end
+
+T["progress"]["should write nothing to the message area"] = function()
+  local echoed = 0
+  local real_echo = vim.api.nvim_echo
+  vim.api.nvim_echo = function(...)
+    echoed = echoed + 1
+    return real_echo(...)
+  end
+  local ok, err = pcall(function()
+    progress.set("Review #7: fetching…")
+    idle(250)
+    progress.stop()
+  end)
+  vim.api.nvim_echo = real_echo
+  assert(ok, err)
+  eq(echoed, 0)
+end
+
+T["progress"]["should leave nothing on screen when it stops"] = function()
+  progress.set("Review #7: fetching…")
+  progress.stop()
+  eq(#floats(), 0)
+  eq(progress.win(), nil)
+  idle(250) -- a tick already queued must not bring it back
+  eq(#floats(), 0)
+end
+
+T["progress"]["should neither take focus nor accept it"] = function()
+  local win = vim.api.nvim_get_current_win()
+  progress.set("Review #7: fetching…")
+  eq(vim.api.nvim_get_current_win(), win)
+  eq(vim.api.nvim_win_get_config(progress.win()).focusable, false)
+end
+
+T["progress"]["should not fail when stopped twice or before it started"] = function()
+  progress.stop()
+  progress.set("a")
+  progress.stop()
+  progress.stop()
+  eq(#floats(), 0)
+end
+
+T["progress"]["should come back when something else closed its window"] = function()
+  progress.set("Review #7: fetching…")
+  vim.api.nvim_win_close(progress.win(), true)
+  progress.set("Review #7: finding the checkout…")
+  eq(#floats(), 1)
+  expect_match(spinner_lines()[1], "finding the checkout", true)
+end
+
+T["progress"]["should fit a screen narrower than the text"] = function()
+  local columns = vim.o.columns
+  vim.o.columns = 20
+  local ok, err = pcall(progress.set, string.rep("x", 200))
+  local width = ok and vim.api.nvim_win_get_width(progress.win())
+  vim.o.columns = columns
+  assert(ok, err)
+  eq(width <= 20, true)
 end
 
 return T

@@ -367,7 +367,8 @@ unreviewed file. Press `r` on a reviewed file to remove the mark. When all the
 files are reviewed, `r` stays on the file and tells you.
 
 `<Tab>` and `<S-Tab>` skip reviewed files. The codediff keymaps `]f` and `[f`
-go to every file. When no file is marked, `<Tab>` works as before.
+go to every file. When no file is marked, `<Tab>` works as before. They also
+work in the file panel, unless codediff maps the same key there.
 
 A mark is for the exact contents of both sides of the diff. review.nvim gets
 the blob of each side from git. If one side changes, the mark no longer

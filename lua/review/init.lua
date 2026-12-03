@@ -33,9 +33,16 @@ function M.setup(opts)
     end,
   })
 
+  -- Only when the review's own tab went away: closing any other tab must
+  -- leave its keymaps and autocmds alone.
   vim.api.nvim_create_autocmd("TabClosed", {
     group = augroup,
     callback = function()
+      local tabpage = hooks.get_current_tabpage()
+      local ok, lifecycle = pcall(require, "codediff.ui.lifecycle")
+      if tabpage and vim.api.nvim_tabpage_is_valid(tabpage) and ok and lifecycle.get_session(tabpage) then
+        return
+      end
       hooks.on_session_closed()
     end,
   })

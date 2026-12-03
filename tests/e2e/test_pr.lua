@@ -206,6 +206,75 @@ T["open"]["should use pr.worktree_cmd when it is set"] = function()
   eq(child.fn.getcwd(), wt)
 end
 
+-- A Telescope stand-in. Like the real one, actions.close wipes the prompt
+-- buffer at once, so its BufWipeout fires inside the select action.
+local FAKE_TELESCOPE = [[
+  _G.fake_picker = nil
+  local selected = {}
+  local modules = {
+    telescope = {},
+    ["telescope.finders"] = { new_table = function(t) return t end },
+    ["telescope.config"] = { values = { generic_sorter = function() return {} end } },
+    ["telescope.previewers"] = { new_buffer_previewer = function(opts) return opts end },
+    ["telescope.actions.state"] = {
+      get_selected_entry = function() return { value = { number = 7 } } end,
+    },
+    ["telescope.actions"] = {
+      select_default = { replace = function(_, fn) selected.fn = fn end },
+      close = function(buf) vim.api.nvim_buf_delete(buf, { force = true }) end,
+    },
+    ["telescope.pickers"] = {
+      new = function(_, opts)
+        return {
+          find = function()
+            local buf = vim.api.nvim_create_buf(false, true)
+            opts.attach_mappings(buf)
+            _G.fake_picker = { buf = buf, select = selected.fn }
+          end,
+          refresh = function() end,
+        }
+      end,
+    },
+  }
+  for name, mod in pairs(modules) do
+    package.preload[name] = nil
+    package.loaded[name] = mod
+  end
+]]
+
+T["open"]["should open the pull request chosen with enter in the telescope picker"] = function()
+  start()
+  child.lua(FAKE_TELESCOPE)
+  child.cmd("Review")
+  E.wait_for([[_G.fake_picker ~= nil]], "the picker")
+  child.lua([[_G.fake_picker.select()]])
+  E.wait_for(IN_REVIEW, "a review session", 15000)
+  eq(child.lua_get([[require("review.pr").session.number]]), 7)
+end
+
+T["open"]["should open nothing when the telescope picker closes without a choice"] = function()
+  start()
+  child.lua(FAKE_TELESCOPE)
+  child.cmd("Review")
+  E.wait_for([[_G.fake_picker ~= nil]], "the picker")
+  child.lua([[vim.api.nvim_buf_delete(_G.fake_picker.buf, { force = true })]])
+  vim.uv.sleep(500)
+  eq(child.lua_get(IN_REVIEW), false)
+  eq(child.fn.tabpagenr("$"), 1)
+end
+
+T["open"]["should leave no spinner or progress messages once the review is open"] = function()
+  start()
+  child.lua([[
+    _G.echoes = 0
+    local echo = vim.api.nvim_echo
+    vim.api.nvim_echo = function(...) _G.echoes = _G.echoes + 1 return echo(...) end
+  ]])
+  open_review()
+  eq(child.lua_get([[require("review.pr")._progress.win()]]), vim.NIL)
+  eq(child.lua_get([[_G.echoes]]), 0)
+end
+
 T["open"]["should refuse when a claude process runs in the worktree"] = function()
   start()
   fake_claude_in(agent)

@@ -218,11 +218,31 @@ local function jump_to_first_hunk()
 
   local orig_buf, mod_buf = lifecycle.get_buffers(tabpage)
   local current_buf = vim.api.nvim_get_current_buf()
+  if current_buf ~= orig_buf and current_buf ~= mod_buf then return end -- e.g. the file panel
   local is_original = current_buf == orig_buf
 
   local first_hunk = diff_result.changes[1]
   local target_line = is_original and first_hunk.original.start_line or first_hunk.modified.start_line
   pcall(vim.api.nvim_win_set_cursor, 0, { target_line, 0 })
+end
+
+-- File navigation: skip files marked as reviewed. With no marks, use
+-- codediff's own navigation (it honours cycle_next_file).
+---@param direction "next"|"prev"
+---@return fun()
+local function navigate(direction)
+  return function()
+    local explorer_obj = hooks.get_explorer(vim.api.nvim_get_current_tabpage())
+    if not explorer_obj then return end
+    local handled, moved = reviewed.skip_to_unreviewed(explorer_obj, direction)
+    if not handled then
+      require("codediff.ui.explorer")["navigate_" .. direction](explorer_obj)
+      moved = true
+    end
+    if moved then
+      vim.defer_fn(jump_to_first_hunk, 100)
+    end
+  end
 end
 
 ---@param bufnr number
@@ -246,23 +266,6 @@ local function set_buffer_keymaps(bufnr)
     for _, lhs in ipairs(keys_of(keys)) do
       vim.keymap.set("x", lhs, rhs, { buffer = bufnr, noremap = true, silent = true, nowait = true, desc = desc })
       table.insert(mapped, { "x", lhs })
-    end
-  end
-
-  -- File navigation: skip files marked as reviewed. With no marks, use
-  -- codediff's own navigation (it honours cycle_next_file).
-  local function navigate(direction)
-    return function()
-      local explorer_obj = hooks.get_explorer(vim.api.nvim_get_current_tabpage())
-      if not explorer_obj then return end
-      local handled, moved = reviewed.skip_to_unreviewed(explorer_obj, direction)
-      if not handled then
-        require("codediff.ui.explorer")["navigate_" .. direction](explorer_obj)
-        moved = true
-      end
-      if moved then
-        vim.defer_fn(jump_to_first_hunk, 100)
-      end
     end
   end
 
@@ -372,11 +375,40 @@ local function set_explorer_keymaps(explorer)
   set(km.toggle_reviewed_stay, { stay = true }, "Toggle file reviewed")
   set(km.mark_reviewed_next, { mark_only = true }, "Mark file reviewed, go to next unreviewed")
 
+  -- File navigation works from the panel too, unless codediff uses the key there.
+  local function set_navigation(keys, direction, desc)
+    for _, lhs in ipairs(keys_of(keys)) do
+      local existing = vim.api.nvim_buf_call(bufnr, function()
+        return vim.fn.maparg(lhs, "n", false, true)
+      end)
+      if existing.buffer ~= 1 then
+        vim.keymap.set("n", lhs, navigate(direction), { buffer = bufnr, noremap = true, silent = true, nowait = true, desc = desc })
+        table.insert(mapped, { "n", lhs })
+      end
+    end
+  end
+  set_navigation(km.next_file, "next", "Next file")
+  set_navigation(km.prev_file, "prev", "Previous file")
+
   keymapped_buffers[bufnr] = mapped
 end
 
 -- Autocmd group for keymaps
 local augroup = nil
+
+---Put the review keymaps on a diff buffer, once codediff has registered it
+---(see hooks.when_diff_buffer). Ends when the keymaps are set up again or
+---torn down meanwhile.
+---@param tabpage number
+---@param bufnr number
+local function attach(tabpage, bufnr)
+  local group = augroup
+  hooks.when_diff_buffer(tabpage, bufnr, function()
+    set_buffer_keymaps(bufnr)
+  end, function()
+    return augroup == group
+  end)
+end
 
 ---@param tabpage number
 function M.setup_keymaps(tabpage)
@@ -398,12 +430,19 @@ function M.setup_keymaps(tabpage)
   end
   keymapped_buffers = {}
 
-  -- Set keymaps on both diff buffers. The current buffer may be the explorer
+  -- Set keymaps on both diff buffers, and on whatever the diff windows show
+  -- (a file switch in flight). The current buffer may be the explorer
   -- (session setup runs before focus lands on the diff), so don't use that.
   local orig_buf, mod_buf = lifecycle.get_buffers(tabpage)
-  for _, bufnr in ipairs({ orig_buf, mod_buf }) do
-    if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
-      set_buffer_keymaps(bufnr)
+  local buffers = { orig_buf, mod_buf }
+  for _, win in ipairs(hooks.diff_windows(tabpage)) do
+    table.insert(buffers, vim.api.nvim_win_get_buf(win))
+  end
+  local seen = {}
+  for _, bufnr in pairs(buffers) do
+    if bufnr and not seen[bufnr] then
+      seen[bufnr] = true
+      attach(tabpage, bufnr)
     end
   end
 
@@ -412,20 +451,14 @@ function M.setup_keymaps(tabpage)
     set_explorer_keymaps(explorer_obj)
   end
 
-  -- Set up autocmd to apply keymaps only on codediff diff buffers
-  vim.api.nvim_create_autocmd("BufEnter", {
+  -- Apply keymaps to diff buffers as they are entered or swapped into a diff
+  -- window. BufWinEnter covers the pane the cursor isn't in. Floating
+  -- windows (popups) and the explorer are never diff windows.
+  vim.api.nvim_create_autocmd({ "BufEnter", "BufWinEnter" }, {
     group = augroup,
-    callback = function()
+    callback = function(ev)
       if vim.api.nvim_get_current_tabpage() ~= tabpage then return end
-      -- Skip floating windows (popups) to avoid overriding their keymaps
-      local win_config = vim.api.nvim_win_get_config(0)
-      if win_config.relative ~= "" then return end
-      if not lifecycle.get_session(tabpage) then return end
-      -- Only apply review keymaps to codediff diff buffers, not the explorer
-      local bufnr = vim.api.nvim_get_current_buf()
-      local orig_buf, mod_buf = lifecycle.get_buffers(tabpage)
-      if bufnr ~= orig_buf and bufnr ~= mod_buf then return end
-      set_buffer_keymaps(bufnr)
+      attach(tabpage, ev.buf)
     end,
   })
 end
