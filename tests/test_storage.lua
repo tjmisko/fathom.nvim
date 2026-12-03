@@ -37,14 +37,14 @@ end
 T["store dir"] = MiniTest.new_set({
   hooks = {
     post_case = function()
-      vim.env.REVIEW_STORE_DIR = nil
+      storage.set_dir(nil)
     end,
   },
 })
 
-T["store dir"]["should keep comments and marks in REVIEW_STORE_DIR when it is set"] = function()
+T["store dir"]["should keep comments and marks in the session dir when one is set"] = function()
   local dir = vim.fn.tempname() .. "/pr-12"
-  vim.env.REVIEW_STORE_DIR = dir
+  storage.set_dir(dir)
   eq(storage.get_storage_path(), dir .. "/comments.json")
   eq(storage.reviewed_path(), dir .. "/reviewed.json")
   eq(storage.legacy_storage_path(), nil)
@@ -62,8 +62,8 @@ T["store dir"]["should keep comments and marks in REVIEW_STORE_DIR when it is se
   vim.fn.delete(dir, "rf")
 end
 
-T["store dir"]["should use the per-repo store when REVIEW_STORE_DIR is empty"] = function()
-  vim.env.REVIEW_STORE_DIR = ""
+T["store dir"]["should use the per-repo store when the session dir is empty"] = function()
+  storage.set_dir("")
   expect_match(storage.get_storage_path(), "/review/%x+%.json$")
 end
 

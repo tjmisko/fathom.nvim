@@ -39,12 +39,19 @@ local function hash(str)
   return string.format("%x", h)
 end
 
----Set REVIEW_STORE_DIR to keep a review's comments and marks in their own
----directory, e.g. one per pull request.
+---@type string|nil
+local session_dir = nil
+
+---Keep a review's comments and marks in their own directory, e.g. one per
+---pull request. nil goes back to the per-repo store.
+---@param dir string|nil
+function M.set_dir(dir)
+  session_dir = (dir and dir ~= "") and dir or nil
+end
+
 ---@return string|nil
 local function store_dir()
-  local dir = vim.env.REVIEW_STORE_DIR
-  return (dir and dir ~= "") and dir or nil
+  return session_dir
 end
 
 ---@return string|nil project hash for the current repo, nil outside git
