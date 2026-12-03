@@ -13,6 +13,8 @@ function M.setup()
     ReviewPickerMeta = "Comment",
     ReviewPickerSelected = "String",
     ReviewReviewed = "DiagnosticOk",
+    ReviewFocusCore = "Special",
+    ReviewFocusIntent = "Comment",
   }
 
   for group, link in pairs(links) do

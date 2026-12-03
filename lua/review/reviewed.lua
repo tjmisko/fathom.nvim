@@ -4,6 +4,7 @@ local M = {}
 
 local storage = require("review.storage")
 local hooks = require("review.hooks")
+local focus = require("review.focus")
 
 local function notify(msg, level)
   vim.notify(msg, level or vim.log.levels.INFO, { title = "review.nvim" })
@@ -339,6 +340,23 @@ local function winbar_escape(text)
   return (text:gsub("%%", "%%%%"))
 end
 
+---`text` cut to `width` display cells with an ellipsis, or "" when under 8.
+---@param text string
+---@param width integer
+local function fit(text, width)
+  if vim.fn.strdisplaywidth(text) <= width then
+    return text
+  end
+  if width < 8 then
+    return ""
+  end
+  local chars = vim.fn.strchars(text)
+  while chars > 0 and vim.fn.strdisplaywidth(vim.fn.strcharpart(text, 0, chars)) > width - 1 do
+    chars = chars - 1
+  end
+  return vim.trim(vim.fn.strcharpart(text, 0, chars)) .. "…"
+end
+
 -- Group rows of the render in progress, pinned together once it ends.
 local pending_groups = nil
 
@@ -348,12 +366,13 @@ local function set_winbar(explorer, groups)
   if not (explorer.winid and vim.api.nvim_win_is_valid(explorer.winid)) then
     return
   end
-  local parts, checked, total = {}, 0, 0
+  local parts, checked, total, width = {}, 0, 0, 0
   for _, group in ipairs(groups) do
     if #group.files > 0 or #groups == 1 then
       for _, region in ipairs(group.layout.left or {}) do
         for _, segment in ipairs(region.segments or {}) do
           table.insert(parts, "%#" .. (segment.hl or "WinBar") .. "#" .. winbar_escape(segment.text))
+          width = width + vim.fn.strdisplaywidth(segment.text)
         end
       end
     end
@@ -367,7 +386,18 @@ local function set_winbar(explorer, groups)
   -- After the check mark come a space, the status letter and its margin
   local ok, cfg = pcall(require, "codediff.config")
   local margin = ok and cfg.options.explorer.status_right_margin or 1
-  table.insert(parts, "%=%#ReviewReviewed#" .. checked .. "/" .. total .. "%#WinBar#" .. string.rep(" ", 2 + margin))
+  local count = checked .. "/" .. total
+  -- The open file's intent, in the room between the header and the count
+  local entry = focus.entry(explorer, explorer.data.current_file_path)
+  if entry and entry.intent then
+    local label = entry.core and "Core" or "Peripheral"
+    local room = vim.api.nvim_win_get_width(explorer.winid) - width - #count - 2 - margin - #label - 5
+    local intent = fit(entry.intent, room)
+    if intent ~= "" then
+      table.insert(parts, "%#WinBar# │ %#ReviewFocusCore#" .. label .. "%#WinBar# " .. winbar_escape(intent))
+    end
+  end
+  table.insert(parts, "%=%#ReviewReviewed#" .. count .. "%#WinBar#" .. string.rep(" ", 2 + margin))
   local winbar = table.concat(parts)
   -- Setting it re-renders the panel, which comes back here
   if vim.wo[explorer.winid].winbar ~= winbar then
@@ -426,6 +456,16 @@ local function install_formatter()
         table.insert(right, 1, { segments = hunk_segments(counts), truncate_priority = 3 })
       end
       layout.right = vim.list_extend(right, layout.right or {})
+      if focus.active(explorer) then
+        local entry = focus.entry(explorer, ctx.path)
+        local marker = { segments = { { text = entry and entry.core and "▎" or " ", hl = "ReviewFocusCore" } } }
+        layout.left = vim.list_extend({ marker }, layout.left or {})
+        if entry and entry.intent then
+          -- Lowest priority: the intent gives way before the name and directory
+          local intent = { segments = { { text = "  " .. entry.intent, hl = "ReviewFocusIntent" } }, truncate_priority = 0 }
+          table.insert(layout.left, intent)
+        end
+      end
       return layout
     end
     formatters.file = file_wrapper
@@ -499,17 +539,21 @@ local function carry_marks_on_write(tabpage)
 end
 
 ---A resumed review opens on the first file not yet reviewed.
-local function open_first_unreviewed(explorer)
-  if not explorer.data.git_root or next(get_marks()) == nil then
+local function open_first_unreviewed(explorer, reordered)
+  -- Files just put in focus order open on the first of them as well
+  if not explorer.data.git_root or (next(get_marks()) == nil and not reordered) then
     return
   end
   local files = visible_files(explorer)
   local cur = current_index(explorer, files)
-  if cur and not M.is_reviewed(explorer, files[cur]) then
+  if cur and not M.is_reviewed(explorer, files[cur]) and not reordered then
     return
   end
-  for _, file in ipairs(files) do
+  for i, file in ipairs(files) do
     if not M.is_reviewed(explorer, file) then
+      if i == cur then
+        return
+      end
       select(explorer, file)
       vim.defer_fn(require("review.keymaps").jump_to_first_hunk, 100)
       return
@@ -527,8 +571,9 @@ function M.attach(tabpage)
   if not explorer then
     return
   end
+  local reordered = focus.attach(explorer)
   redraw(explorer)
-  open_first_unreviewed(explorer)
+  open_first_unreviewed(explorer, reordered)
 end
 
 return M

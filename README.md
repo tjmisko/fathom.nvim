@@ -113,6 +113,19 @@ When you finish a file, press `r`. The file gets a ✓ in the file panel, and th
 
 A `~` before the line number means the old (left) side of the diff.
 
+## Review focus
+
+A pull request can say which files to read first. With `focus.enabled = true`, review.nvim reads a JSON file at `focus.file`, or at `$REVIEW_FOCUS_FILE` when `focus.file` is not set:
+
+```json
+{
+  "core": [{ "path": "src/session.rs", "intent": "Make a session survive its agent restarting." }],
+  "peripheral": [{ "path": "vendor/**", "intent": "Vendored update of X." }]
+}
+```
+
+The file panel then lists the Core files first, in the given order, then the Peripheral files, then the other files. `<Tab>` and `]f` go through the files in this order. A `▎` marks each Core row, and the intent shows after the file name. The panel's top line shows the full intent of the open file. A path can be a glob (`*`, `**`). A path that ends in `/` matches all the files in that directory.
+
 ## Notes on any file
 
 ![review.nvim notes demo: leaving notes on files with no diff open, then seeing them in the review and the export](assets/notes.gif)
@@ -254,6 +267,10 @@ require("review").setup({
   },
   codediff = {
     readonly = true,
+  },
+  focus = {
+    enabled = false,
+    file = nil, -- nil reads $REVIEW_FOCUS_FILE
   },
   branch = {
     base = "main",

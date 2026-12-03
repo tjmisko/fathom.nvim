@@ -7,6 +7,7 @@ local M = {}
 ---@field branch { base: string|nil, pick_base: boolean }
 ---@field export ReviewExportConfig
 ---@field codediff ReviewCodediffConfig
+---@field focus ReviewFocusConfig
 
 ---@class ReviewExportConfig
 ---@field header string header block prepended to exported markdown
@@ -59,6 +60,10 @@ local M = {}
 
 ---@class ReviewCodediffConfig
 ---@field readonly boolean
+
+---@class ReviewFocusConfig
+---@field enabled boolean order the file panel by the PR's review focus
+---@field file string|nil the focus JSON; nil reads $REVIEW_FOCUS_FILE
 
 ---@type ReviewConfig
 M.defaults = {
@@ -131,6 +136,10 @@ M.defaults = {
   },
   codediff = {
     readonly = true,
+  },
+  focus = {
+    enabled = false, -- Core files first, then Peripheral, each with its intent
+    file = nil, -- nil reads $REVIEW_FOCUS_FILE
   },
 }
 
