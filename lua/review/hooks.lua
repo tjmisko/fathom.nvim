@@ -141,6 +141,94 @@ function M.get_explorer(tabpage)
   return nil
 end
 
+-- How long a buffer in a diff window may wait for codediff to register it.
+local REGISTER_TIMEOUT_MS = 10000
+local REGISTER_POLL_MS = 25
+
+---The diff windows of a codediff tab. They stay put while codediff swaps
+---each file's buffers in and out of them.
+---@param lifecycle table
+---@param tabpage number
+---@return integer[]
+local function diff_windows(lifecycle, tabpage)
+  local orig_win, mod_win
+  if lifecycle.get_windows then
+    orig_win, mod_win = lifecycle.get_windows(tabpage)
+  else
+    local session = lifecycle.get_session(tabpage) or {}
+    orig_win, mod_win = session.original_win, session.modified_win
+  end
+  local wins = {}
+  for _, win in ipairs({ orig_win or -1, mod_win or -1 }) do
+    if vim.api.nvim_win_is_valid(win) then
+      table.insert(wins, win)
+    end
+  end
+  return wins
+end
+
+---@param tabpage number
+---@return integer[]
+function M.diff_windows(tabpage)
+  local lifecycle = get_lifecycle()
+  return lifecycle and diff_windows(lifecycle, tabpage) or {}
+end
+
+---@param lifecycle table
+---@param tabpage number
+---@param bufnr number
+---@return boolean
+local function shown_in_diff_window(lifecycle, tabpage, bufnr)
+  for _, win in ipairs(diff_windows(lifecycle, tabpage)) do
+    if vim.api.nvim_win_get_buf(win) == bufnr then
+      return true
+    end
+  end
+  return false
+end
+
+---@param lifecycle table
+---@param tabpage number
+---@param bufnr number
+---@return boolean
+local function is_diff_buffer(lifecycle, tabpage, bufnr)
+  local orig_buf, mod_buf = lifecycle.get_buffers(tabpage)
+  return bufnr == orig_buf or bufnr == mod_buf
+end
+
+---Run `fn` once `bufnr` is one of the tab's diff buffers. On a file switch
+---codediff shows the new buffers in the diff windows first and registers them
+---with the session only after the diff is computed, so a buffer that shows in
+---a diff window but isn't registered yet is checked again until it is. A
+---buffer that leaves the window, or `alive()` turning false, ends the wait.
+---@param tabpage number
+---@param bufnr number
+---@param fn fun(waited: boolean) waited: registration came after this call
+---@param alive? fun(): boolean
+function M.when_diff_buffer(tabpage, bufnr, fn, alive)
+  local lifecycle = get_lifecycle()
+  if not lifecycle then
+    return
+  end
+  local deadline = vim.uv.now() + REGISTER_TIMEOUT_MS
+  local waited = false
+  local function check()
+    if (alive and not alive()) or not vim.api.nvim_buf_is_valid(bufnr) or not lifecycle.get_session(tabpage) then
+      return
+    end
+    if is_diff_buffer(lifecycle, tabpage, bufnr) then
+      fn(waited)
+      return
+    end
+    if not shown_in_diff_window(lifecycle, tabpage, bufnr) or vim.uv.now() > deadline then
+      return
+    end
+    waited = true
+    vim.defer_fn(check, REGISTER_POLL_MS)
+  end
+  check()
+end
+
 ---Relativize a path against the git root for consistent storage/lookup
 ---@param path string|nil
 ---@param lifecycle table
@@ -298,20 +386,27 @@ function M.on_session_created(tabpage)
   end
   buf_augroup = vim.api.nvim_create_augroup("review_buf_marks", { clear = true })
 
-  -- Set up BufEnter autocmd to render marks when entering codediff buffers
-  -- This ensures marks are rendered even if buffers weren't ready initially
-  vim.api.nvim_create_autocmd("BufEnter", {
+  -- Render marks when a diff buffer is entered or swapped into a diff window.
+  -- A new file's buffers are registered with codediff after they show: set
+  -- them up (highlighting, readonly, marks) once they are, because the
+  -- CodeDiffFileSelect handler may have run on the previous file's buffers.
+  local group = buf_augroup
+  vim.api.nvim_create_autocmd({ "BufEnter", "BufWinEnter" }, {
     group = buf_augroup,
-    callback = function()
-      if vim.api.nvim_get_current_tabpage() ~= current_tabpage then
+    callback = function(ev)
+      local tab = current_tabpage
+      if not tab or vim.api.nvim_get_current_tabpage() ~= tab then
         return
       end
-      local bufnr = vim.api.nvim_get_current_buf()
-      local ob, mb = lifecycle.get_buffers(current_tabpage)
-      if bufnr ~= ob and bufnr ~= mb then
-        return
-      end
-      marks.refresh()
+      M.when_diff_buffer(tab, ev.buf, function(waited)
+        if waited then
+          M.on_file_changed(tab)
+        else
+          marks.refresh()
+        end
+      end, function()
+        return buf_augroup == group and current_tabpage == tab
+      end)
     end,
   })
 

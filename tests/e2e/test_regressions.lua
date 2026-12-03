@@ -159,4 +159,39 @@ T["should show no key hints in the popup titles when a submit key is configured"
   expect_no_match(screen, "TAB", true)
 end
 
+-- Review mappings on a buffer, by lhs, whether or not it is current.
+local function has_review_map(buf_expr, lhs)
+  return child.lua_get(string.format([[(function()
+    local buf = %s
+    for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
+      if m.lhs == %q then return true end
+    end
+    return false
+  end)()]], buf_expr, lhs))
+end
+
+local MOD_BUF = [[select(2, require("codediff.ui.lifecycle").get_buffers(vim.api.nvim_get_current_tabpage()))]]
+local ORIG_BUF = [[(require("codediff.ui.lifecycle").get_buffers(vim.api.nvim_get_current_tabpage()))]]
+
+T["should keep keymaps on a new file when codediff takes longer than review's file-select hook"] = function()
+  open_review()
+  -- codediff shows the new file only after git answers; make that slow.
+  child.lua([[
+    local view = require("codediff.ui.view")
+    local show = view.show
+    view.show = function(...)
+      local args = { ... }
+      vim.defer_fn(function() show(unpack(args)) end, 400)
+    end
+  ]])
+  child.type_keys("<Tab>")
+  E.wait_ready("api.lua")
+  eq(has_review_map(MOD_BUF, "i"), true)
+  eq(has_review_map(ORIG_BUF, "i"), true)
+  -- and again from the new file
+  child.type_keys("<S-Tab>")
+  E.wait_ready("README.md")
+  eq(has_review_map(MOD_BUF, "i"), true)
+end
+
 return T
