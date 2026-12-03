@@ -534,8 +534,10 @@ local function pick(repo)
     attach_mappings = function(prompt_buf)
       actions.select_default:replace(function()
         local entry = action_state.get_selected_entry()
-        actions.close(prompt_buf)
+        -- Choose before closing: close wipes the prompt at once, and its
+        -- BufWipeout would otherwise answer first, with nothing.
         done(entry and entry.value.number)
+        actions.close(prompt_buf)
       end)
       vim.api.nvim_create_autocmd("BufWipeout", {
         buffer = prompt_buf,
