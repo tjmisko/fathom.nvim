@@ -118,7 +118,7 @@ A `~` before the line number means the old (left) side of the diff.
 
 `:Review` lists the open pull requests with `gh`. Telescope shows the list from the last run at once and updates it when `gh` answers. Without Telescope, `vim.ui.select` shows the list. Paused reviews come first. `:Review 18` skips the list.
 
-review.nvim fetches the pull request and opens it in the checkout that has its branch. When no checkout has the branch, it creates a worktree. It refuses when a Claude Code process runs in that checkout, unless that process started this Neovim. Comments and reviewed marks are kept for each pull request, so you can pause a review and resume it later.
+review.nvim fetches the pull request and opens it in the checkout that has its branch. When no checkout has the branch, it creates a worktree. It refuses when a Claude Code process runs in that checkout, unless that process started this Neovim. Comments and reviewed marks are kept for each pull request, so you can pause a review and resume it later. Opening a paused review asks in a small window: `r` (or Enter) resumes it, `d` discards it and stashes your edits, `q` cancels.
 
 The review windows are the two diff panes and the file panel. `:q` or `:wq` in the last review window still open, or `:qa` or `:wqa` anywhere in the review tab, opens the finish screen:
 

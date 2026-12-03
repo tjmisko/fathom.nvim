@@ -837,7 +837,13 @@ local function open_pr(repo, number, opts)
   local state = root .. "/pr-" .. number
   local counts = M.counts(state)
   if has_work(counts) then
-    local choice = select({ "resume", "discard" }, { prompt = "#" .. number .. " has a paused review (" .. M.describe(counts) .. ")" })
+    local co = coroutine.running()
+    require("review.resume").ask(number, M.describe(counts), function(answer)
+      vim.schedule(function()
+        coroutine.resume(co, answer)
+      end)
+    end)
+    local choice = coroutine.yield()
     if not choice then
       return false
     end
