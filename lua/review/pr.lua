@@ -27,6 +27,8 @@ end
 ---@field tab integer
 ---@field prompt_buf integer|nil the file buffer :Review was called from
 ---@field quit_after boolean :Review ran from the command line
+---@field base string the ref the review compares against, e.g. origin/main
+---@field windows integer[]|nil the review windows last seen, see review_windows
 
 ---@type ReviewPrSession|nil
 M.session = nil
@@ -648,20 +650,75 @@ local function in_tab(tab, fn)
   vim.cmd("noautocmd " .. vim.api.nvim_tabpage_get_number(current) .. "tabnext")
 end
 
--- Typed :q, :wq and the like open the finish screen in the review tab. With
--- a bang (:qa!) they keep their meaning.
+-- Typed :q, :wq and the like, in the review tab. A window-closing command
+-- (false) finishes the review only from the last review window; elsewhere it
+-- keeps its meaning, so a fugitive or help window closes as usual. Quitting
+-- everything (true) always finishes it. With a bang (:qa!) they keep their
+-- meaning.
 local EXIT_COMMANDS = {
-  q = false, quit = false, qa = false, qall = false,
-  wq = true, x = true, xit = true, wqa = true, wqall = true, xa = true, xall = true,
+  q = { all = false, writes = false },
+  quit = { all = false, writes = false },
+  wq = { all = false, writes = true },
+  x = { all = false, writes = true },
+  xit = { all = false, writes = true },
+  qa = { all = true, writes = false },
+  qall = { all = true, writes = false },
+  wqa = { all = true, writes = true },
+  wqall = { all = true, writes = true },
+  xa = { all = true, writes = true },
+  xall = { all = true, writes = true },
 }
+
+---The windows codediff opened for the review that are still open: the two
+---diff panes and the file panel. Closing a diff pane ends codediff's own
+---session, so the windows seen last time stand in once it is gone.
+---@param session ReviewPrSession
+---@return integer[]
+function M.review_windows(session)
+  local ok, lifecycle = pcall(require, "codediff.ui.lifecycle")
+  local diff = ok and lifecycle.get_session(session.tab)
+  if diff then
+    local seen = { diff.original_win, diff.modified_win }
+    local panel = diff.panel and diff.panel.view
+    if panel and panel.winid then
+      table.insert(seen, panel.winid)
+    end
+    session.windows = seen
+  end
+  local open = {}
+  for _, win in ipairs(session.windows or {}) do
+    if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_tabpage(win) == session.tab then
+      table.insert(open, win)
+    end
+  end
+  return open
+end
+
+---True when closing the current window would leave no review window open.
+---@return boolean
+local function in_last_review_window()
+  local windows = M.review_windows(M.session)
+  local current = vim.api.nvim_get_current_win()
+  if not vim.tbl_contains(windows, current) then
+    return false
+  end
+  return #windows == 1
+end
 
 ---@return string keys for <CR> on the command line
 function M.cmdline_enter()
-  local writes = EXIT_COMMANDS[vim.trim(vim.fn.getcmdline())]
-  if vim.fn.getcmdtype() ~= ":" or writes == nil or not M.in_review() then
+  local command = EXIT_COMMANDS[vim.trim(vim.fn.getcmdline())]
+  if vim.fn.getcmdtype() ~= ":" or command == nil or not M.in_review() then
     return "<CR>"
   end
-  return "<C-u>Review exit" .. (writes and " write" or "") .. "<CR>"
+  if not command.all and not in_last_review_window() then
+    if command.writes and vim.tbl_contains(M.review_windows(M.session), vim.api.nvim_get_current_win()) then
+      -- The base side is a revision, not a file: :wq there would stop at E382.
+      return vim.bo.buftype == "" and "<C-u>update | quit<CR>" or "<C-u>quit<CR>"
+    end
+    return "<CR>"
+  end
+  return "<C-u>Review exit" .. (command.writes and " write" or "") .. "<CR>"
 end
 
 ---@type table|nil the <CR> command-line mapping in place before the review
@@ -692,16 +749,29 @@ local function reset_review_state()
   require("review.reviewed").reset()
 end
 
----The codediff tab opened after `origin_tab`, once it exists.
----@param origin_tab integer
+---Codediff tabs open now, so a new one can be told apart from them.
+---@return table<integer, boolean>
+local function codediff_tabs()
+  local lifecycle = require("codediff.ui.lifecycle")
+  local tabs = {}
+  for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+    if lifecycle.get_session(tab) then
+      tabs[tab] = true
+    end
+  end
+  return tabs
+end
+
+---The codediff tab that is not in `existing`, once it exists.
+---@param existing table<integer, boolean>
 ---@return integer|nil
-local function wait_for_review_tab(origin_tab)
+local function wait_for_review_tab(existing)
   local co = coroutine.running()
   local lifecycle = require("codediff.ui.lifecycle")
   local deadline = vim.uv.now() + 15000
   local function find()
     for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
-      if tab ~= origin_tab and lifecycle.get_session(tab) then
+      if not existing[tab] and lifecycle.get_session(tab) then
         return tab
       end
     end
@@ -716,6 +786,42 @@ local function wait_for_review_tab(origin_tab)
   end
   vim.schedule(poll)
   return coroutine.yield()
+end
+
+---Open codediff on `head` against `base` in `worktree`, in a tab of its own.
+---Runs in a coroutine; the current tab and the global directory are left as
+---they were.
+---@param worktree string
+---@param head string
+---@param base string
+---@return integer|nil tab
+local function open_review_tab(worktree, head, base)
+  local origin_tab = vim.api.nvim_get_current_tabpage()
+  local existing = codediff_tabs()
+  existing[origin_tab] = true
+  local global_cwd = vim.fn.getcwd(-1, -1)
+  vim.cmd.cd(vim.fn.fnameescape(worktree))
+  -- codediff finds the repository from the current buffer's file, and the
+  -- buffer :Review was called from may be outside it: start from a blank tab.
+  vim.cmd("tabnew")
+  local scratch_tab = vim.api.nvim_get_current_tabpage()
+  require("review").open_branch(head, base)
+  -- codediff opens its tab once git answers.
+  local tab = wait_for_review_tab(existing)
+  if vim.api.nvim_tabpage_is_valid(scratch_tab) and scratch_tab ~= tab then
+    vim.cmd("noautocmd " .. vim.api.nvim_tabpage_get_number(scratch_tab) .. "tabclose")
+  end
+  if tab then
+    in_tab(tab, function()
+      vim.cmd.tcd(vim.fn.fnameescape(worktree))
+    end)
+  end
+  if vim.api.nvim_tabpage_is_valid(origin_tab) then
+    in_tab(origin_tab, function()
+      vim.cmd.cd(vim.fn.fnameescape(global_cwd))
+    end)
+  end
+  return tab
 end
 
 ---@param repo ReviewPrRepo
@@ -788,27 +894,7 @@ local function open_pr(repo, number, opts)
   store.reset()
   require("review.reviewed").reset()
 
-  local origin_tab = vim.api.nvim_get_current_tabpage()
-  local global_cwd = vim.fn.getcwd(-1, -1)
-  vim.cmd.cd(vim.fn.fnameescape(worktree))
-  -- codediff finds the repository from the current buffer's file, and the
-  -- buffer :Review was called from may be outside it: start from a blank tab.
-  vim.cmd("tabnew")
-  local scratch_tab = vim.api.nvim_get_current_tabpage()
-  require("review").open_branch(head, remote .. "/" .. base)
-  -- codediff opens its tab once git answers.
-  local tab = wait_for_review_tab(origin_tab)
-  if vim.api.nvim_tabpage_is_valid(scratch_tab) and scratch_tab ~= tab then
-    vim.cmd("noautocmd " .. vim.api.nvim_tabpage_get_number(scratch_tab) .. "tabclose")
-  end
-  if tab then
-    in_tab(tab, function()
-      vim.cmd.tcd(vim.fn.fnameescape(worktree))
-    end)
-  end
-  in_tab(origin_tab, function()
-    vim.cmd.cd(vim.fn.fnameescape(global_cwd))
-  end)
+  local tab = open_review_tab(worktree, head, remote .. "/" .. base)
   if not tab then
     reset_review_state()
     fail("The review of #" .. number .. " did not open")
@@ -825,7 +911,9 @@ local function open_pr(repo, number, opts)
     tab = tab,
     prompt_buf = opts.prompt_buf,
     quit_after = opts.quit_after,
+    base = remote .. "/" .. base,
   }
+  M.review_windows(M.session)
   return true
 end
 
@@ -873,7 +961,7 @@ function M.open(arg)
   setup()
   if M.session and vim.api.nvim_tabpage_is_valid(M.session.tab) then
     vim.api.nvim_set_current_tabpage(M.session.tab)
-    notify("Already reviewing #" .. M.session.number .. "; :wq to finish it first", vim.log.levels.WARN)
+    notify("Already reviewing #" .. M.session.number .. "; :wqa to finish it first", vim.log.levels.WARN)
     return
   end
   local spec, err = M.parse_spec(arg)
@@ -936,6 +1024,42 @@ function M.exit(write)
     return
   end
   require("review.finish").open(M.session)
+end
+
+local resetting = false
+
+---:Review view reset: put back the two diff panes and the file panel, in a
+---fresh tab that replaces the review tab. Comments, reviewed marks and edits
+---are kept; other windows in the review tab (fugitive, help) close with it.
+function M.reset_view()
+  local session = M.session
+  if not session or not vim.api.nvim_tabpage_is_valid(session.tab) then
+    notify("Not in a pull request review", vim.log.levels.WARN)
+    return
+  end
+  if resetting then
+    return
+  end
+  resetting = true
+  spawn(function()
+    local old_tab = session.tab
+    local ok, tab = pcall(open_review_tab, session.worktree, session.head, session.base)
+    resetting = false
+    if not ok then
+      error(tab, 0)
+    end
+    if not tab then
+      fail("The review of #" .. session.number .. " did not reopen")
+    end
+    session.tab = tab
+    session.windows = nil
+    M.review_windows(session)
+    -- noautocmd: the review's TabClosed handlers would end the session.
+    vim.cmd("noautocmd " .. vim.api.nvim_tabpage_get_number(old_tab) .. "tabclose")
+    -- codediff missed TabClosed too: let go of the old tab's diff.
+    pcall(require("codediff.ui.lifecycle").cleanup, old_tab)
+    vim.api.nvim_set_current_tabpage(tab)
+  end)
 end
 
 return M

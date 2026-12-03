@@ -1,5 +1,5 @@
 -- :Review N reviews a pull request in the checkout that has its branch, and
--- :q / :wq end it on the finish screen. gh is a stub; git is real.
+-- :q / :wq in its last window, or :qa anywhere in it, end it on the finish screen. gh is a stub; git is real.
 local H = dofile("tests/helpers.lua")
 local eq, expect_match, expect_no_match = H.eq, H.expect_match, H.expect_no_match
 local child = MiniTest.new_child_neovim()
@@ -115,7 +115,7 @@ local function open_review(arg)
 end
 
 local function finish_screen(cmd)
-  child.type_keys(":" .. (cmd or "wq") .. "<CR>")
+  child.type_keys(":" .. (cmd or "wqa") .. "<CR>")
   E.wait_for(ON_FINISH, "the finish screen")
 end
 
@@ -366,7 +366,7 @@ T["picker"]["should list a paused review with edits first"] = function()
   start()
   open_review()
   edit_agent()
-  finish_screen("wq")
+  finish_screen("wqa")
   child.type_keys("p")
   E.wait_for(NO_SESSION, "the review to pause")
   child.lua([[
@@ -389,7 +389,7 @@ T["picker"]["should use the saved list when gh fails"] = function()
   child.cmd("Review")
   E.wait_for(IN_REVIEW, "a review session", 15000)
   E.wait_ready("a.txt")
-  finish_screen("q")
+  finish_screen("qa")
   child.type_keys("x")
   E.wait_for(NO_SESSION, "the review to end")
   vim.fn.writefile({}, T_DIR .. "/list.fail")
@@ -408,9 +408,25 @@ end
 
 T["exit"] = MiniTest.new_set()
 
-T["exit"]["should open the finish screen on :q and :wq in the review tab"] = function()
+-- The review windows still open in the review tab.
+local REVIEW_WINDOWS = [[#require("review.pr").review_windows(require("review.pr").session)]]
+
+local function go_to_review_window(index)
+  child.lua([[
+    local pr = require("review.pr")
+    vim.api.nvim_set_current_win(pr.review_windows(pr.session)[...])
+  ]], { index })
+end
+
+T["exit"]["should open the finish screen on :q and :wq in the last review window"] = function()
   start()
   open_review()
+  eq(child.lua_get(REVIEW_WINDOWS), 3)
+  -- Closing a diff pane ends codediff's session, which closes the file panel.
+  child.type_keys(":q<CR>")
+  E.wait_for(REVIEW_WINDOWS .. " == 1", "the review windows to close")
+  eq(child.lua_get(ON_FINISH), false)
+  go_to_review_window(1)
   finish_screen("q")
   expect_match(finish_text(), "#7  Feature")
   expect_no_match(finish_text(), "Send to Claude")
@@ -418,6 +434,97 @@ T["exit"]["should open the finish screen on :q and :wq in the review tab"] = fun
   eq(child.lua_get(ON_FINISH), false)
   eq(child.lua_get(IN_REVIEW), true)
   finish_screen("wq")
+end
+
+T["exit"]["should close a read-only diff pane on :wq without writing it"] = function()
+  start()
+  open_review()
+  child.lua([[
+    local lifecycle = require("codediff.ui.lifecycle")
+    local original = lifecycle.get_windows(require("review.pr").session.tab)
+    vim.api.nvim_set_current_win(original)
+  ]])
+  local closed = child.api.nvim_get_current_win()
+  child.type_keys(":wq<CR>")
+  E.wait_for("not vim.api.nvim_win_is_valid(" .. closed .. ")", "the diff pane to close")
+  eq(child.lua_get(REVIEW_WINDOWS) > 0, true)
+  eq(child.lua_get(ON_FINISH), false)
+  expect_no_match(child.cmd_capture("messages"), "E45")
+end
+
+T["exit"]["should close only the review window on :q while other review windows are open"] = function()
+  start()
+  open_review()
+  local closed = child.api.nvim_get_current_win()
+  child.type_keys(":q<CR>")
+  E.wait_for(REVIEW_WINDOWS .. " == 1", "the review window to close")
+  eq(child.api.nvim_win_is_valid(closed), false)
+  eq(child.lua_get(ON_FINISH), false)
+  eq(child.lua_get(IN_REVIEW), true)
+end
+
+T["exit"]["should open the finish screen on :qa from any window of the review tab"] = function()
+  start()
+  open_review()
+  child.cmd("botright new")
+  finish_screen("qa")
+end
+
+T["exit"]["should keep :q's meaning in a window of the review tab that is not the review's"] = function()
+  start()
+  open_review()
+  child.cmd("botright new")
+  local extra = child.api.nvim_get_current_win()
+  child.type_keys(":q<CR>")
+  eq(child.api.nvim_win_is_valid(extra), false)
+  eq(child.lua_get(ON_FINISH), false)
+  eq(child.lua_get(REVIEW_WINDOWS), 3)
+end
+
+T["exit"]["should write and close a file window of the review tab on :wq, like a commit message"] = function()
+  start()
+  open_review()
+  local msg = T_DIR .. "/COMMIT_EDITMSG"
+  child.cmd("botright split " .. vim.fn.fnameescape(msg))
+  child.api.nvim_buf_set_lines(0, 0, -1, false, { "fix: a message" })
+  child.type_keys(":wq<CR>")
+  eq(vim.fn.readfile(msg), { "fix: a message" })
+  eq(child.lua_get(ON_FINISH), false)
+  eq(child.lua_get(REVIEW_WINDOWS), 3)
+end
+
+T["view"] = MiniTest.new_set()
+
+T["view"]["should bring back both diff panes and the file panel after they were closed"] = function()
+  start()
+  open_review()
+  child.lua([[require("review.store").add("a.txt", 1, "note", "kept note")]])
+  child.type_keys(":q<CR>")
+  E.wait_for(REVIEW_WINDOWS .. " == 1", "a review window to close")
+  child.cmd("botright new")
+  local tabs = #child.api.nvim_list_tabpages()
+  child.cmd("Review view reset")
+  E.wait_for(REVIEW_WINDOWS .. " == 3", "the review windows to come back", 15000)
+  E.wait_ready("a.txt")
+  eq(#child.api.nvim_list_tabpages(), tabs)
+  eq(child.lua_get(IN_REVIEW .. [[ and vim.api.nvim_get_current_tabpage() == require("review.pr").session.tab]]), true)
+  eq(child.lua_get([[require("codediff.ui.lifecycle").get_session(require("review.pr").session.tab) ~= nil]]), true)
+  eq(child.lua_get([[require("review.store").get_all()[1].text]]), "kept note")
+  eq(child.fn.getcwd(), agent)
+  eq(child.fn.getcwd(-1, -1), repo)
+  finish_screen("qa")
+end
+
+T["view"]["should warn outside a pull request review"] = function()
+  start()
+  child.cmd("Review view reset")
+  expect_match(notes(), "Not in a pull request review")
+end
+
+T["view"]["should reject an unknown view action"] = function()
+  start()
+  child.cmd("Review view sideways")
+  expect_match(notes(), "Unknown view action: sideways")
 end
 
 T["exit"]["should keep :q's meaning outside the review tab"] = function()
@@ -448,7 +555,7 @@ T["exit"]["should not expand :qa! in the review tab"] = function()
   child.type_keys("<Esc>")
 end
 
-T["exit"]["should refuse :q when a file has unsaved changes"] = function()
+T["exit"]["should refuse :qa when a file has unsaved changes"] = function()
   start()
   open_review()
   vim.fn.writefile({ "b" }, agent .. "/b.txt")
@@ -457,12 +564,12 @@ T["exit"]["should refuse :q when a file has unsaved changes"] = function()
     vim.fn.bufload(buf)
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "unsaved" })
   ]], { agent .. "/b.txt" })
-  child.type_keys(":q<CR>")
+  child.type_keys(":qa<CR>")
   eq(child.lua_get(ON_FINISH), false)
   expect_match(notes(), "Unsaved changes in")
 end
 
-T["exit"]["should save files on :wq"] = function()
+T["exit"]["should save files on :wqa"] = function()
   start()
   open_review()
   child.lua([[
@@ -470,7 +577,7 @@ T["exit"]["should save files on :wq"] = function()
     vim.fn.bufload(buf)
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "saved" })
   ]], { agent .. "/b.txt" })
-  finish_screen("wq")
+  finish_screen("wqa")
   eq(vim.fn.readfile(agent .. "/b.txt"), { "saved" })
   expect_match(finish_text(), "1 edited")
 end

@@ -120,7 +120,7 @@ A `~` before the line number means the old (left) side of the diff.
 
 review.nvim fetches the pull request and opens it in the checkout that has its branch. When no checkout has the branch, it creates a worktree. It refuses when a Claude Code process runs in that checkout, unless that process started this Neovim. Comments and reviewed marks are kept for each pull request, so you can pause a review and resume it later.
 
-`:q` or `:wq` in the review tab opens the finish screen:
+The review windows are the two diff panes and the file panel. `:q` or `:wq` in the last review window still open, or `:qa` or `:wqa` anywhere in the review tab, opens the finish screen:
 
 | Key | Action |
 |-----|--------|
@@ -129,6 +129,8 @@ review.nvim fetches the pull request and opens it in the checkout that has its b
 | `p` | Pause. Keep the comments, marks and edits |
 | `x` | Abandon. Submit nothing and clear the comments |
 | `e` | Choose what happens to your edits in the checkout: keep, commit or discard (stash) |
+
+`:q` and `:wq` elsewhere keep their usual meaning. They close a fugitive status or commit-message window, a help window, or a review window while another review window is still open. Closing either diff pane ends codediff's view and closes the file panel with it. `:Review view reset` brings back the diff panes and the file panel, and keeps comments, marks and edits. Any other window in the review tab closes.
 
 `:qa!` quits without the finish screen. When `:Review` runs from the command line (`nvim +Review`), Neovim quits after the review.
 

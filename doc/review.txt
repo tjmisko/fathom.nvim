@@ -51,12 +51,22 @@ All commands start with `:Review`.
 :Review                     Pick an open pull request to review, with `gh`.
 
 :Review {n}                 Review pull request {n}. Also `#`{n} and
-:Review {owner/repo#n}      {owner/repo#n}. In the review tab, `:q` and
-                            `:wq` open the finish screen: `s` sends the
-                            export to the file `:Review` was run from, `c`,
-                            `a` and `r` submit it with `gh pr review`, `p`
-                            pauses and `x` abandons. `e` chooses what
-                            happens to your edits. `:qa!` quits.
+:Review {owner/repo#n}      {owner/repo#n}. `:q` and `:wq` in the last
+                            review window (diff panes and file panel), or
+                            `:qa` and `:wqa` anywhere in the review tab,
+                            open the finish screen: `s` sends the export to
+                            the file `:Review` was run from, `c`, `a` and
+                            `r` submit it with `gh pr review`, `p` pauses
+                            and `x` abandons. `e` chooses what happens to
+                            your edits. `:q` and `:wq` in other windows,
+                            such as fugitive's, keep their meaning.
+                            `:qa!` quits.
+
+                                                               *:Review-view*
+:Review view reset          Bring back the diff panes and the file panel of
+                            the pull request review in a fresh review tab.
+                            Comments, marks and edits stay. Other windows in
+                            the review tab close.
 
 :Review open                Open the codediff view with the review keymaps.
                             The view shows the staged and unstaged changes.
