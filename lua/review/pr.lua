@@ -278,8 +278,13 @@ function M.counts(state)
   local comments = read_json(state .. "/comments.json")
   local reviewed = read_json(state .. "/reviewed.json")
   local worktree = read_line(state .. "/worktree")
+  -- comments.json maps each file to its list of comments.
+  local comment_count = 0
+  for _, file_comments in pairs(type(comments) == "table" and comments or {}) do
+    comment_count = comment_count + (type(file_comments) == "table" and #file_comments or 0)
+  end
   return {
-    comments = type(comments) == "table" and #comments or 0,
+    comments = comment_count,
     reviewed = type(reviewed) == "table" and vim.tbl_count(reviewed) or 0,
     edits = worktree and vim.fn.isdirectory(worktree) == 1 and M.edit_count(worktree) or 0,
   }

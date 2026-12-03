@@ -220,4 +220,29 @@ T["progress"]["should fit a screen narrower than the text"] = function()
   eq(width <= 20, true)
 end
 
+T["counts"] = MiniTest.new_set()
+
+local function state_with(files)
+  local dir = vim.fn.tempname()
+  vim.fn.mkdir(dir, "p")
+  for name, data in pairs(files) do
+    vim.fn.writefile({ vim.json.encode(data) }, dir .. "/" .. name)
+  end
+  return dir
+end
+
+T["counts"]["should count the comments of every file in comments.json"] = function()
+  local dir = state_with({
+    ["comments.json"] = { ["a.txt"] = { { text = "one" }, { text = "two" } }, ["b.txt"] = { { text = "three" } } },
+    ["reviewed.json"] = { ["a.txt"] = true },
+  })
+  eq(pr.counts(dir), { comments = 3, reviewed = 1, edits = 0 })
+end
+
+T["counts"]["should count nothing when the state dir is empty or malformed"] = function()
+  eq(pr.counts(state_with({})), { comments = 0, reviewed = 0, edits = 0 })
+  eq(pr.counts(state_with({ ["comments.json"] = "not a table" })).comments, 0)
+  eq(pr.counts(state_with({ ["comments.json"] = { ["a.txt"] = "not a list" } })).comments, 0)
+end
+
 return T
