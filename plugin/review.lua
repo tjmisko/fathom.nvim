@@ -4,6 +4,8 @@ end
 vim.g.loaded_review = true
 
 local subcommands = {
+  pr = { fn = function(args) require("review.pr").open(args[1]) end, desc = "Review a pull request (18, owner/repo#18, or pick one)" },
+  exit = { fn = function(args) require("review.pr").exit(args[1] == "write") end, desc = "Finish the pull request review (:q and :wq run this)" },
   open = { fn = function() require("review").open() end, desc = "Open codediff with review" },
   commits = { fn = function(args) require("review").open_commits(args[1], args[2]) end, desc = "Select commits to review (optional: SHA or rev1 rev2)" },
   branch = { fn = function(args) require("review").open_branch(args[1], args[2]) end, desc = "Review a branch against its base (TARGET [BASE], or pick target and optionally base)" },
@@ -35,9 +37,10 @@ vim.api.nvim_create_user_command("Review", function(opts)
   local args = opts.fargs
   local cmd = args[1]
 
-  -- Default to "open" if no subcommand
-  if not cmd or cmd == "" then
-    cmd = "open"
+  -- No subcommand, or a PR number: review a pull request
+  if not cmd or cmd == "" or require("review.pr").parse_spec(cmd) then
+    require("review.pr").open(cmd)
+    return
   end
 
   local subcmd = subcommands[cmd]

@@ -25,7 +25,7 @@ end
 
 
 local function open_review()
-  child.cmd("Review")
+  child.cmd("Review open")
   wait_for(READY, "review ready", 15000)
 end
 

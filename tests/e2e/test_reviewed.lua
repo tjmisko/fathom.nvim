@@ -74,7 +74,7 @@ local T = MiniTest.new_set({
 })
 
 local function open_review()
-  child.cmd("Review")
+  child.cmd("Review open")
   E.wait_ready("a.lua")
 end
 
@@ -166,7 +166,7 @@ T["should open the first unreviewed file when a review with marks is resumed"] =
   E.wait_ready("b.lua")
   child.cmd("tabclose")
   child.lua([[require("review.hooks").on_session_closed()]])
-  child.cmd("Review")
+  child.cmd("Review open")
   E.wait_ready("b.lua")
   eq(child.lua_get([[require("review.hooks").get_cursor_position()]]), "b.lua")
 end
@@ -175,7 +175,7 @@ T["should open the first file when a resumed review has no marks"] = function()
   open_review()
   child.cmd("tabclose")
   child.lua([[require("review.hooks").on_session_closed()]])
-  child.cmd("Review")
+  child.cmd("Review open")
   E.wait_ready("a.lua")
 end
 
@@ -249,7 +249,7 @@ T["marks persist across restarts"] = function()
   child.type_keys("r")
   E.wait_ready("b.lua")
   E.restart(repo)
-  child.cmd("Review")
+  child.cmd("Review open")
   E.wait_ready("b.lua") -- resumes on the first unreviewed file
   E.wait_for(string.format([[(%s):find("✓", 1, true) ~= nil]], E.EXPLORER_TEXT), "check mark after restart")
   eq(reviewed_rows(), "a.lua")
@@ -379,7 +379,7 @@ local function editable()
 end
 
 local function open_editable_review()
-  child.cmd("Review")
+  child.cmd("Review open")
   E.wait_for([[require("review.hooks").get_cursor_position() == "a.lua"]], "a.lua open", 15000)
   E.wait_for([[vim.bo.modifiable and vim.fn.maparg("<Space><Space>", "n") ~= ""]], "editable right pane", 15000)
 end

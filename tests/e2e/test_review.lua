@@ -120,7 +120,7 @@ end
 
 
 local function open_review()
-  child.cmd("Review")
+  child.cmd("Review open")
   wait_ready("api.lua")
 end
 

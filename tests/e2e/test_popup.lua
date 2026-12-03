@@ -44,7 +44,7 @@ local T = MiniTest.new_set({
 })
 
 local function open_popup()
-  child.cmd("Review")
+  child.cmd("Review open")
   E.wait_ready("api.lua")
   child.type_keys("15G", "i")
   E.wait_for(E.IN_POPUP, "comment popup")
@@ -156,7 +156,7 @@ T["should move between the file's hunks with <C-n> and <C-p> when they are confi
     local km = require("review.config").get().keymaps
     km.next_hunk, km.prev_hunk = "<C-n>", "<C-p>"
   ]])
-  child.cmd("Review")
+  child.cmd("Review open")
   E.wait_ready("api.lua")
   child.type_keys("1G", "<C-n>")
   eq(child.fn.line("."), 5)

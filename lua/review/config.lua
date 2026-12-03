@@ -137,6 +137,10 @@ M.defaults = {
   codediff = {
     readonly = true,
   },
+  pr = {
+    repo_dirs = {}, -- where :Review owner/repo#18 looks for a checkout of owner/repo
+    worktree_cmd = nil, -- function(branch, base) returning argv that creates a worktree and prints its path last
+  },
   focus = {
     enabled = false, -- Core files first, then Peripheral, each with its intent
     file = nil, -- nil reads $REVIEW_FOCUS_FILE

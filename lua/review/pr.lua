@@ -1,0 +1,904 @@
+-- Pull request reviews: pick a PR, review its branch in the checkout that has
+-- it, and submit the comments with gh.
+local M = {}
+
+local config = require("review.config")
+local storage = require("review.storage")
+local store = require("review.store")
+local focus = require("review.focus")
+
+local function notify(msg, level)
+  vim.notify(msg, level or vim.log.levels.INFO, { title = "review.nvim" })
+end
+
+---@class ReviewPrRepo
+---@field root string checkout that git and gh run in
+---@field remote string remote the PRs live on
+---@field url string
+---@field slug string owner/name
+
+---@class ReviewPrSession
+---@field number integer
+---@field repo ReviewPrRepo
+---@field title string
+---@field head string
+---@field state string
+---@field worktree string
+---@field tab integer
+---@field prompt_buf integer|nil the file buffer :Review was called from
+---@field quit_after boolean :Review ran from the command line
+
+---@type ReviewPrSession|nil
+M.session = nil
+
+M._proc = "/proc"
+
+-- Progress: a spinner in the command line while gh and git run.
+local progress = {}
+do
+  local frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
+  local timer, text, i = nil, nil, 0
+
+  function progress.set(msg)
+    text = msg
+    if timer then
+      return
+    end
+    timer = vim.uv.new_timer()
+    timer:start(0, 100, vim.schedule_wrap(function()
+      if not text then
+        return
+      end
+      i = i % #frames + 1
+      vim.api.nvim_echo({ { frames[i] .. " " .. text } }, false, {})
+    end))
+  end
+
+  function progress.stop()
+    if timer then
+      timer:stop()
+      timer:close()
+      timer = nil
+    end
+    if text then
+      text = nil
+      vim.api.nvim_echo({ { "" } }, false, {})
+    end
+  end
+end
+M._progress = progress
+
+-- Async steps run in a coroutine; fail() ends one with a message.
+
+local function fail(msg)
+  error({ review = msg }, 0)
+end
+
+---@param fn fun()
+local function spawn(fn)
+  coroutine.wrap(function()
+    local ok, err = xpcall(fn, function(e)
+      return type(e) == "table" and e or debug.traceback(e)
+    end)
+    if not ok then
+      progress.stop()
+      notify(type(err) == "table" and err.review or tostring(err), vim.log.levels.ERROR)
+    end
+  end)()
+end
+M._spawn = spawn
+
+---@return vim.SystemCompleted
+local function system(cmd, opts)
+  local co = coroutine.running()
+  local ok, err = pcall(vim.system, cmd, vim.tbl_extend("force", { text = true }, opts or {}), function(result)
+    vim.schedule(function()
+      coroutine.resume(co, result)
+    end)
+  end)
+  if not ok then
+    return { code = 127, signal = 0, stdout = "", stderr = tostring(err) }
+  end
+  return coroutine.yield()
+end
+
+---@return string stdout, trimmed
+local function must(cmd, opts)
+  local result = system(cmd, opts)
+  if result.code ~= 0 then
+    local stderr = vim.trim(result.stderr or "")
+    fail(table.concat(cmd, " ", 1, math.min(#cmd, 3)) .. " failed" .. (stderr ~= "" and (": " .. stderr) or ""))
+  end
+  return vim.trim(result.stdout or "")
+end
+
+local function select(items, opts)
+  local co = coroutine.running()
+  vim.ui.select(items, opts, function(choice)
+    vim.schedule(function()
+      coroutine.resume(co, choice)
+    end)
+  end)
+  return coroutine.yield()
+end
+
+---@param path string
+---@return any
+local function read_json(path)
+  local ok, lines = pcall(vim.fn.readfile, path)
+  if not ok or #lines == 0 then
+    return nil
+  end
+  local ok_json, data = pcall(vim.json.decode, table.concat(lines, "\n"))
+  return ok_json and data or nil
+end
+
+---@param path string
+---@return string|nil
+local function read_line(path)
+  local ok, lines = pcall(vim.fn.readfile, path, "", 1)
+  return ok and lines[1] ~= "" and lines[1] or nil
+end
+
+---`18`, `#18` or `owner/repo#18`; nil for no argument.
+---@param arg string|nil
+---@return { number: integer, slug?: string }|nil spec
+---@return string|nil err
+function M.parse_spec(arg)
+  arg = vim.trim(arg or "")
+  if arg == "" then
+    return nil
+  end
+  local number = arg:match("^#?(%d+)$")
+  if number then
+    return { number = tonumber(number) }
+  end
+  local slug, n = arg:match("^([%w._-]+/[%w._-]+)#(%d+)$")
+  if slug then
+    return { number = tonumber(n), slug = slug }
+  end
+  return nil, "Not a pull request: " .. arg .. " (use 18 or owner/repo#18)"
+end
+
+---owner/name of a remote URL, for https, ssh and scp-like forms.
+---@param url string
+---@return string|nil
+function M.slug_of(url)
+  url = url:gsub("/+$", ""):gsub("%.git$", "")
+  return url:match("([^/:]+/[^/:]+)$")
+end
+
+---Where a repository's PR reviews keep their state: one pr-N dir each.
+---@param url string
+---@return string
+function M.state_root(url)
+  local base = vim.env.XDG_STATE_HOME
+  if not base or base == "" then
+    base = vim.env.HOME .. "/.local/state"
+  end
+  return base .. "/review/" .. url:gsub("[^%w._-]", "_")
+end
+
+---@param dir string
+---@return string|nil
+local function git_root(dir)
+  local result = system({ "git", "-C", dir, "rev-parse", "--show-toplevel" })
+  return result.code == 0 and vim.trim(result.stdout) or nil
+end
+
+---upstream when it exists (a fork's PRs live there), else origin.
+---@param root string
+---@return ReviewPrRepo|nil
+local function repo_at(root)
+  for _, remote in ipairs({ "upstream", "origin" }) do
+    local result = system({ "git", "-C", root, "config", "--get", "remote." .. remote .. ".url" })
+    local url = vim.trim(result.stdout or "")
+    if result.code == 0 and url ~= "" then
+      return { root = root, remote = remote, url = url, slug = M.slug_of(url) or url }
+    end
+  end
+  return nil
+end
+
+---@param slug string|nil owner/name; nil for the repository of the cwd
+---@return ReviewPrRepo
+local function resolve_repo(slug)
+  local cwd_root = git_root(vim.fn.getcwd())
+  if not slug then
+    if not cwd_root then
+      fail("Not in a git repository")
+    end
+    return repo_at(cwd_root) or fail("No upstream or origin remote in " .. cwd_root)
+  end
+  local candidates = { cwd_root }
+  for _, dir in ipairs((config.get().pr or {}).repo_dirs or {}) do
+    vim.list_extend(candidates, vim.fn.glob(vim.fn.expand(dir) .. "/*/", false, true))
+  end
+  for _, dir in ipairs(candidates) do
+    local root = dir and git_root(dir)
+    local repo = root and repo_at(root)
+    if repo and repo.slug:lower() == slug:lower() then
+      return repo
+    end
+  end
+  return fail("No local checkout of " .. slug .. " (see pr.repo_dirs)")
+end
+
+---@param dir string
+---@return integer
+function M.edit_count(dir)
+  local result = vim.system({ "git", "-C", dir, "status", "--porcelain" }, { text = true }):wait()
+  if result.code ~= 0 then
+    return 0
+  end
+  return #vim.split(vim.trim(result.stdout), "\n", { trimempty = true })
+end
+
+---Comments, reviewed files and your edits in a PR's state dir.
+---@param state string
+---@return { comments: integer, reviewed: integer, edits: integer }
+function M.counts(state)
+  local comments = read_json(state .. "/comments.json")
+  local reviewed = read_json(state .. "/reviewed.json")
+  local worktree = read_line(state .. "/worktree")
+  return {
+    comments = type(comments) == "table" and #comments or 0,
+    reviewed = type(reviewed) == "table" and vim.tbl_count(reviewed) or 0,
+    edits = worktree and vim.fn.isdirectory(worktree) == 1 and M.edit_count(worktree) or 0,
+  }
+end
+
+---@param counts { comments: integer, reviewed: integer, edits: integer }
+---@return string
+function M.describe(counts)
+  return string.format("%d comments, %d reviewed, %d edited", counts.comments, counts.reviewed, counts.edits)
+end
+
+---@param counts { comments: integer, reviewed: integer, edits: integer }
+---@return boolean
+local function has_work(counts)
+  return counts.comments + counts.reviewed + counts.edits > 0
+end
+
+---Process ids from `pid` up to init.
+---@param proc string
+---@param pid integer
+---@return table<integer, true>
+function M.ancestors(proc, pid)
+  local seen = {}
+  while pid and pid > 1 and not seen[pid] do
+    seen[pid] = true
+    local stat = read_line(proc .. "/" .. pid .. "/stat")
+    pid = stat and tonumber(stat:match("%)%s+%S+%s+(%d+)")) or nil
+  end
+  return seen
+end
+
+---True when a Claude Code process runs in `dir` or below it. Claude processes
+---that started this Neovim are waiting on it, so they don't count.
+---@param dir string
+---@param proc? string
+---@param skip? table<integer, true>
+---@return boolean
+function M.agent_running(dir, proc, skip)
+  proc = proc or M._proc
+  skip = skip or M.ancestors(M._proc, vim.fn.getpid())
+  dir = vim.uv.fs_realpath(dir) or dir
+  for name, kind in vim.fs.dir(proc) do
+    local pid = tonumber(name)
+    if pid and kind == "directory" and not skip[pid] and read_line(proc .. "/" .. name .. "/comm") == "claude" then
+      local cwd = vim.uv.fs_readlink(proc .. "/" .. name .. "/cwd")
+      if cwd and (cwd == dir or cwd:sub(1, #dir + 1) == dir .. "/") then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+---Path of the checkout that has `branch` checked out, if any.
+---@param root string
+---@param branch string
+---@return string|nil
+local function checkout_of(root, branch)
+  local out = must({ "git", "-C", root, "worktree", "list", "--porcelain" })
+  local path
+  for line in (out .. "\n"):gmatch("(.-)\n") do
+    if line:sub(1, 9) == "worktree " then
+      path = line:sub(10)
+    elseif line == "branch refs/heads/" .. branch then
+      return path
+    end
+  end
+  return nil
+end
+
+---@param repo ReviewPrRepo
+---@param branch string
+---@param base string ref to start a new branch at
+---@return string path
+local function create_worktree(repo, branch, base)
+  local cmd = (config.get().pr or {}).worktree_cmd
+  if cmd then
+    local out = must(cmd(branch, base), { cwd = repo.root })
+    local lines = vim.split(out, "\n", { trimempty = true })
+    return lines[#lines] or fail("pr.worktree_cmd printed no path")
+  end
+  local path = vim.fs.dirname(repo.root) .. "/" .. vim.fs.basename(repo.root) .. "-" .. branch:gsub("/", "-")
+  local exists = system({ "git", "-C", repo.root, "show-ref", "--verify", "--quiet", "refs/heads/" .. branch }).code == 0
+  if exists then
+    must({ "git", "-C", repo.root, "worktree", "add", "--quiet", path, branch })
+  else
+    must({ "git", "-C", repo.root, "worktree", "add", "--quiet", "-b", branch, path, base })
+  end
+  return path
+end
+
+---Stash a checkout's uncommitted changes.
+---@param dir string
+---@param number integer
+---@return boolean
+function M.stash_edits(dir, number)
+  local result = vim.system({ "git", "-C", dir, "stash", "push", "-q", "-u", "-m", "review #" .. number .. ": discarded edits" }):wait()
+  return result.code == 0
+end
+
+---Move a paused review out of the way, stashing its edits.
+---@param repo ReviewPrRepo
+---@param number integer
+---@param state string
+local function discard_state(repo, number, state)
+  local worktree = read_line(state .. "/worktree")
+  if worktree and M.edit_count(worktree) > 0 and M.stash_edits(worktree, number) then
+    notify("Stashed your edits (recover with: git -C " .. worktree .. " stash pop)")
+  end
+  local archive = vim.fs.dirname(vim.fs.dirname(state)) .. "/archive"
+  vim.fn.mkdir(archive, "p")
+  vim.fn.rename(state, string.format("%s/%s-pr-%d-%s", archive, vim.fs.basename(vim.fs.dirname(state)), number, os.date("%Y%m%d-%H%M%S")))
+end
+
+-- PR list: shown at once from the last run, refreshed from gh.
+
+---@class ReviewPrItem
+---@field number integer
+---@field title string
+---@field head string
+---@field base string
+---@field author string
+---@field paused? string
+
+---Paused reviews first, in list order.
+---@param items ReviewPrItem[]
+---@param root string state root
+---@return ReviewPrItem[]
+function M.order(items, root)
+  local paused, rest = {}, {}
+  for _, item in ipairs(items) do
+    local counts = M.counts(root .. "/pr-" .. item.number)
+    item.paused = has_work(counts) and M.describe(counts) or nil
+    table.insert(item.paused and paused or rest, item)
+  end
+  return vim.list_extend(paused, rest)
+end
+
+---@param repo ReviewPrRepo
+---@return ReviewPrItem[]|nil items
+---@return string|nil err
+local function fetch_list(repo)
+  local result = system({
+    "gh", "pr", "list", "-R", repo.slug, "-L", "200", "--json", "number,title,headRefName,baseRefName,author",
+  }, { cwd = repo.root })
+  if result.code ~= 0 then
+    return nil, vim.trim(result.stderr or "")
+  end
+  local ok, data = pcall(vim.json.decode, result.stdout)
+  if not ok or type(data) ~= "table" then
+    return nil, "unreadable gh output"
+  end
+  return vim.tbl_map(function(pr)
+    return {
+      number = pr.number,
+      title = pr.title or "",
+      head = pr.headRefName or "",
+      base = pr.baseRefName or "",
+      author = type(pr.author) == "table" and pr.author.login or "",
+    }
+  end, data)
+end
+
+---@param item ReviewPrItem
+---@return string text
+---@return table highlights
+local function display(item)
+  local number = "#" .. item.number
+  local parts = { { number, "Number" }, { "  " .. item.title } }
+  if item.paused then
+    table.insert(parts, { "  ⏸ paused · " .. item.paused, "WarningMsg" })
+  end
+  table.insert(parts, { string.format("  %s → %s · @%s", item.head, item.base, item.author), "Comment" })
+  local text, highlights = "", {}
+  for _, part in ipairs(parts) do
+    if part[2] then
+      table.insert(highlights, { { #text, #text + #part[1] }, part[2] })
+    end
+    text = text .. part[1]
+  end
+  return text, highlights
+end
+
+local previews = {}
+
+---@param repo ReviewPrRepo
+---@param number integer
+---@param buf integer
+local function preview(repo, number, buf)
+  local key = repo.slug .. "#" .. number
+  local function show(lines)
+    if vim.api.nvim_buf_is_valid(buf) then
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+      vim.bo[buf].filetype = "markdown"
+    end
+  end
+  if previews[key] then
+    show(previews[key])
+    return
+  end
+  show({ "Loading #" .. number .. "…" })
+  vim.system({ "gh", "pr", "view", tostring(number), "-R", repo.slug }, { text = true, cwd = repo.root }, function(result)
+    vim.schedule(function()
+      local text = result.code == 0 and result.stdout or (result.stderr or "")
+      previews[key] = vim.split(text, "\n")
+      show(previews[key])
+    end)
+  end)
+end
+
+---Pick a PR: Telescope when installed, else vim.ui.select.
+---@param repo ReviewPrRepo
+---@return integer|nil
+local function pick(repo)
+  local root = M.state_root(repo.url)
+  local cache = root .. "/prs.json"
+  local cached = read_json(cache)
+  local co = coroutine.running()
+  local chosen = false
+  local function done(number)
+    if chosen then
+      return
+    end
+    chosen = true
+    vim.schedule(function()
+      coroutine.resume(co, number)
+    end)
+  end
+  local function save(items)
+    vim.fn.mkdir(root, "p")
+    vim.fn.writefile({ vim.json.encode(items) }, cache)
+  end
+
+  local has_telescope = pcall(require, "telescope")
+  if not has_telescope then
+    local items = type(cached) == "table" and cached or nil
+    if not items then
+      progress.set("Loading pull requests…")
+    end
+    local fresh, err = fetch_list(repo)
+    progress.stop()
+    if fresh then
+      save(fresh)
+      items = fresh
+    elseif not items then
+      fail("gh pr list failed: " .. err)
+    end
+    local choice = select(M.order(items, root), {
+      prompt = "Pull request",
+      format_item = function(item)
+        return (display(item))
+      end,
+    })
+    return choice and choice.number
+  end
+
+  local pickers = require("telescope.pickers")
+  local finders = require("telescope.finders")
+  local sorters = require("telescope.config").values.generic_sorter
+  local previewers = require("telescope.previewers")
+  local actions = require("telescope.actions")
+  local action_state = require("telescope.actions.state")
+
+  local function finder(items)
+    return finders.new_table({
+      results = M.order(items, root),
+      entry_maker = function(item)
+        return {
+          value = item,
+          ordinal = "#" .. item.number .. " " .. item.title .. " " .. item.head .. " " .. item.author,
+          display = function()
+            return display(item)
+          end,
+        }
+      end,
+    })
+  end
+
+  local title = repo.slug .. " pull requests"
+  local picker = pickers.new({}, {
+    prompt_title = title .. " (loading…)",
+    finder = finder(type(cached) == "table" and cached or {}),
+    sorter = sorters({}),
+    previewer = previewers.new_buffer_previewer({
+      define_preview = function(self, entry)
+        preview(repo, entry.value.number, self.state.bufnr)
+      end,
+    }),
+    attach_mappings = function(prompt_buf)
+      actions.select_default:replace(function()
+        local entry = action_state.get_selected_entry()
+        actions.close(prompt_buf)
+        done(entry and entry.value.number)
+      end)
+      vim.api.nvim_create_autocmd("BufWipeout", {
+        buffer = prompt_buf,
+        once = true,
+        callback = function()
+          done(nil)
+        end,
+      })
+      return true
+    end,
+  })
+  picker:find()
+
+  local function set_title(text)
+    pcall(function()
+      picker.layout.prompt.border:change_title(text)
+    end)
+    pcall(function()
+      picker.prompt_border:change_title(text)
+    end)
+  end
+  local frames, frame = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }, 0
+  local spinner = vim.uv.new_timer()
+  spinner:start(0, 100, vim.schedule_wrap(function()
+    frame = frame % #frames + 1
+    set_title(title .. " " .. frames[frame])
+  end))
+  local function stop_spinner()
+    if not spinner:is_closing() then
+      spinner:stop()
+      spinner:close()
+    end
+  end
+
+  vim.schedule(function()
+    spawn(function()
+      local fresh, err = fetch_list(repo)
+      stop_spinner()
+      if chosen then
+        if fresh then
+          save(fresh)
+        end
+        return
+      end
+      if not fresh then
+        set_title(title .. " (gh failed)")
+        notify("gh pr list failed: " .. err, vim.log.levels.ERROR)
+        return
+      end
+      save(fresh)
+      set_title(title)
+      pcall(function()
+        picker:refresh(finder(fresh), { reset_prompt = false })
+      end)
+    end)
+  end)
+
+  local number = coroutine.yield()
+  stop_spinner()
+  return number
+end
+
+---@param tab integer
+---@param fn fun()
+local function in_tab(tab, fn)
+  local current = vim.api.nvim_get_current_tabpage()
+  if tab == current then
+    return fn()
+  end
+  -- noautocmd: TabEnter would set the review up again mid-way
+  vim.cmd("noautocmd " .. vim.api.nvim_tabpage_get_number(tab) .. "tabnext")
+  fn()
+  vim.cmd("noautocmd " .. vim.api.nvim_tabpage_get_number(current) .. "tabnext")
+end
+
+-- Typed :q, :wq and the like open the finish screen in the review tab. With
+-- a bang (:qa!) they keep their meaning.
+local EXIT_COMMANDS = {
+  q = false, quit = false, qa = false, qall = false,
+  wq = true, x = true, xit = true, wqa = true, wqall = true, xa = true, xall = true,
+}
+
+---@return string keys for <CR> on the command line
+function M.cmdline_enter()
+  local writes = EXIT_COMMANDS[vim.trim(vim.fn.getcmdline())]
+  if vim.fn.getcmdtype() ~= ":" or writes == nil or not M.in_review() then
+    return "<CR>"
+  end
+  return "<C-u>Review exit" .. (writes and " write" or "") .. "<CR>"
+end
+
+---@type table|nil the <CR> command-line mapping in place before the review
+local saved_enter = nil
+
+local function map_enter()
+  local existing = vim.fn.maparg("<CR>", "c", false, true)
+  saved_enter = next(existing) and existing or false
+  vim.keymap.set("c", "<CR>", M.cmdline_enter, { expr = true, desc = "review.nvim: :q and :wq finish the review" })
+end
+
+local function unmap_enter()
+  if saved_enter == nil then
+    return
+  end
+  pcall(vim.keymap.del, "c", "<CR>")
+  if saved_enter then
+    vim.fn.mapset("c", false, saved_enter)
+  end
+  saved_enter = nil
+end
+
+local function reset_review_state()
+  unmap_enter()
+  storage.set_dir(nil)
+  focus.set(nil)
+  store.reset()
+  require("review.reviewed").reset()
+end
+
+---The codediff tab opened after `origin_tab`, once it exists.
+---@param origin_tab integer
+---@return integer|nil
+local function wait_for_review_tab(origin_tab)
+  local co = coroutine.running()
+  local lifecycle = require("codediff.ui.lifecycle")
+  local deadline = vim.uv.now() + 15000
+  local function find()
+    for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+      if tab ~= origin_tab and lifecycle.get_session(tab) then
+        return tab
+      end
+    end
+  end
+  local function poll()
+    local tab = find()
+    if tab or vim.uv.now() > deadline then
+      coroutine.resume(co, tab)
+    else
+      vim.defer_fn(poll, 20)
+    end
+  end
+  vim.schedule(poll)
+  return coroutine.yield()
+end
+
+---@param repo ReviewPrRepo
+---@param number integer
+---@param opts { prompt_buf: integer|nil, quit_after: boolean }
+local function open_pr(repo, number, opts)
+  local root = M.state_root(repo.url)
+  local state = root .. "/pr-" .. number
+  local counts = M.counts(state)
+  if has_work(counts) then
+    local choice = select({ "resume", "discard" }, { prompt = "#" .. number .. " has a paused review (" .. M.describe(counts) .. ")" })
+    if not choice then
+      return false
+    end
+    if choice == "discard" then
+      discard_state(repo, number, state)
+      notify("Discarded the paused review of #" .. number)
+    end
+  end
+
+  local label = "Review #" .. number .. ": "
+  progress.set(label .. "reading the pull request…")
+  local pr = vim.json.decode(must({
+    "gh", "pr", "view", tostring(number), "-R", repo.slug, "--json", "title,body,baseRefName,headRefName",
+  }, { cwd = repo.root }))
+  local head, base, remote = pr.headRefName, pr.baseRefName, repo.remote
+
+  progress.set(label .. "fetching…")
+  must({
+    "git", "-C", repo.root, "fetch", "--quiet", remote,
+    string.format("+refs/pull/%d/head:refs/remotes/%s/pr/%d", number, remote, number),
+    string.format("+refs/heads/%s:refs/remotes/%s/%s", base, remote, base),
+  })
+  -- Only branches on the remote itself; a fork's branch isn't there.
+  local has_head = system({
+    "git", "-C", repo.root, "fetch", "--quiet", remote, string.format("+refs/heads/%s:refs/remotes/%s/%s", head, remote, head),
+  }).code == 0
+
+  progress.set(label .. "finding the checkout…")
+  local worktree = checkout_of(repo.root, head)
+  if not worktree then
+    progress.set(label .. "creating a worktree…")
+    worktree = create_worktree(repo, head, remote .. "/pr/" .. number)
+    if has_head then
+      system({ "git", "-C", worktree, "branch", "--quiet", "--set-upstream-to=" .. remote .. "/" .. head })
+    end
+  end
+  if vim.fn.isdirectory(worktree) == 0 then
+    fail("No checkout for " .. head)
+  end
+  if M.agent_running(worktree) then
+    fail("A Claude session is still running in " .. worktree .. "; stop it first")
+  end
+  -- On first open, changes already there would get mixed into yours.
+  if not read_line(state .. "/worktree") and M.edit_count(worktree) > 0 then
+    fail(worktree .. " has uncommitted changes; commit or stash them first")
+  end
+  local ahead_behind = must({ "git", "-C", worktree, "rev-list", "--left-right", "--count", remote .. "/pr/" .. number .. "...HEAD" })
+  local behind, ahead = ahead_behind:match("(%d+)%s+(%d+)")
+  if behind ~= "0" or ahead ~= "0" then
+    notify(string.format("%s in %s is %s ahead, %s behind the PR head", head, worktree, ahead, behind), vim.log.levels.WARN)
+  end
+
+  vim.fn.mkdir(state, "p")
+  vim.fn.writefile({ worktree }, state .. "/worktree")
+  progress.stop()
+
+  storage.set_dir(state)
+  focus.set(focus.parse_body(pr.body))
+  store.reset()
+  require("review.reviewed").reset()
+
+  local origin_tab = vim.api.nvim_get_current_tabpage()
+  local global_cwd = vim.fn.getcwd(-1, -1)
+  vim.cmd.cd(vim.fn.fnameescape(worktree))
+  -- codediff finds the repository from the current buffer's file, and the
+  -- buffer :Review was called from may be outside it: start from a blank tab.
+  vim.cmd("tabnew")
+  local scratch_tab = vim.api.nvim_get_current_tabpage()
+  require("review").open_branch(head, remote .. "/" .. base)
+  -- codediff opens its tab once git answers.
+  local tab = wait_for_review_tab(origin_tab)
+  if vim.api.nvim_tabpage_is_valid(scratch_tab) and scratch_tab ~= tab then
+    vim.cmd("noautocmd " .. vim.api.nvim_tabpage_get_number(scratch_tab) .. "tabclose")
+  end
+  if tab then
+    in_tab(tab, function()
+      vim.cmd.tcd(vim.fn.fnameescape(worktree))
+    end)
+  end
+  in_tab(origin_tab, function()
+    vim.cmd.cd(vim.fn.fnameescape(global_cwd))
+  end)
+  if not tab then
+    reset_review_state()
+    fail("The review of #" .. number .. " did not open")
+  end
+
+  map_enter()
+  M.session = {
+    number = number,
+    repo = repo,
+    title = pr.title or "",
+    head = head,
+    state = state,
+    worktree = worktree,
+    tab = tab,
+    prompt_buf = opts.prompt_buf,
+    quit_after = opts.quit_after,
+  }
+  return true
+end
+
+---The buffer :Review was called from, when it is a file: "Send to Claude"
+---writes there.
+---@return integer|nil
+local function prompt_buffer()
+  local buf = vim.api.nvim_get_current_buf()
+  if vim.bo[buf].buftype == "" and vim.api.nvim_buf_get_name(buf) ~= "" then
+    return buf
+  end
+  return nil
+end
+
+local setup_done = false
+
+local function setup()
+  if setup_done then
+    return
+  end
+  setup_done = true
+  vim.api.nvim_create_autocmd("TabClosed", {
+    group = vim.api.nvim_create_augroup("review_pr", { clear = true }),
+    callback = function()
+      if M.session and not vim.api.nvim_tabpage_is_valid(M.session.tab) then
+        M.session = nil
+        reset_review_state()
+      end
+    end,
+  })
+end
+
+---True in a window of the review tab, outside floats (the comment popup and
+---the finish screen keep :q and :wq).
+---@return boolean
+function M.in_review()
+  return M.session ~= nil
+    and vim.api.nvim_get_current_tabpage() == M.session.tab
+    and vim.api.nvim_win_get_config(0).relative == ""
+end
+
+---Open a PR review: `arg` is nil (pick one), `18`, `#18` or `owner/repo#18`.
+---@param arg? string
+function M.open(arg)
+  setup()
+  if M.session and vim.api.nvim_tabpage_is_valid(M.session.tab) then
+    vim.api.nvim_set_current_tabpage(M.session.tab)
+    notify("Already reviewing #" .. M.session.number .. "; :wq to finish it first", vim.log.levels.WARN)
+    return
+  end
+  local spec, err = M.parse_spec(arg)
+  if err then
+    notify(err, vim.log.levels.ERROR)
+    return
+  end
+  local opts = { prompt_buf = prompt_buffer(), quit_after = vim.v.vim_did_enter == 0 }
+  spawn(function()
+    local repo = resolve_repo(spec and spec.slug)
+    local number = spec and spec.number or pick(repo)
+    local opened = number and open_pr(repo, number, opts)
+    if not opened and opts.quit_after then
+      vim.cmd("qa")
+    end
+  end)
+end
+
+---Close the review tab and forget the session. Quits Neovim when :Review ran
+---from the command line.
+function M.close_session()
+  local session = M.session
+  if not session then
+    return
+  end
+  M.session = nil
+  if vim.api.nvim_tabpage_is_valid(session.tab) then
+    if #vim.api.nvim_list_tabpages() > 1 then
+      vim.api.nvim_set_current_tabpage(session.tab)
+      vim.cmd("tabclose")
+    end
+  end
+  require("review.hooks").on_session_closed()
+  reset_review_state()
+  vim.cmd("silent! checktime")
+  if session.quit_after then
+    vim.cmd("silent! wall")
+    vim.cmd("qa")
+  end
+end
+
+---:wq / :q in the review tab: save if asked, then show the finish screen.
+---@param write boolean
+function M.exit(write)
+  if not M.session or vim.api.nvim_get_current_tabpage() ~= M.session.tab then
+    notify("Not in a pull request review", vim.log.levels.WARN)
+    return
+  end
+  if write then
+    vim.cmd("silent! wall")
+  end
+  local unsaved = {}
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.bo[buf].modified and vim.bo[buf].buftype == "" and vim.api.nvim_buf_get_name(buf) ~= "" then
+      table.insert(unsaved, vim.fn.fnamemodify(vim.api.nvim_buf_get_name(buf), ":~:."))
+    end
+  end
+  if #unsaved > 0 then
+    notify("Unsaved changes in " .. table.concat(unsaved, ", ") .. " (:wq saves, :qa! drops them)", vim.log.levels.ERROR)
+    return
+  end
+  require("review.finish").open(M.session)
+end
+
+return M

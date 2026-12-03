@@ -249,7 +249,7 @@ T["warns about comments made on another branch"] = function()
 
   E.git(repo, "checkout", "-q", "main")
   vim.fn.writefile({ "-- edited on main", "return 'only on main'" }, repo .. "/main_only.lua") -- something to review on main
-  child.cmd("Review")
+  child.cmd("Review open")
   E.wait_ready("main_only.lua")
   expect_match(child.lua_get([[vim.fn.execute("messages")]]), "1 from feature", true)
 end
