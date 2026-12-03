@@ -14,7 +14,20 @@ local keymapped_buffers = {}
 ---@param key string|false|nil
 ---@return boolean
 local function is_enabled(key)
+  if type(key) == "table" then
+    return #key > 0
+  end
   return key ~= nil and key ~= false and key ~= ""
+end
+
+---A keymap option as a list of keys: a key, or several for one action.
+---@param key string|string[]|false|nil
+---@return string[]
+local function keys_of(key)
+  if type(key) == "table" then
+    return vim.tbl_filter(is_enabled, key)
+  end
+  return is_enabled(key) and { key } or {}
 end
 
 --- Delete a keymap from a buffer if it exists
@@ -92,7 +105,7 @@ local function show_help()
   local function entry(key_name, desc, tbl)
     local key = km[key_name]
     if not is_enabled(key) then return end
-    table.insert(tbl, { key = format_key(key), desc = desc })
+    table.insert(tbl, { key = table.concat(vim.tbl_map(format_key, keys_of(key)), " "), desc = desc })
   end
 
   if readonly then
@@ -222,15 +235,15 @@ local function set_buffer_keymaps(bufnr)
   local readonly = cfg.codediff.readonly
   local mapped = {}
 
-  local function set(lhs, rhs, desc)
-    if is_enabled(lhs) then
+  local function set(keys, rhs, desc)
+    for _, lhs in ipairs(keys_of(keys)) do
       vim.keymap.set("n", lhs, rhs, { buffer = bufnr, noremap = true, silent = true, nowait = true, desc = desc })
       table.insert(mapped, { "n", lhs })
     end
   end
 
-  local function set_visual(lhs, rhs, desc)
-    if is_enabled(lhs) then
+  local function set_visual(keys, rhs, desc)
+    for _, lhs in ipairs(keys_of(keys)) do
       vim.keymap.set("x", lhs, rhs, { buffer = bufnr, noremap = true, silent = true, nowait = true, desc = desc })
       table.insert(mapped, { "x", lhs })
     end
@@ -344,15 +357,16 @@ local function set_explorer_keymaps(explorer)
 
   local km = config.get().keymaps
   local mapped = {}
-  local function set(lhs, opts, desc)
-    if not is_enabled(lhs) then return end
-    vim.keymap.set("n", lhs, function()
-      local file = explorer_cursor_file(explorer)
-      if file then
-        reviewed.toggle_current(explorer, vim.tbl_extend("force", opts, { file = file }))
-      end
-    end, { buffer = bufnr, noremap = true, silent = true, nowait = true, desc = desc })
-    table.insert(mapped, { "n", lhs })
+  local function set(keys, opts, desc)
+    for _, lhs in ipairs(keys_of(keys)) do
+      vim.keymap.set("n", lhs, function()
+        local file = explorer_cursor_file(explorer)
+        if file then
+          reviewed.toggle_current(explorer, vim.tbl_extend("force", opts, { file = file }))
+        end
+      end, { buffer = bufnr, noremap = true, silent = true, nowait = true, desc = desc })
+      table.insert(mapped, { "n", lhs })
+    end
   end
 
   set(km.toggle_reviewed_stay, { stay = true }, "Toggle file reviewed")
@@ -438,6 +452,7 @@ M.jump_to_first_hunk = jump_to_first_hunk
 
 M._test = {
   format_key = format_key,
+  keys_of = keys_of,
   add_section = add_section,
   is_enabled = is_enabled,
 }

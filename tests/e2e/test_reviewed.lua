@@ -179,6 +179,22 @@ T["should open the first file when a resumed review has no marks"] = function()
   E.wait_ready("a.lua")
 end
 
+T["should move between files with every key when next_file and prev_file are lists"] = function()
+  child.lua([[
+    local km = require("review.config").get().keymaps
+    km.next_file, km.prev_file = { "<Tab>", "<C-Down>" }, { "<S-Tab>", "<C-Up>" }
+  ]])
+  open_review()
+  child.type_keys("<C-Down>")
+  E.wait_ready("b.lua")
+  child.type_keys("<C-Down>")
+  E.wait_ready("c.lua")
+  child.type_keys("<C-Up>")
+  E.wait_ready("b.lua")
+  child.type_keys("<Tab>")
+  E.wait_ready("c.lua")
+end
+
 T["r on the last file says all files are reviewed, and :Review clear drops the marks"] = function()
   open_review()
   child.type_keys("r")
