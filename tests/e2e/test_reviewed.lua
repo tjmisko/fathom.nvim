@@ -179,6 +179,27 @@ T["should open the first file when a resumed review has no marks"] = function()
   E.wait_ready("a.lua")
 end
 
+local EXPLORER_VIEW = [[(function()
+  local e = require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
+  return vim.api.nvim_win_call(e.winid, function()
+    local view = vim.fn.winsaveview()
+    return { view.topline, view.lnum }
+  end)
+end)()]]
+
+T["should keep the group row out of view when the panel has a pinned header"] = function()
+  open_review()
+  E.wait_for(EXPLORER_VIEW .. "[1] == 2", "group row scrolled out")
+  -- Moving onto it in the panel scrolls it out again
+  child.lua([[(function()
+    local e = require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
+    vim.api.nvim_set_current_win(e.winid)
+  end)()]])
+  child.type_keys("gg")
+  E.wait_for(EXPLORER_VIEW .. "[1] == 2", "group row scrolled out after gg")
+  eq(child.lua_get(EXPLORER_VIEW), { 2, 2 })
+end
+
 T["should move between files with every key when next_file and prev_file are lists"] = function()
   child.lua([[
     local km = require("review.config").get().keymaps
@@ -306,7 +327,8 @@ end
 T["should ignore group rows when toggle_reviewed_stay is pressed on them in the file panel"] = function()
   map_toggles()
   open_review()
-  focus_explorer_row("Changes")
+  -- The first group row is scrolled out of view; the staged one stays
+  focus_explorer_row("Staged Changes")
   child.type_keys("<Space><Space>")
   vim.uv.sleep(200)
   eq(reviewed_rows(), "")

@@ -360,6 +360,28 @@ end
 -- Group rows of the render in progress, pinned together once it ends.
 local pending_groups = nil
 
+---Keep the first group row scrolled out of view: the winbar shows it.
+---@param explorer table
+local function hide_group_row(explorer)
+  local win = explorer.winid
+  if not (win and vim.api.nvim_win_is_valid(win)) or vim.wo[win].winbar == "" then
+    return
+  end
+  local node = explorer.tree and explorer.tree:get_node(1)
+  if not (node and node.data and node.data.type == "group") or vim.api.nvim_buf_line_count(explorer.bufnr) < 2 then
+    return
+  end
+  vim.wo[win].scrolloff = 0
+  vim.api.nvim_win_call(win, function()
+    local view = vim.fn.winsaveview()
+    if view.topline > 1 and view.lnum > 1 then
+      return
+    end
+    view.topline, view.lnum = math.max(view.topline, 2), math.max(view.lnum, 2)
+    vim.fn.winrestview(view)
+  end)
+end
+
 ---Pin the group headers in the panel's winbar, with reviewed / total on the
 ---right above the check marks.
 local function set_winbar(explorer, groups)
@@ -403,6 +425,27 @@ local function set_winbar(explorer, groups)
   if vim.wo[explorer.winid].winbar ~= winbar then
     vim.wo[explorer.winid].winbar = winbar
   end
+  hide_group_row(explorer)
+end
+
+local header_group = vim.api.nvim_create_augroup("review_panel_header", { clear = true })
+
+---@param explorer table
+local function keep_group_row_hidden(explorer)
+  vim.api.nvim_clear_autocmds({ group = header_group })
+  vim.api.nvim_create_autocmd("CursorMoved", {
+    group = header_group,
+    buffer = explorer.bufnr,
+    callback = function()
+      hide_group_row(explorer)
+    end,
+  })
+  vim.api.nvim_create_autocmd("WinScrolled", {
+    group = header_group,
+    callback = function()
+      hide_group_row(explorer)
+    end,
+  })
 end
 
 ---@param explorer table
@@ -573,6 +616,7 @@ function M.attach(tabpage)
   end
   local reordered = focus.attach(explorer)
   redraw(explorer)
+  keep_group_row_hidden(explorer)
   open_first_unreviewed(explorer, reordered)
 end
 
