@@ -33,25 +33,54 @@ M.session = nil
 
 M._proc = "/proc"
 
--- Progress: a spinner in the command line while gh and git run.
+-- Progress: one line with a spinner in the bottom-right corner while gh and
+-- git run. A float of its own, not messages: with cmdheight=0 or ui2 every
+-- echo stacks up in the message area and stays there after the review opens.
 local progress = {}
 do
   local frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
-  local timer, text, i = nil, nil, 0
+  local timer, text, frame, buf, win = nil, nil, 0, nil, nil
 
+  local function render()
+    if not text then
+      return
+    end
+    frame = frame % #frames + 1
+    local line = " " .. frames[frame] .. " " .. text .. " "
+    if not (buf and vim.api.nvim_buf_is_valid(buf)) then
+      buf = vim.api.nvim_create_buf(false, true)
+      vim.bo[buf].bufhidden = "wipe"
+    end
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { line })
+    local statusline = vim.o.laststatus > 0 and 1 or 0
+    local win_config = {
+      relative = "editor",
+      anchor = "SE",
+      row = math.max(1, vim.o.lines - vim.o.cmdheight - statusline),
+      col = vim.o.columns,
+      width = math.max(1, math.min(vim.api.nvim_strwidth(line), vim.o.columns)),
+      height = 1,
+      focusable = false,
+      zindex = 250,
+    }
+    if win and vim.api.nvim_win_is_valid(win) then
+      vim.api.nvim_win_set_config(win, win_config)
+      return
+    end
+    win_config.style = "minimal"
+    win_config.noautocmd = true
+    win = vim.api.nvim_open_win(buf, false, win_config)
+  end
+
+  ---@param msg string the current step
   function progress.set(msg)
     text = msg
+    render()
     if timer then
       return
     end
     timer = vim.uv.new_timer()
-    timer:start(0, 100, vim.schedule_wrap(function()
-      if not text then
-        return
-      end
-      i = i % #frames + 1
-      vim.api.nvim_echo({ { frames[i] .. " " .. text } }, false, {})
-    end))
+    timer:start(100, 100, vim.schedule_wrap(render))
   end
 
   function progress.stop()
@@ -60,10 +89,16 @@ do
       timer:close()
       timer = nil
     end
-    if text then
-      text = nil
-      vim.api.nvim_echo({ { "" } }, false, {})
+    text = nil
+    if win and vim.api.nvim_win_is_valid(win) then
+      vim.api.nvim_win_close(win, true)
     end
+    win, buf = nil, nil
+  end
+
+  ---@return integer|nil the spinner's window while it shows
+  function progress.win()
+    return win and vim.api.nvim_win_is_valid(win) and win or nil
   end
 end
 M._progress = progress

@@ -263,6 +263,18 @@ T["open"]["should open nothing when the telescope picker closes without a choice
   eq(child.fn.tabpagenr("$"), 1)
 end
 
+T["open"]["should leave no spinner or progress messages once the review is open"] = function()
+  start()
+  child.lua([[
+    _G.echoes = 0
+    local echo = vim.api.nvim_echo
+    vim.api.nvim_echo = function(...) _G.echoes = _G.echoes + 1 return echo(...) end
+  ]])
+  open_review()
+  eq(child.lua_get([[require("review.pr")._progress.win()]]), vim.NIL)
+  eq(child.lua_get([[_G.echoes]]), 0)
+end
+
 T["open"]["should refuse when a claude process runs in the worktree"] = function()
   start()
   fake_claude_in(agent)
