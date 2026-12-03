@@ -34,6 +34,27 @@ T["format_key"]["leaves leader-prefixed combos as-is"] = function()
   eq("<localleader>cn", t.format_key("<localleader>cn"))
 end
 
+T["keys_of"] = MiniTest.new_set()
+
+T["keys_of"]["should give one key when the option is a string"] = function()
+  eq(t.keys_of("]f"), { "]f" })
+end
+
+T["keys_of"]["should give every key when the option is a list"] = function()
+  eq(t.keys_of({ "]f", "<C-Down>" }), { "]f", "<C-Down>" })
+end
+
+T["keys_of"]["should give no keys when the option is off or empty"] = function()
+  eq(t.keys_of(false), {})
+  eq(t.keys_of(nil), {})
+  eq(t.keys_of(""), {})
+  eq(t.keys_of({}), {})
+end
+
+T["keys_of"]["should skip empty and false entries when a list has them"] = function()
+  eq(t.keys_of({ "", "]f", false }), { "]f" })
+end
+
 T["add_section"] = MiniTest.new_set()
 
 T["add_section"]["adds title and formatted entries"] = function()

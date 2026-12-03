@@ -38,8 +38,8 @@ local M = {}
 ---@field clear_comments string|false
 ---@field close string|false
 ---@field toggle_readonly string|false
----@field next_file string|false
----@field prev_file string|false
+---@field next_file string|string[]|false
+---@field prev_file string|string[]|false
 ---@field toggle_file_panel string|false
 ---@field readonly_add string|false
 ---@field readonly_delete string|false
