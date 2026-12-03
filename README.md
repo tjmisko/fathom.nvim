@@ -67,8 +67,9 @@ Some notes on this snippet:
 ## Usage
 
 ```vim
-:Review              " Open codediff with comment keymaps (default)
-:Review open         " Same as :Review
+:Review              " Pick a pull request to review
+:Review 18           " Review pull request 18 (also #18 or owner/repo#18)
+:Review open         " Review the staged and unstaged changes
 :Review commits      " Pick commits to review
 :Review commits SHA  " Review a single commit (diffs SHA^ against SHA)
 :Review commits REV1 REV2  " Review a revision range (no picker)
@@ -88,7 +89,7 @@ Some notes on this snippet:
 
 ## Workflow
 
-`:Review` opens your staged and unstaged changes in a side-by-side diff. The diff opens in a new tab, with a file panel on the left. `:Review commits` lets you pick commits instead. `:Review branch` shows a list of branches, with your current branch first.
+`:Review open` opens your staged and unstaged changes in a side-by-side diff. The diff opens in a new tab, with a file panel on the left. `:Review commits` lets you pick commits instead. `:Review branch` shows a list of branches, with your current branch first.
 
 When you review your current branch, review.nvim compares the merge base with your working tree. Thus, the diff includes your uncommitted changes. When you review a different branch, such as `origin/feature-x`, review.nvim compares commits and does not check out the branch.
 
@@ -113,9 +114,27 @@ When you finish a file, press `r`. The file gets a ✓ in the file panel, and th
 
 A `~` before the line number means the old (left) side of the diff.
 
+## Pull requests
+
+`:Review` lists the open pull requests with `gh`. Telescope shows the list from the last run at once and updates it when `gh` answers. Without Telescope, `vim.ui.select` shows the list. Paused reviews come first. `:Review 18` skips the list.
+
+review.nvim fetches the pull request and opens it in the checkout that has its branch. When no checkout has the branch, it creates a worktree. It refuses when a Claude Code process runs in that checkout, unless that process started this Neovim. Comments and reviewed marks are kept for each pull request, so you can pause a review and resume it later.
+
+`:q` or `:wq` in the review tab opens the finish screen:
+
+| Key | Action |
+|-----|--------|
+| `s` | Add the export to the file `:Review` was run from, and save it. For example, the prompt file of Claude Code's Ctrl+G |
+| `c`, `a`, `r` | Submit the comments with `gh pr review` as a comment, an approval or a change request |
+| `p` | Pause. Keep the comments, marks and edits |
+| `x` | Abandon. Submit nothing and clear the comments |
+| `e` | Choose what happens to your edits in the checkout: keep, commit or discard (stash) |
+
+`:qa!` quits without the finish screen. When `:Review` runs from the command line (`nvim +Review`), Neovim quits after the review.
+
 ## Review focus
 
-A pull request can say which files to read first. With `focus.enabled = true`, review.nvim reads a JSON file at `focus.file`, or at `$REVIEW_FOCUS_FILE` when `focus.file` is not set:
+A pull request can say which files to read first. With `focus.enabled = true`, `:Review N` reads the PR body's `## Review focus` section: `### Core` and `### Peripheral` lists of `` `path` — intent`` bullets. Set `focus.file` to read a JSON file instead:
 
 ```json
 {
@@ -243,6 +262,8 @@ To disable a keymap, set it to `false`.
 | `export.clipboard` | `true` | Copy the export to the `+` and `*` registers |
 | `export.on_export` | `nil` | `function(markdown, comments)` that runs on every export |
 | `export.clear_on_close` | `true` | `q` archives and clears the comments after the export |
+| `pr.repo_dirs` | `{}` | Directories whose subdirectories `:Review owner/repo#18` searches for a checkout |
+| `pr.worktree_cmd` | `nil` | `function(branch, base)` returning a command that creates a worktree and prints its path last. With `nil`, `git worktree add` next to the repository |
 
 An example setup:
 
@@ -270,7 +291,7 @@ require("review").setup({
   },
   focus = {
     enabled = false,
-    file = nil, -- nil reads $REVIEW_FOCUS_FILE
+    file = nil, -- nil uses the PR body under :Review N
   },
   branch = {
     base = "main",

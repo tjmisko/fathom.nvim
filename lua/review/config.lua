@@ -63,7 +63,7 @@ local M = {}
 
 ---@class ReviewFocusConfig
 ---@field enabled boolean order the file panel by the PR's review focus
----@field file string|nil the focus JSON; nil reads $REVIEW_FOCUS_FILE
+---@field file string|nil the focus JSON; nil uses the PR body under :Review N
 
 ---@type ReviewConfig
 M.defaults = {
@@ -143,7 +143,7 @@ M.defaults = {
   },
   focus = {
     enabled = false, -- Core files first, then Peripheral, each with its intent
-    file = nil, -- nil reads $REVIEW_FOCUS_FILE
+    file = nil, -- nil uses the PR body under :Review N
   },
 }
 

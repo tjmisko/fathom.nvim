@@ -48,10 +48,18 @@ Features:
 All commands start with `:Review`.
 
                                                                      *:Review*
-:Review                     Open the codediff view with the review keymaps.
-                            The view shows the staged and unstaged changes.
+:Review                     Pick an open pull request to review, with `gh`.
 
-:Review open                Same as `:Review`.
+:Review {n}                 Review pull request {n}. Also `#`{n} and
+:Review {owner/repo#n}      {owner/repo#n}. In the review tab, `:q` and
+                            `:wq` open the finish screen: `s` sends the
+                            export to the file `:Review` was run from, `c`,
+                            `a` and `r` submit it with `gh pr review`, `p`
+                            pauses and `x` abandons. `e` chooses what
+                            happens to your edits. `:qa!` quits.
+
+:Review open                Open the codediff view with the review keymaps.
+                            The view shows the staged and unstaged changes.
 
                                                              *:Review-commits*
 :Review commits             Open the commit picker with the last 50 commits.
@@ -162,7 +170,7 @@ are optional. The example shows the default values.
 
       focus = {
         enabled = false,  -- Core files first, then Peripheral
-        file = nil,       -- nil reads $REVIEW_FOCUS_FILE
+        file = nil,       -- nil uses the PR body under :Review {n}
       },
 
       branch = {
@@ -217,6 +225,16 @@ export.on_export ~
 export.clear_on_close ~
     When true (default), `q` and `:Review close` archive and clear the
     comments after the export. When false, the comments stay.
+
+                                                            *review-config-pr*
+pr.repo_dirs ~
+    Directories whose subdirectories `:Review owner/repo#n` searches for a
+    checkout of owner/repo. Defaults to `{}`.
+
+pr.worktree_cmd ~
+    A `function(branch, base)` that returns a command which creates a
+    worktree and prints its path last. When nil (default), review.nvim runs
+    `git worktree add` next to the repository.
 
 ==============================================================================
 5. KEYMAPS                                                   *review-keymaps*

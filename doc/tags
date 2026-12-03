@@ -16,6 +16,7 @@ review-config	review.txt	/*review-config*
 review-config-branch	review.txt	/*review-config-branch*
 review-config-codediff	review.txt	/*review-config-codediff*
 review-config-export	review.txt	/*review-config-export*
+review-config-pr	review.txt	/*review-config-pr*
 review-contents	review.txt	/*review-contents*
 review-export	review.txt	/*review-export*
 review-highlights	review.txt	/*review-highlights*

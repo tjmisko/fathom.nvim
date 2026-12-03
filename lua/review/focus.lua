@@ -1,6 +1,6 @@
 -- A pull request's review focus: the files to read first (Core, in order),
--- then Peripheral, each with its author's one-sentence intent. The `review`
--- script writes it from the PR body as
+-- then Peripheral, each with its author's one-sentence intent. :Review N
+-- reads it from the PR body's "## Review focus" section as
 -- { core = { { path, intent? } }, peripheral = { ... } }; paths may be globs.
 local M = {}
 
