@@ -2,12 +2,12 @@
 -- sides of the diff, so it stops matching as soon as either side changes.
 local M = {}
 
-local storage = require("review.storage")
-local hooks = require("review.hooks")
-local focus = require("review.focus")
+local storage = require("fathom.storage")
+local hooks = require("fathom.hooks")
+local focus = require("fathom.focus")
 
 local function notify(msg, level)
-  vim.notify(msg, level or vim.log.levels.INFO, { title = "review.nvim" })
+  vim.notify(msg, level or vim.log.levels.INFO, { title = "fathom.nvim" })
 end
 
 ---@type table<string, number>|nil reviewed_at by mark key
@@ -416,10 +416,10 @@ local function set_winbar(explorer, groups)
     local room = vim.api.nvim_win_get_width(explorer.winid) - width - #count - 2 - margin - #label - 5
     local intent = fit(entry.intent, room)
     if intent ~= "" then
-      table.insert(parts, "%#WinBar# │ %#ReviewFocusCore#" .. label .. "%#WinBar# " .. winbar_escape(intent))
+      table.insert(parts, "%#WinBar# │ %#FathomFocusCore#" .. label .. "%#WinBar# " .. winbar_escape(intent))
     end
   end
-  table.insert(parts, "%=%#ReviewReviewed#" .. count .. "%#WinBar#" .. string.rep(" ", 2 + margin))
+  table.insert(parts, "%=%#FathomReviewed#" .. count .. "%#WinBar#" .. string.rep(" ", 2 + margin))
   local winbar = table.concat(parts)
   -- Setting it re-renders the panel, which comes back here
   if vim.wo[explorer.winid].winbar ~= winbar then
@@ -428,7 +428,7 @@ local function set_winbar(explorer, groups)
   hide_group_row(explorer)
 end
 
-local header_group = vim.api.nvim_create_augroup("review_panel_header", { clear = true })
+local header_group = vim.api.nvim_create_augroup("fathom_panel_header", { clear = true })
 
 ---@param explorer table
 local function keep_group_row_hidden(explorer)
@@ -493,19 +493,19 @@ local function install_formatter()
       end
       layout = vim.tbl_extend("force", {}, layout)
       local mark = M.is_reviewed(explorer, ctx) and "✓ " or "  "
-      local right = { { segments = { { text = mark, hl = "ReviewReviewed" } } } }
-      local counts = require("review.hunks").for_file(explorer, ctx)
+      local right = { { segments = { { text = mark, hl = "FathomReviewed" } } } }
+      local counts = require("fathom.hunks").for_file(explorer, ctx)
       if counts then
         table.insert(right, 1, { segments = hunk_segments(counts), truncate_priority = 3 })
       end
       layout.right = vim.list_extend(right, layout.right or {})
       if focus.active(explorer) then
         local entry = focus.entry(explorer, ctx.path)
-        local marker = { segments = { { text = entry and entry.core and "▎" or " ", hl = "ReviewFocusCore" } } }
+        local marker = { segments = { { text = entry and entry.core and "▎" or " ", hl = "FathomFocusCore" } } }
         layout.left = vim.list_extend({ marker }, layout.left or {})
         if entry and entry.intent then
           -- Lowest priority: the intent gives way before the name and directory
-          local intent = { segments = { { text = "  " .. entry.intent, hl = "ReviewFocusIntent" } }, truncate_priority = 0 }
+          local intent = { segments = { { text = "  " .. entry.intent, hl = "FathomFocusIntent" } }, truncate_priority = 0 }
           table.insert(layout.left, intent)
         end
       end
@@ -538,7 +538,7 @@ local function file_for_buffer(explorer, bufnr)
   return nil
 end
 
-local writes_group = vim.api.nvim_create_augroup("review_reviewed_writes", { clear = true })
+local writes_group = vim.api.nvim_create_augroup("fathom_reviewed_writes", { clear = true })
 
 ---Your own edits keep a file's mark: writing a reviewed file marks its new
 ---contents. Changes from anywhere else still drop the mark.
@@ -598,7 +598,7 @@ local function open_first_unreviewed(explorer, reordered)
         return
       end
       select(explorer, file)
-      vim.defer_fn(require("review.keymaps").jump_to_first_hunk, 100)
+      vim.defer_fn(require("fathom.keymaps").jump_to_first_hunk, 100)
       return
     end
   end

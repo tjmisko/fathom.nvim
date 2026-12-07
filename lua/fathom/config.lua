@@ -1,15 +1,15 @@
 local M = {}
 
----@class ReviewConfig
+---@class FathomConfig
 ---@field comment_types table<string, CommentType>
 ---@field comment_order string[]
----@field keymaps ReviewKeymaps
+---@field keymaps FathomKeymaps
 ---@field branch { base: string|nil, pick_base: boolean }
----@field export ReviewExportConfig
----@field codediff ReviewCodediffConfig
----@field focus ReviewFocusConfig
+---@field export FathomExportConfig
+---@field codediff FathomCodediffConfig
+---@field focus FathomFocusConfig
 
----@class ReviewExportConfig
+---@class FathomExportConfig
 ---@field header string header block prepended to exported markdown
 ---@field clipboard boolean copy the markdown to the + and * registers
 ---@field on_export nil|fun(markdown: string, comments: Comment[]) called on every export
@@ -22,7 +22,7 @@ local M = {}
 ---@field hl string
 ---@field line_hl string
 
----@class ReviewKeymaps
+---@class FathomKeymaps
 ---@field add_comment string|false
 ---@field add_note string|false
 ---@field add_suggestion string|false
@@ -58,21 +58,21 @@ local M = {}
 ---@field next_hunk string|false
 ---@field prev_hunk string|false
 
----@class ReviewCodediffConfig
+---@class FathomCodediffConfig
 ---@field readonly boolean
 
----@class ReviewFocusConfig
+---@class FathomFocusConfig
 ---@field enabled boolean order the file panel by the PR's review focus
----@field file string|nil the focus JSON; nil uses the PR body under :Review N
+---@field file string|nil the focus JSON; nil uses the PR body under :Fathom N
 
----@type ReviewConfig
+---@type FathomConfig
 M.defaults = {
   comment_types = {
-    note = { key = "n", name = "Note", icon = "📝", hl = "ReviewNote", line_hl = "ReviewNoteLine" },
-    suggestion = { key = "s", name = "Suggestion", icon = "💡", hl = "ReviewSuggestion", line_hl = "ReviewSuggestionLine" },
-    issue = { key = "i", name = "Issue", icon = "⚠️", hl = "ReviewIssue", line_hl = "ReviewIssueLine" },
-    praise = { key = "p", name = "Praise", icon = "✨", hl = "ReviewPraise", line_hl = "ReviewPraiseLine" },
-    question = { key = "q", name = "Question", icon = "❓", hl = "ReviewQuestion", line_hl = "ReviewQuestionLine" },
+    note = { key = "n", name = "Note", icon = "📝", hl = "FathomNote", line_hl = "FathomNoteLine" },
+    suggestion = { key = "s", name = "Suggestion", icon = "💡", hl = "FathomSuggestion", line_hl = "FathomSuggestionLine" },
+    issue = { key = "i", name = "Issue", icon = "⚠️", hl = "FathomIssue", line_hl = "FathomIssueLine" },
+    praise = { key = "p", name = "Praise", icon = "✨", hl = "FathomPraise", line_hl = "FathomPraiseLine" },
+    question = { key = "q", name = "Question", icon = "❓", hl = "FathomQuestion", line_hl = "FathomQuestionLine" },
   },
   -- The comment popup's types, in <Tab> order; the first is the default.
   comment_order = { "issue", "suggestion", "question", "note" },
@@ -120,7 +120,7 @@ M.defaults = {
     popup_cycle_type_prev = "<S-Tab>",
   },
   branch = {
-    base = nil, -- automatic base for :Review branch; nil detects origin/HEAD, main, or master
+    base = nil, -- automatic base for :Fathom branch; nil detects origin/HEAD, main, or master
     pick_base = false, -- open a second branch picker for the base
   },
   export = {
@@ -138,19 +138,19 @@ M.defaults = {
     readonly = true,
   },
   pr = {
-    repo_dirs = {}, -- where :Review owner/repo#18 looks for a checkout of owner/repo
+    repo_dirs = {}, -- where :Fathom owner/repo#18 looks for a checkout of owner/repo
     worktree_cmd = nil, -- function(branch, base) returning argv that creates a worktree and prints its path last
   },
   focus = {
     enabled = false, -- Core files first, then Peripheral, each with its intent
-    file = nil, -- nil uses the PR body under :Review N
+    file = nil, -- nil uses the PR body under :Fathom N
   },
 }
 
----@type ReviewConfig
+---@type FathomConfig
 M.config = vim.deepcopy(M.defaults)
 
----@param opts? ReviewConfig
+---@param opts? FathomConfig
 function M.setup(opts)
   -- deepcopy: tbl_deep_extend assigns nested tables by reference when only
   -- one side has them, so edits to config.get() would leak into the defaults
@@ -161,7 +161,7 @@ function M.setup(opts)
   end
 end
 
----@return ReviewConfig
+---@return FathomConfig
 function M.get()
   return M.config
 end

@@ -1,7 +1,7 @@
 local H = dofile("tests/helpers.lua")
 local eq = H.eq
 
-local picker = require("review.picker")
+local picker = require("fathom.picker")
 
 local function git(dir, ...)
   local cmd = { "git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ... }

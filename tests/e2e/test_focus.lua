@@ -45,7 +45,7 @@ local repo, focus_file
 local T = MiniTest.new_set({
   hooks = {
     pre_case = function()
-      vim.fn.delete(sandbox .. "/data/nvim/review", "rf")
+      vim.fn.delete(sandbox .. "/data/nvim/fathom", "rf")
       repo = make_repo()
       focus_file = vim.fn.tempname() .. ".json"
       vim.fn.writefile({ vim.json.encode(FOCUS) }, focus_file)
@@ -66,7 +66,7 @@ local T = MiniTest.new_set({
 })
 
 local function enable_focus(file)
-  child.lua(string.format([[require("review.config").get().focus = { enabled = true, file = %q }]], file or focus_file))
+  child.lua(string.format([[require("fathom.config").get().focus = { enabled = true, file = %q }]], file or focus_file))
 end
 
 ---Paths of the explorer's file rows, top to bottom.
@@ -94,7 +94,7 @@ end
 
 local function winbar_text()
   return child.lua_get([[(function()
-    local e = require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
+    local e = require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
     return vim.api.nvim_eval_statusline(vim.wo[e.winid].winbar, { winid = e.winid, use_winbar = true }).str
   end)()]])
 end
@@ -103,13 +103,13 @@ local IN_FOCUS_ORDER = { "src/session.rs", "src/agent.rs", "docs/x.md", "vendor/
 
 T["should list core files first, then peripheral, then the rest when focus is enabled"] = function()
   enable_focus()
-  child.cmd("Review open")
+  child.cmd("Fathom open")
   E.wait_ready("src/session.rs")
   eq(panel_order(), IN_FOCUS_ORDER)
 end
 
 T["should keep codediff's order when focus is off"] = function()
-  child.cmd("Review open")
+  child.cmd("Fathom open")
   E.wait_ready("README.md")
   eq(panel_order(), FILES)
   expect_match(row("session.rs"), "^  ")
@@ -117,14 +117,14 @@ end
 
 T["should keep codediff's order when the focus file is missing"] = function()
   enable_focus(vim.fn.tempname())
-  child.cmd("Review open")
+  child.cmd("Fathom open")
   E.wait_ready("README.md")
   eq(panel_order(), FILES)
 end
 
 T["should walk files in focus order when moving with ]f"] = function()
   enable_focus()
-  child.cmd("Review open")
+  child.cmd("Fathom open")
   E.wait_ready("src/session.rs")
   for i = 2, #IN_FOCUS_ORDER do
     child.type_keys("]f")
@@ -136,7 +136,7 @@ end
 
 T["should skip to the next unreviewed file in focus order when marking"] = function()
   enable_focus()
-  child.cmd("Review open")
+  child.cmd("Fathom open")
   E.wait_ready("src/session.rs")
   child.type_keys("r")
   E.wait_ready("src/agent.rs")
@@ -146,7 +146,7 @@ end
 
 T["should mark core rows and show intents when focus is enabled"] = function()
   enable_focus()
-  child.cmd("Review open")
+  child.cmd("Fathom open")
   E.wait_ready("src/session.rs")
   expect_match(row("session.rs"), "^▎ .*session%.rs src/  Make a session survive its agent restarting%.")
   expect_match(row("agent.rs"), "^▎ .*agent%.rs src/ ")
@@ -157,18 +157,18 @@ end
 
 T["should pin the open file's intent in the panel winbar when it has one"] = function()
   enable_focus()
-  child.cmd("Review open")
+  child.cmd("Fathom open")
   E.wait_ready("src/session.rs")
-  E.wait_for([[vim.wo[require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Core", 1, true) ~= nil]], "intent in winbar")
+  E.wait_for([[vim.wo[require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Core", 1, true) ~= nil]], "intent in winbar")
   expect_match(winbar_text(), "│ Core Make a session survive its agent restarting%. +0/5   $")
 
   child.type_keys("]f")
   E.wait_ready("src/agent.rs")
-  E.wait_for([[vim.wo[require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Core", 1, true) == nil]], "no intent for agent.rs")
+  E.wait_for([[vim.wo[require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Core", 1, true) == nil]], "no intent for agent.rs")
 
   child.type_keys("]f")
   E.wait_ready("docs/x.md")
-  E.wait_for([[vim.wo[require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Peripheral", 1, true) ~= nil]], "peripheral intent")
+  E.wait_for([[vim.wo[require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Peripheral", 1, true) ~= nil]], "peripheral intent")
   expect_match(winbar_text(), "│ Peripheral Explain the new restart behaviour%.")
 end
 
@@ -176,16 +176,16 @@ T["should cut the intents with an ellipsis when the panel is narrow"] = function
   child.lua([[require("codediff.config").options.explorer.position = "left"
     require("codediff.config").options.explorer.width = 40]])
   enable_focus()
-  child.cmd("Review open")
+  child.cmd("Fathom open")
   E.wait_ready("src/session.rs")
-  E.wait_for([[vim.wo[require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Core", 1, true) ~= nil]], "intent in winbar")
+  E.wait_for([[vim.wo[require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Core", 1, true) ~= nil]], "intent in winbar")
   expect_match(row("session.rs"), "^▎ .*session%.rs src/  Make a ses…")
   expect_match(winbar_text(), "│ Core Make a %a+… 0/5   $")
 end
 
 T["should keep the focus order when codediff refreshes the file list"] = function()
   enable_focus()
-  child.cmd("Review open")
+  child.cmd("Fathom open")
   E.wait_ready("src/session.rs")
   vim.fn.writefile({ "new" }, repo .. "/AAA.txt")
   child.lua([[_G.refreshed = false
@@ -199,9 +199,9 @@ end
 
 T["should not rebuild the panel when a refresh finds the same files"] = function()
   enable_focus()
-  child.cmd("Review open")
+  child.cmd("Fathom open")
   E.wait_ready("src/session.rs")
-  local FIRST_NODE = [[require("codediff.ui.explorer.tree").get_all_files(require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).tree)[1].node:get_id()]]
+  local FIRST_NODE = [[require("codediff.ui.explorer.tree").get_all_files(require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).tree)[1].node:get_id()]]
   local before = child.lua_get(FIRST_NODE)
   child.lua([[_G.refreshed = false
     require("codediff.ui.refresh").request(vim.api.nvim_get_current_tabpage(), { full = true }, function() _G.refreshed = true end)]])
@@ -212,9 +212,9 @@ end
 
 T["should show the focus in the panel when a review opens"] = function()
   enable_focus()
-  child.cmd("Review open")
+  child.cmd("Fathom open")
   E.wait_ready("src/session.rs")
-  E.wait_for([[vim.wo[require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Core", 1, true) ~= nil]], "intent in winbar")
+  E.wait_for([[vim.wo[require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Core", 1, true) ~= nil]], "intent in winbar")
   expect.reference_screenshot(child.get_screenshot(), nil, {
     directory = "tests/e2e/screenshots",
     ignore_text = { 1, LINES },

@@ -21,14 +21,14 @@ local function run_check()
   health.error, health.report_error = record("ERROR"), record("ERROR")
   health.info, health.report_info = record("INFO"), record("INFO")
 
-  package.loaded["review.health"] = nil -- it binds the reporters at load time
+  package.loaded["fathom.health"] = nil -- it binds the reporters at load time
   local ok, err = pcall(function()
-    require("review.health").check()
+    require("fathom.health").check()
   end)
   for name, fn in pairs(saved) do
     health[name] = fn
   end
-  package.loaded["review.health"] = nil
+  package.loaded["fathom.health"] = nil
   if not ok then
     error(err)
   end
@@ -38,7 +38,7 @@ end
 local T = MiniTest.new_set({
   hooks = {
     post_case = function()
-      require("review.config").setup()
+      require("fathom.config").setup()
     end,
   },
 })
@@ -55,19 +55,19 @@ T["reports missing codediff and nui as errors"] = function()
 end
 
 T["mentions the on_export callback when configured"] = function()
-  require("review.config").setup({ export = { on_export = function() end } })
+  require("fathom.config").setup({ export = { on_export = function() end } })
   expect_match(run_check(), "on_export callback configured")
 end
 
 T["registers with :checkhealth"] = function()
-  vim.cmd("checkhealth review")
+  vim.cmd("checkhealth fathom")
   -- rendering is async on newer Neovim; give it a moment
   vim.wait(3000, function()
     return #vim.api.nvim_buf_get_lines(0, 0, -1, false) > 5
   end, 50)
   local report = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
   vim.cmd("bwipeout!")
-  expect_match(report, "review.nvim", true)
+  expect_match(report, "fathom.nvim", true)
   expect_match(report, "codediff.nvim not found", true)
 end
 

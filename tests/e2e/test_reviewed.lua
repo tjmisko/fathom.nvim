@@ -46,7 +46,7 @@ end
 ---The explorer row under the explorer window's cursor.
 local function explorer_cursor_row()
   return child.lua_get([[(function()
-    local e = require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
+    local e = require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
     local line = vim.api.nvim_win_get_cursor(e.winid)[1]
     return vim.api.nvim_buf_get_lines(e.bufnr, line - 1, line, false)[1]
   end)()]])
@@ -57,7 +57,7 @@ local repo
 local T = MiniTest.new_set({
   hooks = {
     pre_case = function()
-      vim.fn.delete(sandbox .. "/data/nvim/review", "rf")
+      vim.fn.delete(sandbox .. "/data/nvim/fathom", "rf")
       repo = make_repo()
       E.restart(repo)
     end,
@@ -74,7 +74,7 @@ local T = MiniTest.new_set({
 })
 
 local function open_review()
-  child.cmd("Review open")
+  child.cmd("Fathom open")
   E.wait_ready("a.lua")
 end
 
@@ -114,36 +114,36 @@ T["a mark drops when the file changes"] = function()
 
   vim.fn.writefile({ "local M = {}", "", "M.changed = 2", "", "return M" }, repo .. "/a.lua")
   -- codediff only re-renders when the file list changes; any render picks up the new blobs
-  child.lua([[require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).tree:render()]])
+  child.lua([[require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).tree:render()]])
   E.wait_for(string.format([[(%s):find("✓", 1, true) == nil]], E.EXPLORER_TEXT), "check mark gone")
 
   -- The next save drops the stale mark of a.lua
   child.type_keys("r")
-  E.wait_for([[vim.tbl_count(require("review.storage").load_reviewed()) == 1]], "stale mark pruned")
+  E.wait_for([[vim.tbl_count(require("fathom.storage").load_reviewed()) == 1]], "stale mark pruned")
   eq(reviewed_rows(), "b.lua")
 end
 
 ---The explorer window's winbar, evaluated.
 local function winbar_text()
   return child.lua_get([[(function()
-    local e = require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
+    local e = require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
     return vim.api.nvim_eval_statusline(vim.wo[e.winid].winbar, { winid = e.winid, use_winbar = true }).str
   end)()]])
 end
 
 T["should pin the reviewed count in the panel's winbar when a file is marked"] = function()
   open_review()
-  E.wait_for(string.format([[(%s):find("0/3", 1, true) ~= nil]], "vim.wo[require('review.hooks').get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar"), "0/3")
+  E.wait_for(string.format([[(%s):find("0/3", 1, true) ~= nil]], "vim.wo[require('fathom.hooks').get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar"), "0/3")
   child.type_keys("r")
   E.wait_ready("b.lua")
-  E.wait_for(string.format([[(%s):find("1/3", 1, true) ~= nil]], "vim.wo[require('review.hooks').get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar"), "1/3")
+  E.wait_for(string.format([[(%s):find("1/3", 1, true) ~= nil]], "vim.wo[require('fathom.hooks').get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar"), "1/3")
   expect_match(winbar_text(), "^ Changes .*1/3   $")
 end
 
 T["should keep the winbar header visible when the panel scrolls"] = function()
   open_review()
   child.lua([[(function()
-    local e = require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
+    local e = require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
     vim.api.nvim_win_call(e.winid, function() vim.fn.winrestview({ topline = 3 }) end)
   end)()]])
   expect_match(winbar_text(), "0/3")
@@ -165,22 +165,22 @@ T["should open the first unreviewed file when a review with marks is resumed"] =
   child.type_keys("r") -- marks a.lua
   E.wait_ready("b.lua")
   child.cmd("tabclose")
-  child.lua([[require("review.hooks").on_session_closed()]])
-  child.cmd("Review open")
+  child.lua([[require("fathom.hooks").on_session_closed()]])
+  child.cmd("Fathom open")
   E.wait_ready("b.lua")
-  eq(child.lua_get([[require("review.hooks").get_cursor_position()]]), "b.lua")
+  eq(child.lua_get([[require("fathom.hooks").get_cursor_position()]]), "b.lua")
 end
 
 T["should open the first file when a resumed review has no marks"] = function()
   open_review()
   child.cmd("tabclose")
-  child.lua([[require("review.hooks").on_session_closed()]])
-  child.cmd("Review open")
+  child.lua([[require("fathom.hooks").on_session_closed()]])
+  child.cmd("Fathom open")
   E.wait_ready("a.lua")
 end
 
 local EXPLORER_VIEW = [[(function()
-  local e = require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
+  local e = require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
   return vim.api.nvim_win_call(e.winid, function()
     local view = vim.fn.winsaveview()
     return { view.topline, view.lnum }
@@ -192,7 +192,7 @@ T["should keep the group row out of view when the panel has a pinned header"] = 
   E.wait_for(EXPLORER_VIEW .. "[1] == 2", "group row scrolled out")
   -- Moving onto it in the panel scrolls it out again
   child.lua([[(function()
-    local e = require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
+    local e = require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
     vim.api.nvim_set_current_win(e.winid)
   end)()]])
   child.type_keys("gg")
@@ -202,7 +202,7 @@ end
 
 T["should move between files with every key when next_file and prev_file are lists"] = function()
   child.lua([[
-    local km = require("review.config").get().keymaps
+    local km = require("fathom.config").get().keymaps
     km.next_file, km.prev_file = { "<Tab>", "<C-Down>" }, { "<S-Tab>", "<C-Up>" }
   ]])
   open_review()
@@ -216,7 +216,7 @@ T["should move between files with every key when next_file and prev_file are lis
   E.wait_ready("c.lua")
 end
 
-T["r on the last file says all files are reviewed, and :Review clear drops the marks"] = function()
+T["r on the last file says all files are reviewed, and :Fathom clear drops the marks"] = function()
   open_review()
   child.type_keys("r")
   E.wait_ready("b.lua")
@@ -224,10 +224,10 @@ T["r on the last file says all files are reviewed, and :Review clear drops the m
   E.wait_ready("c.lua")
   child.type_keys("r")
   E.wait_for([[vim.fn.execute("messages"):find("All files reviewed (3/3)", 1, true) ~= nil]], "all reviewed message")
-  eq(child.lua_get([[require("review.hooks").get_cursor_position()]]), "c.lua")
+  eq(child.lua_get([[require("fathom.hooks").get_cursor_position()]]), "c.lua")
   eq(reviewed_rows(), "a.lua,b.lua,c.lua")
 
-  child.cmd("Review clear")
+  child.cmd("Fathom clear")
   E.wait_for(string.format([[(%s):find("✓", 1, true) == nil]], E.EXPLORER_TEXT), "marks cleared")
   E.wait_for([[vim.fn.execute("messages"):find("Reviewed marks cleared", 1, true) ~= nil]], "clear message")
 end
@@ -238,7 +238,7 @@ T["q clears the marks even with no comments to export"] = function()
   E.wait_ready("b.lua")
   child.type_keys("q")
   E.wait_for([[vim.fn.tabpagenr("$") == 1]], "review closed")
-  eq(child.lua_get([[vim.tbl_count(require("review.storage").load_reviewed())]]), 0)
+  eq(child.lua_get([[vim.tbl_count(require("fathom.storage").load_reviewed())]]), 0)
 
   open_review()
   eq(reviewed_rows(), "")
@@ -249,7 +249,7 @@ T["marks persist across restarts"] = function()
   child.type_keys("r")
   E.wait_ready("b.lua")
   E.restart(repo)
-  child.cmd("Review open")
+  child.cmd("Fathom open")
   E.wait_ready("b.lua") -- resumes on the first unreviewed file
   E.wait_for(string.format([[(%s):find("✓", 1, true) ~= nil]], E.EXPLORER_TEXT), "check mark after restart")
   eq(reviewed_rows(), "a.lua")
@@ -257,7 +257,7 @@ end
 
 local function map_toggles()
   child.lua([[
-    local km = require("review.config").get().keymaps
+    local km = require("fathom.config").get().keymaps
     km.toggle_reviewed_stay = "<Space><Space>"
     km.mark_reviewed_next = "<C-CR>"
   ]])
@@ -266,7 +266,7 @@ end
 ---Focus the file panel with its cursor on the row for `name`.
 local function focus_explorer_row(name)
   child.lua(string.format([[
-    local e = require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
+    local e = require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
     vim.api.nvim_set_current_win(e.winid)
     for line, text in ipairs(vim.api.nvim_buf_get_lines(e.bufnr, 0, -1, false)) do
       if text:find(%q, 1, true) then
@@ -278,7 +278,7 @@ local function focus_explorer_row(name)
   ]], name, name))
 end
 
-local OPEN_FILE = [[require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).data.current_file_path]]
+local OPEN_FILE = [[require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).data.current_file_path]]
 
 local function open_file()
   return child.lua_get(OPEN_FILE)
@@ -332,7 +332,7 @@ T["should ignore group rows when toggle_reviewed_stay is pressed on them in the 
   child.type_keys("<Space><Space>")
   vim.uv.sleep(200)
   eq(reviewed_rows(), "")
-  eq(child.lua_get([[vim.tbl_count(require("review.storage").load_reviewed())]]), 0)
+  eq(child.lua_get([[vim.tbl_count(require("fathom.storage").load_reviewed())]]), 0)
 end
 
 T["should mark the row under the cursor and open the next unreviewed file after it when mark_reviewed_next is pressed in the file panel"] = function()
@@ -361,7 +361,7 @@ T["should keep working on each file and print nothing when mark_reviewed_next is
   E.git(repo, "checkout", "-q", "main")
   E.restart(repo)
   map_toggles()
-  child.cmd("Review branch feature main")
+  child.cmd("Fathom branch feature main")
   E.wait_ready("a.lua")
   child.cmd("messages clear")
 
@@ -375,17 +375,17 @@ T["should keep working on each file and print nothing when mark_reviewed_next is
 end
 
 local function editable()
-  child.lua([[require("review.config").get().codediff.readonly = false]])
+  child.lua([[require("fathom.config").get().codediff.readonly = false]])
 end
 
 local function open_editable_review()
-  child.cmd("Review open")
-  E.wait_for([[require("review.hooks").get_cursor_position() == "a.lua"]], "a.lua open", 15000)
+  child.cmd("Fathom open")
+  E.wait_for([[require("fathom.hooks").get_cursor_position() == "a.lua"]], "a.lua open", 15000)
   E.wait_for([[vim.bo.modifiable and vim.fn.maparg("<Space><Space>", "n") ~= ""]], "editable right pane", 15000)
 end
 
 local function mark_count()
-  return child.lua_get([[vim.tbl_count(require("review.storage").load_reviewed())]])
+  return child.lua_get([[vim.tbl_count(require("fathom.storage").load_reviewed())]])
 end
 
 T["should keep the mark when a reviewed file is edited and written in the review"] = function()
@@ -397,7 +397,7 @@ T["should keep the mark when a reviewed file is edited and written in the review
 
   child.type_keys("ggI-- tidy ", "<Esc>", ":w<CR>")
   E.wait_for([[vim.fn.readfile("a.lua")[1]:find("tidy", 1, true) ~= nil]], "file written")
-  child.lua([[require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).tree:render()]])
+  child.lua([[require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).tree:render()]])
   eq(reviewed_rows(), "a.lua")
   eq(mark_count(), 1)
 end
@@ -429,15 +429,15 @@ T["should keep the mark on own edits when reviewing the checked-out branch again
   E.restart(repo)
   map_toggles()
   editable()
-  child.cmd("Review branch feature main")
-  E.wait_for([[require("review.hooks").get_cursor_position() == "a.lua"]], "a.lua open", 15000)
+  child.cmd("Fathom branch feature main")
+  E.wait_for([[require("fathom.hooks").get_cursor_position() == "a.lua"]], "a.lua open", 15000)
   E.wait_for([[vim.bo.modifiable]], "editable right pane", 15000)
 
   child.type_keys("<Space><Space>")
   E.wait_for(string.format([[(%s):find("✓", 1, true) ~= nil]], E.EXPLORER_TEXT), "check mark")
   child.type_keys("ggI-- tidy ", "<Esc>", ":w<CR>")
   E.wait_for([[vim.fn.readfile("a.lua")[1]:find("tidy", 1, true) ~= nil]], "file written")
-  child.lua([[require("review.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).tree:render()]])
+  child.lua([[require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).tree:render()]])
   eq(reviewed_rows(), "a.lua")
   eq(mark_count(), 1)
 end
@@ -467,7 +467,7 @@ for _, case in ipairs({
     repo = make_branch_repo()
     E.git(repo, "checkout", "-q", case.checkout)
     E.restart(repo)
-    child.cmd("Review branch feature")
+    child.cmd("Fathom branch feature")
     E.wait_ready("api.lua")
     child.type_keys("r")
     E.wait_ready("utils.lua")
@@ -476,7 +476,7 @@ for _, case in ipairs({
 
     child.type_keys("<Tab>") -- api.lua is reviewed, so there is nowhere else to go
     E.wait_for([[vim.fn.execute("messages"):find("No other unreviewed files", 1, true) ~= nil]], "nowhere to go")
-    eq(child.lua_get([[require("review.hooks").get_cursor_position()]]), "utils.lua")
+    eq(child.lua_get([[require("fathom.hooks").get_cursor_position()]]), "utils.lua")
   end
 end
 

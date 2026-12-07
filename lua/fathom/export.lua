@@ -1,10 +1,10 @@
 local M = {}
 
-local store = require("review.store")
-local config = require("review.config")
+local store = require("fathom.store")
+local config = require("fathom.config")
 
 local function notify(msg, level)
-  vim.notify(msg, level, { title = "review.nvim" })
+  vim.notify(msg, level, { title = "fathom.nvim" })
 end
 
 ---@return string
@@ -46,7 +46,7 @@ function M.generate_markdown()
 end
 
 ---Hand the export to its targets: the clipboard (export.clipboard) and the
----export.on_export callback. Every export path (C, :Review export, q) ends here.
+---export.on_export callback. Every export path (C, :Fathom export, q) ends here.
 ---@return string|nil markdown nil when there is nothing to export
 ---@return number count
 function M.deliver()

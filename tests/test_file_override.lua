@@ -1,9 +1,9 @@
 local H = dofile("tests/helpers.lua")
 local eq = H.eq
 
-local store = require("review.store")
-local marks = require("review.marks")
-local config = require("review.config")
+local store = require("fathom.store")
+local marks = require("fathom.marks")
+local config = require("fathom.config")
 
 local bufnr
 
@@ -41,7 +41,7 @@ T["render_for_buffer with file_override"]["renders comments using file_override 
   -- Buffer has no name, but file_override provides the path
   marks.render_for_buffer(bufnr, nil, "src/app.lua")
 
-  local ns_id = vim.api.nvim_create_namespace("review")
+  local ns_id = vim.api.nvim_create_namespace("fathom")
   local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, { details = true })
 
   eq(1, #extmarks)
@@ -57,7 +57,7 @@ T["render_for_buffer with file_override"]["renders comments when buffer has code
   -- Without file_override this would fail (old regex can't parse this URI)
   marks.render_for_buffer(bufnr, "new", "src/app.lua")
 
-  local ns_id = vim.api.nvim_create_namespace("review")
+  local ns_id = vim.api.nvim_create_namespace("fathom")
   local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, { details = true })
 
   eq(1, #extmarks)
@@ -68,7 +68,7 @@ T["render_for_buffer with file_override"]["normalizes file_override path (strips
 
   marks.render_for_buffer(bufnr, nil, "./src/app.lua")
 
-  local ns_id = vim.api.nvim_create_namespace("review")
+  local ns_id = vim.api.nvim_create_namespace("fathom")
   local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, { details = true })
 
   eq(1, #extmarks)
@@ -79,7 +79,7 @@ T["render_for_buffer with file_override"]["normalizes file_override path (strips
 
   marks.render_for_buffer(bufnr, nil, "src/app.lua/")
 
-  local ns_id = vim.api.nvim_create_namespace("review")
+  local ns_id = vim.api.nvim_create_namespace("fathom")
   local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, { details = true })
 
   eq(1, #extmarks)
@@ -90,7 +90,7 @@ T["render_for_buffer with file_override"]["renders nothing when file_override ha
 
   marks.render_for_buffer(bufnr, nil, "src/app.lua")
 
-  local ns_id = vim.api.nvim_create_namespace("review")
+  local ns_id = vim.api.nvim_create_namespace("fathom")
   local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, { details = true })
 
   eq(0, #extmarks)
@@ -102,7 +102,7 @@ T["render_for_buffer with file_override"]["passes side through when using file_o
   -- Request "new" side: should not find the "old" comment
   marks.render_for_buffer(bufnr, "new", "src/app.lua")
 
-  local ns_id = vim.api.nvim_create_namespace("review")
+  local ns_id = vim.api.nvim_create_namespace("fathom")
   local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, { details = true })
 
   eq(0, #extmarks)
@@ -115,7 +115,7 @@ T["render_for_buffer with file_override"]["falls back to buffer name when file_o
 
   marks.render_for_buffer(bufnr, nil, nil)
 
-  local ns_id = vim.api.nvim_create_namespace("review")
+  local ns_id = vim.api.nvim_create_namespace("fathom")
   local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, { details = true })
 
   eq(1, #extmarks)

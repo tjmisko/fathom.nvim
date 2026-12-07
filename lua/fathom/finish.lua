@@ -2,18 +2,18 @@
 -- abandons it, and settles your edits.
 local M = {}
 
-local store = require("review.store")
-local storage = require("review.storage")
-local export = require("review.export")
+local store = require("fathom.store")
+local storage = require("fathom.storage")
+local export = require("fathom.export")
 
 local function notify(msg, level)
-  vim.notify(msg, level or vim.log.levels.INFO, { title = "review.nvim" })
+  vim.notify(msg, level or vim.log.levels.INFO, { title = "fathom.nvim" })
 end
 
 local EDIT_CHOICES = { "keep", "commit", "discard" }
 
----@class ReviewFinishState
----@field session ReviewPrSession
+---@class FathomFinishState
+---@field session FathomPrSession
 ---@field markdown string|nil
 ---@field edits integer
 ---@field edit_choice string
@@ -21,10 +21,10 @@ local EDIT_CHOICES = { "keep", "commit", "discard" }
 ---@field win integer
 ---@field busy boolean
 
----@type ReviewFinishState|nil
+---@type FathomFinishState|nil
 local current = nil
 
----@param state ReviewFinishState
+---@param state FathomFinishState
 ---@return string[] lines, table[] highlights { line, col_start, col_end, group }
 local function render(state)
   local s = state.session
@@ -72,9 +72,9 @@ local function render(state)
   return lines, hls
 end
 
-local ns = vim.api.nvim_create_namespace("review_finish")
+local ns = vim.api.nvim_create_namespace("fathom_finish")
 
----@param state ReviewFinishState
+---@param state FathomFinishState
 local function redraw(state)
   local lines, hls = render(state)
   vim.bo[state.buf].modifiable = true
@@ -97,7 +97,7 @@ local function close_window()
 end
 
 ---Commit, keep or stash the edits in the PR's checkout.
----@param state ReviewFinishState
+---@param state FathomFinishState
 ---@return boolean kept true when edits stay uncommitted
 local function settle_edits(state)
   local s = state.session
@@ -116,7 +116,7 @@ local function settle_edits(state)
     return true
   end
   if state.edit_choice == "discard" then
-    if require("review.pr").stash_edits(s.worktree, s.number) then
+    if require("fathom.pr").stash_edits(s.worktree, s.number) then
       notify("Discarded your edits (recover with: git -C " .. s.worktree .. " stash pop)")
       return false
     end
@@ -128,13 +128,13 @@ local function settle_edits(state)
 end
 
 ---End the round: clear comments and marks, settle edits, close the review.
----@param state ReviewFinishState
+---@param state FathomFinishState
 ---@param message string
 local function finish_round(state, message)
   local s = state.session
   close_window()
   store.archive_and_clear()
-  require("review.marks").clear_all()
+  require("fathom.marks").clear_all()
   storage.clear_reviewed()
   local kept = settle_edits(state)
   -- Kept edits keep the state dir, so the next open treats them as yours.
@@ -142,10 +142,10 @@ local function finish_round(state, message)
     vim.fn.delete(s.state, "rf")
   end
   notify(message)
-  require("review.pr").close_session()
+  require("fathom.pr").close_session()
 end
 
----@param state ReviewFinishState
+---@param state FathomFinishState
 ---@return boolean
 local function confirm_discard(state)
   if state.edits == 0 or state.edit_choice ~= "discard" then
@@ -161,7 +161,7 @@ local VERDICT = {
   request = { flag = "--request-changes", done = "Requested changes on" },
 }
 
----@param state ReviewFinishState
+---@param state FathomFinishState
 ---@param verdict "comment"|"approve"|"request"
 local function submit(state, verdict)
   if not state.markdown and verdict ~= "approve" then
@@ -175,7 +175,7 @@ local function submit(state, verdict)
   local body = vim.fn.tempname()
   vim.fn.writefile(vim.split(state.markdown or "", "\n"), body)
   state.busy = true
-  local pr = require("review.pr")
+  local pr = require("fathom.pr")
   pr._progress.set("Submitting #" .. s.number .. "…")
   vim.system({
     "gh", "pr", "review", tostring(s.number), "-R", s.repo.slug, VERDICT[verdict].flag, "--body-file", body,
@@ -193,8 +193,8 @@ local function submit(state, verdict)
   end)
 end
 
----Append the export to the buffer :Review was called from and save it.
----@param state ReviewFinishState
+---Append the export to the buffer :Fathom was called from and save it.
+---@param state FathomFinishState
 local function send(state)
   local s = state.session
   if not state.markdown then
@@ -219,15 +219,15 @@ local function send(state)
   finish_round(state, "Sent the review of #" .. s.number .. " to the prompt")
 end
 
----@param state ReviewFinishState
+---@param state FathomFinishState
 local function pause(state)
   local s = state.session
   close_window()
-  notify(string.format("Paused #%d. Resume with :Review %d", s.number, s.number))
-  require("review.pr").close_session()
+  notify(string.format("Paused #%d. Resume with :Fathom %d", s.number, s.number))
+  require("fathom.pr").close_session()
 end
 
----@param state ReviewFinishState
+---@param state FathomFinishState
 local function abandon(state)
   if not confirm_discard(state) then
     return
@@ -235,7 +235,7 @@ local function abandon(state)
   finish_round(state, "Abandoned the review of #" .. state.session.number .. "; nothing submitted")
 end
 
----@param session ReviewPrSession
+---@param session FathomPrSession
 function M.open(session)
   if current and vim.api.nvim_win_is_valid(current.win) then
     vim.api.nvim_set_current_win(current.win)
@@ -243,7 +243,7 @@ function M.open(session)
   end
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
-  vim.bo[buf].filetype = "review_finish"
+  vim.bo[buf].filetype = "fathom_finish"
   local width = math.min(vim.o.columns - 4, 100)
   local height = math.max(vim.o.lines - 6, 10)
   local win = vim.api.nvim_open_win(buf, true, {
@@ -259,11 +259,11 @@ function M.open(session)
   vim.wo[win].wrap = true
   vim.wo[win].cursorline = false
 
-  ---@type ReviewFinishState
+  ---@type FathomFinishState
   local state = {
     session = session,
     markdown = store.count() > 0 and export.generate_markdown() or nil,
-    edits = require("review.pr").edit_count(session.worktree),
+    edits = require("fathom.pr").edit_count(session.worktree),
     edit_choice = "keep",
     buf = buf,
     win = win,
@@ -294,7 +294,7 @@ function M.open(session)
   map("q", close_window)
 end
 
----@return ReviewFinishState|nil
+---@return FathomFinishState|nil
 function M._current()
   return current
 end

@@ -1,18 +1,18 @@
 local M = {}
 
-local config = require("review.config")
-local highlights = require("review.highlights")
-local hooks = require("review.hooks")
-local keymaps = require("review.keymaps")
-local storage = require("review.storage")
-local store = require("review.store")
-local export = require("review.export")
-local comments = require("review.comments")
+local config = require("fathom.config")
+local highlights = require("fathom.highlights")
+local hooks = require("fathom.hooks")
+local keymaps = require("fathom.keymaps")
+local storage = require("fathom.storage")
+local store = require("fathom.store")
+local export = require("fathom.export")
+local comments = require("fathom.comments")
 
 local initialized = false
 local augroup = nil
 
----@param opts? ReviewConfig
+---@param opts? FathomConfig
 function M.setup(opts)
   if initialized then
     return
@@ -22,7 +22,7 @@ function M.setup(opts)
   highlights.setup()
 
   -- Set up autocmd to detect CodeDiff sessions
-  augroup = vim.api.nvim_create_augroup("review", { clear = true })
+  augroup = vim.api.nvim_create_augroup("fathom", { clear = true })
 
   vim.api.nvim_create_autocmd("TabEnter", {
     group = augroup,
@@ -83,7 +83,7 @@ function M.setup(opts)
       end
       store.load()
       if #store.get_for_file(file) > 0 then
-        require("review.marks").render_for_buffer(ev.buf, "new", file)
+        require("fathom.marks").render_for_buffer(ev.buf, "new", file)
       end
     end,
   })
@@ -93,7 +93,7 @@ function M.setup(opts)
     group = augroup,
     callback = function(ev)
       if hooks.plain_buffer_file(ev.buf) then
-        require("review.marks").sync_positions(ev.buf)
+        require("fathom.marks").sync_positions(ev.buf)
       end
     end,
   })
@@ -136,7 +136,7 @@ function M._check_codediff_session()
 
   -- Set up keymaps (uses codediff's set_tab_keymap internally)
   keymaps.setup_keymaps(tabpage)
-  require("review.reviewed").attach(tabpage)
+  require("fathom.reviewed").attach(tabpage)
 end
 
 ---Comments made on another branch are still in the per-repo store; say so
@@ -150,9 +150,9 @@ local function notify_other_branch_comments()
   if #parts > 0 then
     table.sort(parts)
     vim.notify(
-      "Comments made on other branches: " .. table.concat(parts, ", ") .. ". :Review clear archives and drops them.",
+      "Comments made on other branches: " .. table.concat(parts, ", ") .. ". :Fathom clear archives and drops them.",
       vim.log.levels.WARN,
-      { title = "review.nvim" }
+      { title = "fathom.nvim" }
     )
   end
 end
@@ -161,7 +161,7 @@ end
 local function open_codediff(opts)
   local ok, _ = pcall(require, "codediff")
   if not ok then
-    vim.notify("codediff.nvim is required", vim.log.levels.ERROR, { title = "review.nvim" })
+    vim.notify("codediff.nvim is required", vim.log.levels.ERROR, { title = "fathom.nvim" })
     return
   end
 
@@ -257,11 +257,11 @@ function M.open_branch(target, base)
   local function open(chosen, chosen_base)
     local resolved_base = chosen_base or default_base()
     if not resolved_base then
-      vim.notify("No base branch found (set branch.base or create main/master)", vim.log.levels.WARN, { title = "review.nvim" })
+      vim.notify("No base branch found (set branch.base or create main/master)", vim.log.levels.WARN, { title = "fathom.nvim" })
       return
     end
     if chosen == resolved_base then
-      vim.notify("Target and base are both " .. resolved_base, vim.log.levels.WARN, { title = "review.nvim" })
+      vim.notify("Target and base are both " .. resolved_base, vim.log.levels.WARN, { title = "fathom.nvim" })
       return
     end
     local arg = is_current_branch(chosen) and (resolved_base .. "...") or (resolved_base .. "..." .. chosen)
@@ -273,7 +273,7 @@ function M.open_branch(target, base)
     return
   end
 
-  local picker = require("review.picker")
+  local picker = require("fathom.picker")
   picker.open_branches(function(chosen)
     if not chosen then
       return
@@ -304,14 +304,14 @@ function M.open_commits(rev1, rev2)
     open_codediff_with_revisions(rev2 and rev1 or (rev1 .. "^"), rev2 or rev1)
     return
   end
-  local picker = require("review.picker")
+  local picker = require("fathom.picker")
   picker.open(function(r1, r2)
     open_codediff_with_revisions(r1, r2)
   end)
 end
 
 ---Close the review: export, then (by default) archive and clear the comments
----so the next review starts empty. C and :Review export never clear.
+---so the next review starts empty. C and :Fathom export never clear.
 function M.close()
   local markdown, count = export.deliver()
   local message = markdown and export.delivered_message(count) or nil
@@ -322,16 +322,16 @@ function M.close()
   if config.get().export.clear_on_close ~= false then
     if markdown then
       store.archive_and_clear()
-      require("review.marks").clear_all()
+      require("fathom.marks").clear_all()
       message = message .. ", archived and cleared"
     else
       -- Nothing to export, but the round still ends: drop the reviewed marks
       storage.clear_reviewed()
-      require("review.reviewed").reset()
+      require("fathom.reviewed").reset()
     end
   end
   if message then
-    vim.notify(message, vim.log.levels.INFO, { title = "review.nvim" })
+    vim.notify(message, vim.log.levels.INFO, { title = "fathom.nvim" })
   end
 end
 
@@ -346,11 +346,11 @@ end
 function M.clear()
   local had_marks = next(storage.load_reviewed()) ~= nil
   local archived = store.archive_and_clear()
-  require("review.marks").clear_all()
+  require("fathom.marks").clear_all()
   local message = archived and "All comments archived and cleared"
     or had_marks and "Reviewed marks cleared"
     or "No comments to clear"
-  vim.notify(message, vim.log.levels.INFO, { title = "review.nvim" })
+  vim.notify(message, vim.log.levels.INFO, { title = "fathom.nvim" })
 end
 
 function M.count()
@@ -404,7 +404,7 @@ function M.toggle_readonly()
   keymaps.setup_keymaps(tabpage)
 
   local mode = cfg.codediff.readonly and "readonly" or "edit"
-  vim.notify("Switched to " .. mode .. " mode", vim.log.levels.INFO, { title = "review.nvim" })
+  vim.notify("Switched to " .. mode .. " mode", vim.log.levels.INFO, { title = "fathom.nvim" })
 end
 
 return M

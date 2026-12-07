@@ -1,6 +1,6 @@
 local M = {}
 
-local storage = require("review.storage")
+local storage = require("fathom.storage")
 
 ---@class Comment
 ---@field id string
@@ -264,7 +264,7 @@ function M.archive_and_clear()
   local archived = storage.archive()
   M.reset()
   storage.clear()
-  require("review.reviewed").reset()
+  require("fathom.reviewed").reset()
   return archived
 end
 

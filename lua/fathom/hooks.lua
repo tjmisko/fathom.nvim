@@ -1,8 +1,8 @@
 local M = {}
 
-local marks = require("review.marks")
-local config = require("review.config")
-local normalize_path = require("review.utils").normalize_path
+local marks = require("fathom.marks")
+local config = require("fathom.config")
+local normalize_path = require("fathom.utils").normalize_path
 
 ---@type number|nil Current tabpage with active codediff session
 local current_tabpage = nil
@@ -263,7 +263,7 @@ function M.plain_buffer_file(bufnr)
   if name == "" or name:match("^%a[%w+.-]*://") then
     return nil
   end
-  return require("review.utils").relative_to_root(name)
+  return require("fathom.utils").relative_to_root(name)
 end
 
 function M.get_cursor_position()
@@ -384,7 +384,7 @@ function M.on_session_created(tabpage)
   if buf_augroup then
     pcall(vim.api.nvim_del_augroup_by_id, buf_augroup)
   end
-  buf_augroup = vim.api.nvim_create_augroup("review_buf_marks", { clear = true })
+  buf_augroup = vim.api.nvim_create_augroup("fathom_buf_marks", { clear = true })
 
   -- Render marks when a diff buffer is entered or swapped into a diff window.
   -- A new file's buffers are registered with codediff after they show: set
@@ -449,7 +449,7 @@ function M.on_session_closed()
     pcall(vim.api.nvim_del_augroup_by_id, buf_augroup)
     buf_augroup = nil
   end
-  require("review.keymaps").cleanup()
+  require("fathom.keymaps").cleanup()
 end
 
 -- Called when file changes in explorer mode

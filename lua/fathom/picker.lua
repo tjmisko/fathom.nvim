@@ -93,13 +93,13 @@ local function format_line(idx, commit)
   local hl = {}
 
   if in_range then
-    table.insert(hl, { "ReviewPickerSelected", 0, math.min(marker_len, line_len) })
+    table.insert(hl, { "FathomPickerSelected", 0, math.min(marker_len, line_len) })
   end
   if hash_start < line_len then
-    table.insert(hl, { "ReviewPickerHash", hash_start, math.min(hash_end, line_len) })
+    table.insert(hl, { "FathomPickerHash", hash_start, math.min(hash_end, line_len) })
   end
   if meta_start < line_len then
-    table.insert(hl, { "ReviewPickerMeta", meta_start, line_len })
+    table.insert(hl, { "FathomPickerMeta", meta_start, line_len })
   end
 
   return line, hl
@@ -134,7 +134,7 @@ local function render_lines()
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.api.nvim_set_option_value("modifiable", false, { buf = buf })
 
-  ns_id = vim.api.nvim_create_namespace("review_picker")
+  ns_id = vim.api.nvim_create_namespace("fathom_picker")
   vim.api.nvim_buf_clear_namespace(buf, ns_id, 0, -1)
   for i, data in ipairs(line_data) do
     apply_line_hl(buf, i - 1, data.hl)
@@ -265,8 +265,8 @@ local function render_branch_lines()
     end
     table.insert(lines, line)
     table.insert(hls, {
-      { "ReviewPickerHash", 0, math.min(#name, #line) },
-      { "ReviewPickerMeta", math.max(0, #line - #meta), #line },
+      { "FathomPickerHash", 0, math.min(#name, #line) },
+      { "FathomPickerMeta", math.max(0, #line - #meta), #line },
     })
   end
 
@@ -274,7 +274,7 @@ local function render_branch_lines()
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.api.nvim_set_option_value("modifiable", false, { buf = buf })
 
-  ns_id = vim.api.nvim_create_namespace("review_picker")
+  ns_id = vim.api.nvim_create_namespace("fathom_picker")
   vim.api.nvim_buf_clear_namespace(buf, ns_id, 0, -1)
   for i, hl in ipairs(hls) do
     apply_line_hl(buf, i - 1, hl)
@@ -293,7 +293,7 @@ function M.open_branches(callback, opts)
   opts = opts or {}
   local git_root = get_git_root()
   if not git_root then
-    vim.notify("Not in a git repository", vim.log.levels.ERROR, { title = "review.nvim" })
+    vim.notify("Not in a git repository", vim.log.levels.ERROR, { title = "fathom.nvim" })
     return
   end
 
@@ -303,7 +303,7 @@ function M.open_branches(callback, opts)
   end
   if #branches == 0 then
     local message = opts.exclude and "No branches available to use as a base" or "No branches found"
-    vim.notify(message, vim.log.levels.WARN, { title = "review.nvim" })
+    vim.notify(message, vim.log.levels.WARN, { title = "fathom.nvim" })
     return
   end
 
@@ -359,7 +359,7 @@ end
 function M.open(callback)
   local git_root = get_git_root()
   if not git_root then
-    vim.notify("Not in a git repository", vim.log.levels.ERROR, { title = "review.nvim" })
+    vim.notify("Not in a git repository", vim.log.levels.ERROR, { title = "fathom.nvim" })
     return
   end
 
@@ -368,7 +368,7 @@ function M.open(callback)
   range_end = nil
 
   if #commits == 0 then
-    vim.notify("No commits found", vim.log.levels.WARN, { title = "review.nvim" })
+    vim.notify("No commits found", vim.log.levels.WARN, { title = "fathom.nvim" })
     return
   end
 

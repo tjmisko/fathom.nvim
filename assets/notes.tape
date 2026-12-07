@@ -22,7 +22,7 @@ Show
 # a note while just reading the file, no diff open
 Type "16G"
 Sleep 800ms
-Type ":Review note"
+Type ":Fathom note"
 Sleep 500ms
 Enter
 Sleep 900ms
@@ -40,7 +40,7 @@ Type "2j"
 Sleep 700ms
 Type ":"
 Sleep 300ms
-Type "Review note"
+Type "Fathom note"
 Sleep 500ms
 Enter
 Sleep 900ms
@@ -58,7 +58,7 @@ Enter
 Sleep 1000ms
 Type "4G"
 Sleep 600ms
-Type ":Review note"
+Type ":Fathom note"
 Sleep 500ms
 Enter
 Sleep 900ms
@@ -68,7 +68,7 @@ Ctrl+S
 Sleep 1800ms
 
 # the notes are there when the review opens
-Type ":Review"
+Type ":Fathom"
 Sleep 600ms
 Enter
 Sleep 3000ms

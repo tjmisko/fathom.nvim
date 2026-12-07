@@ -1,7 +1,7 @@
 local H = dofile("tests/helpers.lua")
 local eq, expect_match = H.eq, H.expect_match
 
-local keymaps = require("review.keymaps")
+local keymaps = require("fathom.keymaps")
 local t = keymaps._test
 
 local T = MiniTest.new_set()

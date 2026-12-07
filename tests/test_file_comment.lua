@@ -1,13 +1,13 @@
 local H = dofile("tests/helpers.lua")
 local eq, neq, expect_match, expect_no_match = H.eq, H.neq, H.expect_match, H.expect_no_match
 
-local store = require("review.store")
-local marks = require("review.marks")
-local export = require("review.export")
-local config = require("review.config")
+local store = require("fathom.store")
+local marks = require("fathom.marks")
+local export = require("fathom.export")
+local config = require("fathom.config")
 
 local bufnr
-local ns_id = vim.api.nvim_create_namespace("review")
+local ns_id = vim.api.nvim_create_namespace("fathom")
 
 local T = MiniTest.new_set({
   hooks = {

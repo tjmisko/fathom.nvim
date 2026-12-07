@@ -1,6 +1,6 @@
 local M = {}
 
-local data_dir = vim.fn.stdpath("data") .. "/review"
+local data_dir = vim.fn.stdpath("data") .. "/fathom"
 
 ---@type {rev1: string, rev2: string}|nil
 ---@return string|nil
@@ -65,7 +65,7 @@ local function project_hash()
 end
 
 ---One file per repository: comments and notes live together until the
----review is closed (or :Review clear), which archives and clears them.
+---review is closed (or :Fathom clear), which archives and clears them.
 ---@return string|nil
 function M.get_storage_path()
   if store_dir() then
@@ -85,7 +85,7 @@ function M.reviewed_path()
   if store_dir() then
     return store_dir() .. "/reviewed.json"
   end
-  local root = require("review.utils").git_root()
+  local root = require("fathom.utils").git_root()
   return root and string.format("%s/%s.reviewed.json", data_dir, hash(root))
 end
 

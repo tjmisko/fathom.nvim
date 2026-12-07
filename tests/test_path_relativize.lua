@@ -1,9 +1,9 @@
 local H = dofile("tests/helpers.lua")
 local eq = H.eq
 
-local store = require("review.store")
-local marks = require("review.marks")
-local config = require("review.config")
+local store = require("fathom.store")
+local marks = require("fathom.marks")
+local config = require("fathom.config")
 
 local bufnr
 
@@ -47,7 +47,7 @@ T["monorepo path mismatch"]["finds comments when stored with git-root-relative p
   -- Rendering uses git-root-relative path via file_override (after relativization fix)
   marks.render_for_buffer(bufnr, "new", "backend/ngen/.github/workflows/ci.yml")
 
-  local ns_id = vim.api.nvim_create_namespace("review")
+  local ns_id = vim.api.nvim_create_namespace("fathom")
   local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, { details = true })
 
   eq(1, #extmarks)
@@ -60,7 +60,7 @@ T["monorepo path mismatch"]["does NOT find comments when file_override uses wron
   -- If we pass CWD-relative path (the bug), it won't match
   marks.render_for_buffer(bufnr, "new", ".github/workflows/ci.yml")
 
-  local ns_id = vim.api.nvim_create_namespace("review")
+  local ns_id = vim.api.nvim_create_namespace("fathom")
   local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, { details = true })
 
   eq(0, #extmarks)
@@ -78,7 +78,7 @@ T["monorepo path mismatch"]["renders on both sides with git-root-relative paths"
   marks.render_for_buffer(orig_buf, "old", "backend/ngen/src/app.lua")
   marks.render_for_buffer(bufnr, "new", "backend/ngen/src/app.lua")
 
-  local ns_id = vim.api.nvim_create_namespace("review")
+  local ns_id = vim.api.nvim_create_namespace("fathom")
   local orig_marks = vim.api.nvim_buf_get_extmarks(orig_buf, ns_id, 0, -1, { details = true })
   local mod_marks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, { details = true })
 
@@ -95,7 +95,7 @@ T["path consistency between store and render"]["comment stored and rendered with
   store.add(path, 3, "issue", "Needs accessibility attrs")
   marks.render_for_buffer(bufnr, "new", path)
 
-  local ns_id = vim.api.nvim_create_namespace("review")
+  local ns_id = vim.api.nvim_create_namespace("fathom")
   local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, { details = true })
 
   eq(1, #extmarks)
@@ -106,7 +106,7 @@ T["path consistency between store and render"]["comment stored with leading ./ i
   store.add("src/app.lua", 3, "issue", "Fix")
   marks.render_for_buffer(bufnr, nil, "./src/app.lua")
 
-  local ns_id = vim.api.nvim_create_namespace("review")
+  local ns_id = vim.api.nvim_create_namespace("fathom")
   local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, { details = true })
 
   eq(1, #extmarks)
@@ -120,7 +120,7 @@ T["path consistency between store and render"]["multiple comments on same git-ro
 
   marks.render_for_buffer(bufnr, nil, path)
 
-  local ns_id = vim.api.nvim_create_namespace("review")
+  local ns_id = vim.api.nvim_create_namespace("fathom")
   local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, { details = true })
 
   eq(3, #extmarks)

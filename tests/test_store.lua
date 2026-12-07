@@ -1,7 +1,7 @@
 local H = dofile("tests/helpers.lua")
 local eq, neq = H.eq, H.neq
 
-local store = require("review.store")
+local store = require("fathom.store")
 
 local T = MiniTest.new_set({
   hooks = {
@@ -192,7 +192,7 @@ T["branches"] = MiniTest.new_set()
 
 T["branches"]["records the checked-out branch on each comment"] = function()
   local comment = store.add("file.lua", 3, "note", "text")
-  eq(comment.branch, require("review.storage").git_branch())
+  eq(comment.branch, require("fathom.storage").git_branch())
 end
 
 T["branches"]["counts comments made on other branches"] = function()
@@ -208,7 +208,7 @@ end
 T["archive_and_clear"] = MiniTest.new_set()
 
 T["archive_and_clear"]["empties the store and archives what was there"] = function()
-  local storage = require("review.storage")
+  local storage = require("fathom.storage")
   store.add("file.lua", 3, "note", "gone soon")
   local archived = store.archive_and_clear()
   neq(archived, nil)

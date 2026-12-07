@@ -1,17 +1,17 @@
 -- A pull request's review focus: the files to read first (Core, in order),
--- then Peripheral, each with its author's one-sentence intent. :Review N
+-- then Peripheral, each with its author's one-sentence intent. :Fathom N
 -- reads it from the PR body's "## Review focus" section as
 -- { core = { { path, intent? } }, peripheral = { ... } }; paths may be globs.
 local M = {}
 
----@class ReviewFocusEntry
+---@class FathomFocusEntry
 ---@field path string
 ---@field intent? string
 ---@field match fun(path: string): boolean
 
----@class ReviewFocus
----@field core ReviewFocusEntry[]
----@field peripheral ReviewFocusEntry[]
+---@class FathomFocus
+---@field core FathomFocusEntry[]
+---@field peripheral FathomFocusEntry[]
 
 ---@param pattern string
 ---@return fun(path: string): boolean
@@ -38,7 +38,7 @@ local function matcher(pattern)
 end
 
 ---@param list any
----@return ReviewFocusEntry[]
+---@return FathomFocusEntry[]
 local function entries(list)
   local result = {}
   for _, item in ipairs(type(list) == "table" and list or {}) do
@@ -51,7 +51,7 @@ local function entries(list)
 end
 
 ---@param path string
----@return ReviewFocus|nil nil when the file is missing, invalid or lists no files
+---@return FathomFocus|nil nil when the file is missing, invalid or lists no files
 function M.read(path)
   local ok, lines = pcall(vim.fn.readfile, path)
   if not ok or #lines == 0 then
@@ -65,7 +65,7 @@ function M.read(path)
 end
 
 ---@param data table { core = { { path, intent? } }, peripheral = { ... } }
----@return ReviewFocus|nil nil when it lists no files
+---@return FathomFocus|nil nil when it lists no files
 function M.from_table(data)
   local focus = { core = entries(data.core), peripheral = entries(data.peripheral) }
   if #focus.core == 0 and #focus.peripheral == 0 then
@@ -159,9 +159,9 @@ end
 
 ---The focus to use: config.focus.file, else the one set for this review. nil
 ---while the option is off.
----@return ReviewFocus|nil
+---@return FathomFocus|nil
 function M.current()
-  local cfg = require("review.config").get().focus or {}
+  local cfg = require("fathom.config").get().focus or {}
   if not cfg.enabled then
     return nil
   end
@@ -173,7 +173,7 @@ end
 
 ---Where a file sits in the focus. An exact path beats a glob; otherwise the
 ---first entry that matches wins, Core before Peripheral.
----@param focus ReviewFocus
+---@param focus FathomFocus
 ---@param path string
 ---@return { rank: integer, core: boolean, intent?: string }|nil
 function M.entry_for(focus, path)
@@ -192,7 +192,7 @@ end
 
 ---Order each group's files in place: Core in listed order, then Peripheral,
 ---then the rest in their existing order.
----@param focus ReviewFocus
+---@param focus FathomFocus
 ---@param status_result table codediff's { unstaged, staged, conflicts }
 ---@return boolean changed
 function M.sort(focus, status_result)

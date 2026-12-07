@@ -1,4 +1,4 @@
--- Regression cases for reported bugs. Each drives a real :Review session in a
+-- Regression cases for reported bugs. Each drives a real :Fathom session in a
 -- child Neovim (see tests/e2e/child_init.lua) and asserts the fixed behavior.
 local H = dofile("tests/helpers.lua")
 local eq, neq, expect_match, expect_no_match = H.eq, H.neq, H.expect_match, H.expect_no_match
@@ -25,12 +25,12 @@ end
 
 
 local function open_review()
-  child.cmd("Review open")
+  child.cmd("Fathom open")
   wait_for(READY, "review ready", 15000)
 end
 
 
--- Review's buffer-local normal-mode mappings present in the current buffer.
+-- Fathom's buffer-local normal-mode mappings present in the current buffer.
 local REVIEW_MAPS = [[(function()
   local out = {}
   for _, key in ipairs({ "i", "q", "c", "d", "e", "C", "]n" }) do
@@ -90,7 +90,7 @@ end
 T["#31 switching files does not refocus the modified pane"] = function()
   open_review()
   child.lua([[
-    local hooks = require("review.hooks")
+    local hooks = require("fathom.hooks")
     _G.FOCUS_CALLS = 0
     local orig = hooks._focus_modified_pane
     hooks._focus_modified_pane = function(...)
@@ -99,7 +99,7 @@ T["#31 switching files does not refocus the modified pane"] = function()
     end
   ]])
   child.type_keys("<Tab>")
-  wait_for([[(require("review.hooks").get_cursor_position()) == "api.lua"]], "file switched", 10000)
+  wait_for([[(require("fathom.hooks").get_cursor_position()) == "api.lua"]], "file switched", 10000)
   vim.uv.sleep(600) -- longer than review's deferred refocus (100ms + 150ms)
   eq(child.lua_get([[_G.FOCUS_CALLS]]), 0)
   -- keymaps survived the switch on the new modified buffer
@@ -112,8 +112,8 @@ T["#30 comment popup keeps its own keymaps"] = function()
   wait_for(IN_POPUP, "popup")
   eq(child.lua_get(REVIEW_MAPS), "")
   child.type_keys("<Tab>", "still works", "<C-s>")
-  wait_for([[require("review.store").count() == 1]], "comment stored")
-  eq(child.lua_get([[require("review.store").get_all()[1].type]]), "suggestion")
+  wait_for([[require("fathom.store").count() == 1]], "comment stored")
+  eq(child.lua_get([[require("fathom.store").get_all()[1].type]]), "suggestion")
 end
 
 T["#30 review does not fire FileType on the diff buffers it highlights"] = function()
@@ -149,7 +149,7 @@ T["#38 closing the review restores modifiable on the working-tree buffer"] = fun
 end
 
 T["should show no key hints in the popup titles when a submit key is configured"] = function()
-  child.lua([[require("review.config").setup({ keymaps = { popup_submit = "<C-CR>" } })]])
+  child.lua([[require("fathom.config").setup({ keymaps = { popup_submit = "<C-CR>" } })]])
   open_review()
   child.type_keys("3G", "i")
   wait_for(IN_POPUP, "popup")
