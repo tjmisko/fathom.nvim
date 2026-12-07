@@ -1,4 +1,4 @@
--- Init for the child Neovim driven by tests/e2e/test_*.lua. Loads review.nvim
+-- Init for the child Neovim driven by tests/e2e/test_*.lua. Loads fathom.nvim
 -- with real codediff.nvim and nui.nvim from deps/ and keeps the UI stable so
 -- reference screenshots stay deterministic.
 local root = vim.fn.getcwd()
@@ -29,7 +29,7 @@ vim.g.clipboard = {
 }
 
 require("codediff").setup({})
-require("review").setup({
+require("fathom").setup({
   comment_types = {
     -- The default "⚠️" carries U+FE0F, which Neovim draws as 1 or 2 cells
     -- depending on redraw timing and shifts every screenshot row after it.

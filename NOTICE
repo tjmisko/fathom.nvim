@@ -1,0 +1,7 @@
+fathom.nvim
+Copyright 2026 Tristan Misko
+
+This product started as a fork of review.nvim
+(https://github.com/georgeguimaraes/review.nvim),
+Copyright 2025 George Guimarães, licensed under the Apache License,
+Version 2.0. It contains code from review.nvim, modified by Tristan Misko.

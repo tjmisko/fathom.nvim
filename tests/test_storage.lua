@@ -1,7 +1,7 @@
 local H = dofile("tests/helpers.lua")
 local eq, neq, expect_match, expect_truthy = H.eq, H.neq, H.expect_match, H.expect_truthy
 
-local storage = require("review.storage")
+local storage = require("fathom.storage")
 
 local function reset_disk()
   storage.clear()
@@ -24,7 +24,7 @@ T["get_storage_path"] = MiniTest.new_set()
 T["get_storage_path"]["is one file per repository, not per branch"] = function()
   local path = storage.get_storage_path()
   neq(path, nil)
-  expect_match(path, "/review/%x+%.json$")
+  expect_match(path, "/fathom/%x+%.json$")
   local safe_branch = storage.git_branch():gsub("[^%w%-_]", "_")
   eq(vim.fs.basename(path):find(safe_branch, 1, true), nil)
 end
@@ -32,7 +32,7 @@ end
 T["get_storage_path"]["legacy path carried the branch name"] = function()
   local legacy = storage.legacy_storage_path()
   local safe_branch = storage.git_branch():gsub("[^%w%-_]", "_")
-  expect_match(legacy, "/review/%x+%-" .. vim.pesc(safe_branch) .. "%.json$")
+  expect_match(legacy, "/fathom/%x+%-" .. vim.pesc(safe_branch) .. "%.json$")
 end
 
 T["store dir"] = MiniTest.new_set({
@@ -65,7 +65,7 @@ end
 
 T["store dir"]["should use the per-repo store when the session dir is empty"] = function()
   storage.set_dir("")
-  expect_match(storage.get_storage_path(), "/review/%x+%.json$")
+  expect_match(storage.get_storage_path(), "/fathom/%x+%.json$")
 end
 
 T["reviewed"] = MiniTest.new_set()
@@ -83,7 +83,7 @@ T["archive"]["moves the live file into archive/ and keeps its contents"] = funct
   storage.save({ ["a.lua"] = { { file = "a.lua", line = 1, type = "note", text = "keep me" } } })
   local archived = storage.archive()
   neq(archived, nil)
-  expect_match(archived, "/review/archive/%x+%-%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d%.json$")
+  expect_match(archived, "/fathom/archive/%x+%-%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d%.json$")
   eq(vim.fn.filereadable(storage.get_storage_path()), 0)
   expect_match(table.concat(vim.fn.readfile(archived), "\n"), "keep me", true)
 end

@@ -1,7 +1,7 @@
 local H = dofile("tests/helpers.lua")
 local eq = H.eq
 
-local reviewed = require("review.reviewed")
+local reviewed = require("fathom.reviewed")
 
 local T = MiniTest.new_set()
 

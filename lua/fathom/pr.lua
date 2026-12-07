@@ -2,35 +2,35 @@
 -- it, and submit the comments with gh.
 local M = {}
 
-local config = require("review.config")
-local storage = require("review.storage")
-local store = require("review.store")
-local focus = require("review.focus")
+local config = require("fathom.config")
+local storage = require("fathom.storage")
+local store = require("fathom.store")
+local focus = require("fathom.focus")
 
 local function notify(msg, level)
-  vim.notify(msg, level or vim.log.levels.INFO, { title = "review.nvim" })
+  vim.notify(msg, level or vim.log.levels.INFO, { title = "fathom.nvim" })
 end
 
----@class ReviewPrRepo
+---@class FathomPrRepo
 ---@field root string checkout that git and gh run in
 ---@field remote string remote the PRs live on
 ---@field url string
 ---@field slug string owner/name
 
----@class ReviewPrSession
+---@class FathomPrSession
 ---@field number integer
----@field repo ReviewPrRepo
+---@field repo FathomPrRepo
 ---@field title string
 ---@field head string
 ---@field state string
 ---@field worktree string
 ---@field tab integer
----@field prompt_buf integer|nil the file buffer :Review was called from
----@field quit_after boolean :Review ran from the command line
+---@field prompt_buf integer|nil the file buffer :Fathom was called from
+---@field quit_after boolean :Fathom ran from the command line
 ---@field base string the ref the review compares against, e.g. origin/main
 ---@field windows integer[]|nil the review windows last seen, see review_windows
 
----@type ReviewPrSession|nil
+---@type FathomPrSession|nil
 M.session = nil
 
 M._proc = "/proc"
@@ -213,7 +213,7 @@ function M.state_root(url)
   if not base or base == "" then
     base = vim.env.HOME .. "/.local/state"
   end
-  return base .. "/review/" .. url:gsub("[^%w._-]", "_")
+  return base .. "/fathom/" .. url:gsub("[^%w._-]", "_")
 end
 
 ---@param dir string
@@ -225,7 +225,7 @@ end
 
 ---upstream when it exists (a fork's PRs live there), else origin.
 ---@param root string
----@return ReviewPrRepo|nil
+---@return FathomPrRepo|nil
 local function repo_at(root)
   for _, remote in ipairs({ "upstream", "origin" }) do
     local result = system({ "git", "-C", root, "config", "--get", "remote." .. remote .. ".url" })
@@ -238,7 +238,7 @@ local function repo_at(root)
 end
 
 ---@param slug string|nil owner/name; nil for the repository of the cwd
----@return ReviewPrRepo
+---@return FathomPrRepo
 local function resolve_repo(slug)
   local cwd_root = git_root(vim.fn.getcwd())
   if not slug then
@@ -355,7 +355,7 @@ local function checkout_of(root, branch)
   return nil
 end
 
----@param repo ReviewPrRepo
+---@param repo FathomPrRepo
 ---@param branch string
 ---@param base string ref to start a new branch at
 ---@return string path
@@ -387,7 +387,7 @@ end
 
 -- PR list: shown at once from the last run, refreshed from gh.
 
----@class ReviewPrItem
+---@class FathomPrItem
 ---@field number integer
 ---@field title string
 ---@field head string
@@ -396,9 +396,9 @@ end
 ---@field paused? string
 
 ---Paused reviews first, in list order.
----@param items ReviewPrItem[]
+---@param items FathomPrItem[]
 ---@param root string state root
----@return ReviewPrItem[]
+---@return FathomPrItem[]
 function M.order(items, root)
   local paused, rest = {}, {}
   for _, item in ipairs(items) do
@@ -409,8 +409,8 @@ function M.order(items, root)
   return vim.list_extend(paused, rest)
 end
 
----@param repo ReviewPrRepo
----@return ReviewPrItem[]|nil items
+---@param repo FathomPrRepo
+---@return FathomPrItem[]|nil items
 ---@return string|nil err
 local function fetch_list(repo)
   local result = system({
@@ -434,7 +434,7 @@ local function fetch_list(repo)
   end, data)
 end
 
----@param item ReviewPrItem
+---@param item FathomPrItem
 ---@return string text
 ---@return table highlights
 local function display(item)
@@ -456,7 +456,7 @@ end
 
 local previews = {}
 
----@param repo ReviewPrRepo
+---@param repo FathomPrRepo
 ---@param number integer
 ---@param buf integer
 local function preview(repo, number, buf)
@@ -482,7 +482,7 @@ local function preview(repo, number, buf)
 end
 
 ---Pick a PR: Telescope when installed, else vim.ui.select.
----@param repo ReviewPrRepo
+---@param repo FathomPrRepo
 ---@return integer|nil
 local function pick(repo)
   local root = M.state_root(repo.url)
@@ -663,7 +663,7 @@ local EXIT_COMMANDS = {
 ---The windows codediff opened for the review that are still open: the two
 ---diff panes and the file panel. Closing a diff pane ends codediff's own
 ---session, so the windows seen last time stand in once it is gone.
----@param session ReviewPrSession
+---@param session FathomPrSession
 ---@return integer[]
 function M.review_windows(session)
   local ok, lifecycle = pcall(require, "codediff.ui.lifecycle")
@@ -709,7 +709,7 @@ function M.cmdline_enter()
     end
     return "<CR>"
   end
-  return "<C-u>Review exit" .. (command.writes and " write" or "") .. "<CR>"
+  return "<C-u>Fathom exit" .. (command.writes and " write" or "") .. "<CR>"
 end
 
 ---@type table|nil the <CR> command-line mapping in place before the review
@@ -718,7 +718,7 @@ local saved_enter = nil
 local function map_enter()
   local existing = vim.fn.maparg("<CR>", "c", false, true)
   saved_enter = next(existing) and existing or false
-  vim.keymap.set("c", "<CR>", M.cmdline_enter, { expr = true, desc = "review.nvim: :q and :wq finish the review" })
+  vim.keymap.set("c", "<CR>", M.cmdline_enter, { expr = true, desc = "fathom.nvim: :q and :wq finish the review" })
 end
 
 local function unmap_enter()
@@ -737,7 +737,7 @@ local function reset_review_state()
   storage.set_dir(nil)
   focus.set(nil)
   store.reset()
-  require("review.reviewed").reset()
+  require("fathom.reviewed").reset()
 end
 
 ---Codediff tabs open now, so a new one can be told apart from them.
@@ -793,10 +793,10 @@ local function open_review_tab(worktree, head, base)
   local global_cwd = vim.fn.getcwd(-1, -1)
   vim.cmd.cd(vim.fn.fnameescape(worktree))
   -- codediff finds the repository from the current buffer's file, and the
-  -- buffer :Review was called from may be outside it: start from a blank tab.
+  -- buffer :Fathom was called from may be outside it: start from a blank tab.
   vim.cmd("tabnew")
   local scratch_tab = vim.api.nvim_get_current_tabpage()
-  require("review").open_branch(head, base)
+  require("fathom").open_branch(head, base)
   -- codediff opens its tab once git answers.
   local tab = wait_for_review_tab(existing)
   if vim.api.nvim_tabpage_is_valid(scratch_tab) and scratch_tab ~= tab then
@@ -815,7 +815,7 @@ local function open_review_tab(worktree, head, base)
   return tab
 end
 
----@param repo ReviewPrRepo
+---@param repo FathomPrRepo
 ---@param number integer
 ---@param opts { prompt_buf: integer|nil, quit_after: boolean }
 local function open_pr(repo, number, opts)
@@ -877,7 +877,7 @@ local function open_pr(repo, number, opts)
   storage.set_dir(state)
   focus.set(focus.parse_body(pr.body))
   store.reset()
-  require("review.reviewed").reset()
+  require("fathom.reviewed").reset()
 
   local tab = open_review_tab(worktree, head, remote .. "/" .. base)
   if not tab then
@@ -902,7 +902,7 @@ local function open_pr(repo, number, opts)
   return true
 end
 
----The buffer :Review was called from, when it is a file: "Send to Claude"
+---The buffer :Fathom was called from, when it is a file: "Send to Claude"
 ---writes there.
 ---@return integer|nil
 local function prompt_buffer()
@@ -921,7 +921,7 @@ local function setup()
   end
   setup_done = true
   vim.api.nvim_create_autocmd("TabClosed", {
-    group = vim.api.nvim_create_augroup("review_pr", { clear = true }),
+    group = vim.api.nvim_create_augroup("fathom_pr", { clear = true }),
     callback = function()
       if M.session and not vim.api.nvim_tabpage_is_valid(M.session.tab) then
         M.session = nil
@@ -965,7 +965,7 @@ function M.open(arg)
   end)
 end
 
----Close the review tab and forget the session. Quits Neovim when :Review ran
+---Close the review tab and forget the session. Quits Neovim when :Fathom ran
 ---from the command line.
 function M.close_session()
   local session = M.session
@@ -979,7 +979,7 @@ function M.close_session()
       vim.cmd("tabclose")
     end
   end
-  require("review.hooks").on_session_closed()
+  require("fathom.hooks").on_session_closed()
   reset_review_state()
   vim.cmd("silent! checktime")
   if session.quit_after then
@@ -1008,12 +1008,12 @@ function M.exit(write)
     notify("Unsaved changes in " .. table.concat(unsaved, ", ") .. " (:wq saves, :qa! drops them)", vim.log.levels.ERROR)
     return
   end
-  require("review.finish").open(M.session)
+  require("fathom.finish").open(M.session)
 end
 
 local resetting = false
 
----:Review view reset: put back the two diff panes and the file panel, in a
+---:Fathom view reset: put back the two diff panes and the file panel, in a
 ---fresh tab that replaces the review tab. Comments, reviewed marks and edits
 ---are kept; other windows in the review tab (fugitive, help) close with it.
 function M.reset_view()

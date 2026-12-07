@@ -60,7 +60,7 @@ return function(child)
     end
   end
 
-  -- Review's keymaps are installed and focus has landed on the modified pane.
+  -- Fathom's keymaps are installed and focus has landed on the modified pane.
   E.READY = [[(function()
     local ok, lifecycle = pcall(require, "codediff.ui.lifecycle")
     if not ok then return false end
@@ -75,7 +75,7 @@ return function(child)
   -- Both conditions in one predicate: after a file switch the old buffer is
   -- "ready" until codediff swaps in the new one, which then needs its own setup.
   function E.wait_ready(file)
-    local pred = string.format([[%s and (require("review.hooks").get_cursor_position()) == %q]], E.READY, file)
+    local pred = string.format([[%s and (require("fathom.hooks").get_cursor_position()) == %q]], E.READY, file)
     E.wait_for(pred, "review keymaps on modified pane showing " .. file, 15000)
   end
 

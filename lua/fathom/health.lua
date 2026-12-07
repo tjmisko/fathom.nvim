@@ -29,17 +29,17 @@ end
 local function check_codediff()
   local loaded = pcall(require, "codediff")
   if not loaded then
-    err("codediff.nvim not found", { "Install esmuellert/codediff.nvim, review.nvim renders on top of it" })
+    err("codediff.nvim not found", { "Install esmuellert/codediff.nvim, fathom.nvim renders on top of it" })
     return
   end
   local has_version, version = pcall(require, "codediff.version")
   ok("codediff.nvim " .. ((has_version and version.VERSION) or "(unknown version)"))
 
-  -- The accessors review.nvim calls. codediff has renamed these before
+  -- The accessors fathom.nvim calls. codediff has renamed these before
   -- (get_paths return shape in Jul 2026, get_explorer -> get_panel in 4.0.6).
   local missing = missing_functions("codediff.ui.lifecycle", { "get_session", "get_buffers", "get_paths", "get_windows", "get_git_context", "set_tab_keymap" })
   if #missing > 0 then
-    err("codediff.ui.lifecycle is missing: " .. table.concat(missing, ", "), { "This codediff version doesn't match review.nvim. Update both to their latest releases" })
+    err("codediff.ui.lifecycle is missing: " .. table.concat(missing, ", "), { "This codediff version doesn't match fathom.nvim. Update both to their latest releases" })
   else
     ok("codediff.ui.lifecycle API")
   end
@@ -77,7 +77,7 @@ local function check_codediff()
 end
 
 function M.check()
-  start("review.nvim")
+  start("fathom.nvim")
 
   if vim.fn.has("nvim-0.10") == 1 then
     local v = vim.version()
@@ -96,7 +96,7 @@ function M.check()
   if vim.v.shell_error == 0 and root[1] then
     ok("git repository: " .. root[1])
   else
-    info("not inside a git repository (run :Review from one)")
+    info("not inside a git repository (run :Fathom from one)")
   end
 
   check_codediff()
@@ -107,7 +107,7 @@ function M.check()
     err("nui.nvim not found", { "Install MunifTanjim/nui.nvim, the comment popup needs it" })
   end
 
-  local export_cfg = require("review.config").get().export or {}
+  local export_cfg = require("fathom.config").get().export or {}
   if export_cfg.clipboard ~= false then
     if vim.fn.has("clipboard") == 1 then
       local provider = type(vim.g.clipboard) == "table" and vim.g.clipboard.name or nil
@@ -125,7 +125,7 @@ function M.check()
   if pcall(require, "sidekick.cli") then
     ok("sidekick.nvim (optional)")
   else
-    info("sidekick.nvim not installed (optional, for :Review sidekick)")
+    info("sidekick.nvim not installed (optional, for :Fathom sidekick)")
   end
 end
 

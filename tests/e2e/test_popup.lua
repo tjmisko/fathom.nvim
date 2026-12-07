@@ -27,7 +27,7 @@ local repo
 local T = MiniTest.new_set({
   hooks = {
     pre_case = function()
-      vim.fn.delete(sandbox .. "/data/nvim/review", "rf")
+      vim.fn.delete(sandbox .. "/data/nvim/fathom", "rf")
       repo = make_repo()
       E.restart(repo)
     end,
@@ -44,27 +44,27 @@ local T = MiniTest.new_set({
 })
 
 local function open_popup()
-  child.cmd("Review open")
+  child.cmd("Fathom open")
   E.wait_ready("api.lua")
   child.type_keys("15G", "i")
   E.wait_for(E.IN_POPUP, "comment popup")
 end
 
 local function count()
-  return child.lua_get([[require("review.store").count()]])
+  return child.lua_get([[require("fathom.store").count()]])
 end
 
 local function stored_type()
-  return child.lua_get([[(require("review.store").get_all()[1] or {}).type]])
+  return child.lua_get([[(require("fathom.store").get_all()[1] or {}).type]])
 end
 
 ---The type and comment windows (not nui's border windows), top first: { row, col, width, height }.
 local POPUP_WINS = [[(function()
-  local ns = vim.api.nvim_create_namespace("review_popup")
+  local ns = vim.api.nvim_create_namespace("fathom_popup")
   local out = {}
   for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
     local buf = vim.api.nvim_win_get_buf(win)
-    local is_text = vim.api.nvim_buf_get_name(buf):find("review://comment/", 1, true) ~= nil
+    local is_text = vim.api.nvim_buf_get_name(buf):find("fathom://comment/", 1, true) ~= nil
     local is_type = #vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, {}) > 0
     if vim.api.nvim_win_get_config(win).relative ~= "" and (is_text or is_type) then
       local pos = vim.api.nvim_win_get_position(win)
@@ -107,9 +107,9 @@ end
 T["should submit the comment when :wq is typed"] = function()
   open_popup()
   child.type_keys("looks off", "<Esc>", ":wq<CR>")
-  E.wait_for([[require("review.store").count() == 1]], "comment stored")
+  E.wait_for([[require("fathom.store").count() == 1]], "comment stored")
   E.wait_for(E.BACK_IN_DIFF, "focus back in diff")
-  eq(child.lua_get([[require("review.store").get_all()[1].text]]), "looks off")
+  eq(child.lua_get([[require("fathom.store").get_all()[1].text]]), "looks off")
   eq(child.lua_get(POPUP_WINS), {})
 end
 
@@ -120,7 +120,7 @@ T["should keep the popup open and store nothing when :w is typed"] = function()
   eq(count(), 0)
   eq(#child.lua_get(POPUP_WINS), 2)
   child.type_keys(":q<CR>") -- written, so :q submits what was written
-  E.wait_for([[require("review.store").count() == 1]], "comment stored")
+  E.wait_for([[require("fathom.store").count() == 1]], "comment stored")
 end
 
 T["should refuse :q and keep the popup when the text is not written"] = function()
@@ -144,7 +144,7 @@ end
 T["should cycle the type backwards when <S-Tab> is pressed"] = function()
   open_popup()
   child.type_keys("<S-Tab>", "fyi", "<C-s>")
-  E.wait_for([[require("review.store").count() == 1]], "comment stored")
+  E.wait_for([[require("fathom.store").count() == 1]], "comment stored")
   eq(stored_type(), "note")
 end
 
@@ -153,10 +153,10 @@ T["should move between the file's hunks with <C-n> and <C-p> when they are confi
   lines[5], lines[25] = "local x5 = 'changed'", "local x25 = 'changed'"
   vim.fn.writefile(lines, repo .. "/api.lua")
   child.lua([[
-    local km = require("review.config").get().keymaps
+    local km = require("fathom.config").get().keymaps
     km.next_hunk, km.prev_hunk = "<C-n>", "<C-p>"
   ]])
-  child.cmd("Review open")
+  child.cmd("Fathom open")
   E.wait_ready("api.lua")
   child.type_keys("1G", "<C-n>")
   eq(child.fn.line("."), 5)
@@ -172,14 +172,14 @@ end
 T["should default to an issue when the popup opens"] = function()
   open_popup()
   child.type_keys("broken", "<C-s>")
-  E.wait_for([[require("review.store").count() == 1]], "comment stored")
+  E.wait_for([[require("fathom.store").count() == 1]], "comment stored")
   eq(stored_type(), "issue")
 end
 
 T["should offer issue, suggestion, question and note, in that order, when cycling with <Tab>"] = function()
   open_popup()
   child.type_keys("<Tab><Tab>", "why this?", "<C-s>")
-  E.wait_for([[require("review.store").count() == 1]], "comment stored")
+  E.wait_for([[require("fathom.store").count() == 1]], "comment stored")
   eq(stored_type(), "question")
 end
 
@@ -192,7 +192,7 @@ T["should color the selected type chip and the borders with the type's color"] =
   open_popup()
   child.type_keys("<Tab><Tab>") -- question
   local chip_hls = child.lua_get([[(function()
-    local ns = vim.api.nvim_create_namespace("review_popup")
+    local ns = vim.api.nvim_create_namespace("fathom_popup")
     for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
       local buf = vim.api.nvim_win_get_buf(win)
       local marks = vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true })
@@ -202,8 +202,8 @@ T["should color the selected type chip and the borders with the type's color"] =
     end
     return {}
   end)()]])
-  eq(chip_hls, { "ReviewIssue", "ReviewSuggestion", "ReviewQuestionSelected", "ReviewNote" })
-  expect_match(child.lua_get([[vim.wo.winhighlight]]), "FloatBorder:ReviewQuestion")
+  eq(chip_hls, { "FathomIssue", "FathomSuggestion", "FathomQuestionSelected", "FathomNote" })
+  expect_match(child.lua_get([[vim.wo.winhighlight]]), "FloatBorder:FathomQuestion")
 end
 
 return T

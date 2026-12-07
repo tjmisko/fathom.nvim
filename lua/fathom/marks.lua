@@ -1,11 +1,11 @@
 local M = {}
 
-local store = require("review.store")
-local config = require("review.config")
-local normalize_path = require("review.utils").normalize_path
+local store = require("fathom.store")
+local config = require("fathom.config")
+local normalize_path = require("fathom.utils").normalize_path
 
-local ns_id = vim.api.nvim_create_namespace("review")
-local ns_padding = vim.api.nvim_create_namespace("review_padding")
+local ns_id = vim.api.nvim_create_namespace("fathom")
+local ns_padding = vim.api.nvim_create_namespace("fathom_padding")
 
 ---@param text string
 ---@param type_name string
@@ -60,7 +60,7 @@ function M.render_for_buffer(bufnr, side, file_override)
         file = normalize_path(path)
       end
     else
-      file = require("review.utils").relative_to_root(bufname) or normalize_path(vim.fn.fnamemodify(bufname, ":."))
+      file = require("fathom.utils").relative_to_root(bufname) or normalize_path(vim.fn.fnamemodify(bufname, ":."))
     end
   end
 
@@ -78,7 +78,7 @@ function M.render_for_buffer(bufnr, side, file_override)
   for _, comment in ipairs(comments) do
     local type_info = cfg.comment_types[comment.type]
     local icon = type_info and type_info.icon or "●"
-    local hl = type_info and type_info.hl or "ReviewSign"
+    local hl = type_info and type_info.hl or "FathomSign"
     local line_hl = type_info and type_info.line_hl
     local name = type_info and type_info.name or comment.type
     local virt_lines = build_comment_box(comment.text, name, hl)
@@ -224,7 +224,7 @@ function M.align_buffers(orig_buf, mod_buf, orig_file, mod_file)
 end
 
 function M.refresh()
-  local ok, hooks = pcall(require, "review.hooks")
+  local ok, hooks = pcall(require, "fathom.hooks")
   if not ok then
     return
   end
@@ -248,7 +248,7 @@ end
 ---@param bufnr? number
 function M.render_plain_buffer(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
-  local file = require("review.hooks").plain_buffer_file(bufnr)
+  local file = require("fathom.hooks").plain_buffer_file(bufnr)
   if file then
     M.render_for_buffer(bufnr, "new", file)
   end

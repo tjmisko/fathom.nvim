@@ -2,9 +2,9 @@ local H = dofile("tests/helpers.lua")
 local expect_match, expect_no_match = H.expect_match, H.expect_no_match
 local eq = H.eq
 
-local store = require("review.store")
-local config = require("review.config")
-local export = require("review.export")
+local store = require("fathom.store")
+local config = require("fathom.config")
+local export = require("fathom.export")
 
 local T = MiniTest.new_set({
   hooks = {

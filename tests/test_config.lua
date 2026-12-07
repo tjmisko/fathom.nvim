@@ -1,7 +1,7 @@
 local H = dofile("tests/helpers.lua")
 local eq = H.eq
 
-local config = require("review.config")
+local config = require("fathom.config")
 
 local T = MiniTest.new_set({
   hooks = {

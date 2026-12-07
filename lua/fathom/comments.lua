@@ -1,13 +1,13 @@
 local M = {}
 
-local store = require("review.store")
-local hooks = require("review.hooks")
-local popup = require("review.popup")
-local marks = require("review.marks")
-local utils = require("review.utils")
+local store = require("fathom.store")
+local hooks = require("fathom.hooks")
+local popup = require("fathom.popup")
+local marks = require("fathom.marks")
+local utils = require("fathom.utils")
 
 local function notify(msg, level)
-  vim.notify(msg, level, { title = "review.nvim" })
+  vim.notify(msg, level, { title = "fathom.nvim" })
 end
 
 -- Re-render after a change: the review's panes and, for notes, the buffer
@@ -203,7 +203,7 @@ function M.goto_prev()
 end
 
 function M.list()
-  local config = require("review.config").get()
+  local config = require("fathom.config").get()
   local all_comments = store.get_all()
 
   if #all_comments == 0 then

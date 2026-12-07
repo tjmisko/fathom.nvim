@@ -1,6 +1,6 @@
 local H = dofile("tests/helpers.lua")
 local eq, neq, expect_match = H.eq, H.neq, H.expect_match
-local pr = require("review.pr")
+local pr = require("fathom.pr")
 
 local T = MiniTest.new_set()
 
@@ -19,7 +19,7 @@ T["parse_spec"]["should read a number with or without a hash"] = function()
 end
 
 T["parse_spec"]["should read owner/repo#number"] = function()
-  eq(pr.parse_spec("tjmisko/review.nvim#18"), { number = 18, slug = "tjmisko/review.nvim" })
+  eq(pr.parse_spec("tjmisko/fathom.nvim#18"), { number = 18, slug = "tjmisko/fathom.nvim" })
 end
 
 T["parse_spec"]["should return an error for anything else"] = function()
@@ -45,7 +45,7 @@ T["state_root"] = MiniTest.new_set()
 T["state_root"]["should name the dir after the remote url like the review script did"] = function()
   local saved = vim.env.XDG_STATE_HOME
   vim.env.XDG_STATE_HOME = "/s"
-  eq(pr.state_root("git@github.com:owner/name.git"), "/s/review/git_github.com_owner_name.git")
+  eq(pr.state_root("git@github.com:owner/name.git"), "/s/fathom/git_github.com_owner_name.git")
   vim.env.XDG_STATE_HOME = saved
 end
 

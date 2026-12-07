@@ -3,11 +3,11 @@
 local H = dofile("tests/helpers.lua")
 local eq, neq = H.eq, H.neq
 
-local utils = require("review.utils")
-local hooks = require("review.hooks")
-local store = require("review.store")
-local marks = require("review.marks")
-local config = require("review.config")
+local utils = require("fathom.utils")
+local hooks = require("fathom.hooks")
+local store = require("fathom.store")
+local marks = require("fathom.marks")
+local config = require("fathom.config")
 
 local bufnr
 
@@ -29,9 +29,9 @@ local T = MiniTest.new_set({
 T["relative_to_root"] = MiniTest.new_set()
 
 T["relative_to_root"]["makes paths inside the repo root-relative"] = function()
-  eq(utils.relative_to_root("lua/review/init.lua"), "lua/review/init.lua")
-  eq(utils.relative_to_root(vim.fn.getcwd() .. "/lua/review/init.lua"), "lua/review/init.lua")
-  eq(utils.relative_to_root("./lua/review/init.lua"), "lua/review/init.lua")
+  eq(utils.relative_to_root("lua/fathom/init.lua"), "lua/fathom/init.lua")
+  eq(utils.relative_to_root(vim.fn.getcwd() .. "/lua/fathom/init.lua"), "lua/fathom/init.lua")
+  eq(utils.relative_to_root("./lua/fathom/init.lua"), "lua/fathom/init.lua")
 end
 
 T["relative_to_root"]["returns nil outside the repo"] = function()
@@ -72,7 +72,7 @@ T["render_plain_buffer"]["draws marks for the buffer's file"] = function()
   store.add("tests/notes_target.lua", 3, "note", "look here")
 
   marks.render_plain_buffer(bufnr)
-  local ns = vim.api.nvim_create_namespace("review")
+  local ns = vim.api.nvim_create_namespace("fathom")
   local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, { details = true })
   eq(#extmarks, 1)
   eq(extmarks[1][2], 2)

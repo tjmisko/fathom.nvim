@@ -1,4 +1,4 @@
--- End-to-end tests: drive review.nvim inside a child Neovim with real
+-- End-to-end tests: drive fathom.nvim inside a child Neovim with real
 -- codediff.nvim and nui.nvim, using keystrokes the way a user would.
 local H = dofile("tests/helpers.lua")
 local eq, expect_match = H.eq, H.expect_match
@@ -114,28 +114,28 @@ local function screenshot()
 end
 
 local function current_file()
-  return child.lua_get([[(require("review.hooks").get_cursor_position())]])
+  return child.lua_get([[(require("fathom.hooks").get_cursor_position())]])
 end
 
 
 
 local function open_review()
-  child.cmd("Review open")
+  child.cmd("Fathom open")
   wait_ready("api.lua")
 end
 
 local function count()
-  return child.lua_get([[require("review.store").count()]])
+  return child.lua_get([[require("fathom.store").count()]])
 end
 
 local function comment_summary()
   return child.lua_get([[table.concat(vim.tbl_map(function(c)
     return c.type .. "@" .. c.file .. ":" .. c.line
-  end, require("review.store").get_all()), ",")]])
+  end, require("fathom.store").get_all()), ",")]])
 end
 
 local function extmark_count()
-  return child.lua_get([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("review"), 0, -1, {})]])
+  return child.lua_get([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("fathom"), 0, -1, {})]])
 end
 
 
@@ -149,7 +149,7 @@ local function add_comment(line, tabs, text)
     child.type_keys("<Tab>")
   end
   child.type_keys(text, "<C-s>")
-  wait_for(string.format([[require("review.store").count() == %d]], before + 1), "comment stored")
+  wait_for(string.format([[require("fathom.store").count() == %d]], before + 1), "comment stored")
   wait_for(BACK_IN_DIFF, "focus back in diff")
 end
 
@@ -174,7 +174,7 @@ local T = MiniTest.new_set({
 })
 
 T["opens review on the modified pane"] = function()
-  eq(child.fn.exists(":Review"), 2)
+  eq(child.fn.exists(":Fathom"), 2)
   open_review()
   eq(count(), 0)
   expect.reference_screenshot(screenshot(), nil, SCREENSHOT_OPTS)
@@ -187,13 +187,13 @@ T["adds comments through the popup"] = function()
   wait_for(IN_POPUP, "comment popup")
   expect.reference_screenshot(screenshot(), nil, SCREENSHOT_OPTS)
   child.type_keys("error() here swallows the status code, return it too", "<C-s>")
-  wait_for([[require("review.store").count() == 1]], "first comment stored")
+  wait_for([[require("fathom.store").count() == 1]], "first comment stored")
   wait_for(BACK_IN_DIFF, "focus back in diff")
 
   add_comment(12, 3, "nice, pcall around decode is the right call")
 
   eq(comment_summary(), "issue@api.lua:5,note@api.lua:12")
-  wait_for([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("review"), 0, -1, {}) >= 2]], "marks rendered")
+  wait_for([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("fathom"), 0, -1, {}) >= 2]], "marks rendered")
   expect.reference_screenshot(screenshot(), nil, SCREENSHOT_OPTS)
 end
 
@@ -204,18 +204,18 @@ T["switches files with Tab and deletes with confirmation"] = function()
 
   add_comment(4, 0, "should this return nil instead of empty string?")
   eq(comment_summary(), "issue@utils.lua:4")
-  wait_for([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("review"), 0, -1, {}) >= 1]], "mark rendered")
+  wait_for([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("fathom"), 0, -1, {}) >= 1]], "mark rendered")
 
   -- `d` asks through vim.ui.select (inputlist by default): pick "1: Yes".
   child.type_keys("4G", "d")
   child.type_keys("1<CR>")
-  wait_for([[require("review.store").count() == 0]], "comment deleted")
-  wait_for([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("review"), 0, -1, {}) == 0]], "marks cleared")
+  wait_for([[require("fathom.store").count() == 0]], "comment deleted")
+  wait_for([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("fathom"), 0, -1, {}) == 0]], "marks cleared")
   expect.reference_screenshot(screenshot(), nil, SCREENSHOT_OPTS)
 end
 
 T["checkhealth passes with codediff and nui installed"] = function()
-  child.cmd("checkhealth review")
+  child.cmd("checkhealth fathom")
   -- rendering is async on newer Neovim
   wait_for([[#vim.api.nvim_buf_get_lines(0, 0, -1, false) > 5]], "checkhealth report")
   local report = table.concat(child.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
@@ -236,7 +236,7 @@ T["exports to clipboard and closes"] = function()
   -- on_export runs for C and again for q
   child.lua([[
     _G.EXPORTS = {}
-    require("review.config").get().export.on_export = function(markdown, comments)
+    require("fathom.config").get().export.on_export = function(markdown, comments)
       table.insert(_G.EXPORTS, { markdown = markdown, count = #comments })
     end
   ]])
@@ -257,19 +257,19 @@ T["exports to clipboard and closes"] = function()
   eq(child.lua_get([[_G.EXPORTS[1].count]]), 2)
   eq(child.lua_get([[_G.EXPORTS[1].markdown]]), exported)
 
-  eq(child.lua_get([[require("review.store").count()]]), 2) -- C exports, never clears
+  eq(child.lua_get([[require("fathom.store").count()]]), 2) -- C exports, never clears
 
   child.type_keys("q") -- close the review: export again, then archive and clear
   wait_for([[vim.fn.tabpagenr("$") == 1]], "review tab closed")
   expect_match(child.fn.getreg("+"), "%*%*%[ISSUE%]%*%* `api%.lua:5`")
   eq(child.lua_get([[#_G.EXPORTS]]), 2)
-  eq(child.lua_get([[require("review.hooks").get_current_tabpage()]]), vim.NIL)
-  eq(child.lua_get([[require("review.store").count()]]), 0)
+  eq(child.lua_get([[require("fathom.hooks").get_current_tabpage()]]), vim.NIL)
+  eq(child.lua_get([[require("fathom.store").count()]]), 0)
   -- this repo's live file is gone and exactly one archive of it exists
   -- (other cases in this file have their own repos, hence their own files)
-  local live = child.lua_get([[require("review.storage").get_storage_path()]])
+  local live = child.lua_get([[require("fathom.storage").get_storage_path()]])
   eq(vim.fn.filereadable(live), 0)
-  local archived = vim.fn.glob(sandbox .. "/data/nvim/review/archive/" .. vim.fn.fnamemodify(live, ":t:r") .. "-*.json", false, true)
+  local archived = vim.fn.glob(sandbox .. "/data/nvim/fathom/archive/" .. vim.fn.fnamemodify(live, ":t:r") .. "-*.json", false, true)
   eq(#archived, 1)
   expect_match(table.concat(vim.fn.readfile(archived[1]), "\n"), "pcall around decode", true)
 end

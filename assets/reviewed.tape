@@ -19,7 +19,7 @@ Enter
 Sleep 1500ms
 Show
 
-Type ":Review"
+Type ":Fathom"
 Sleep 600ms
 Enter
 Sleep 2500ms

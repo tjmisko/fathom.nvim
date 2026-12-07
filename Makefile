@@ -23,7 +23,7 @@ test-all: deps
 DEPS = deps/mini.test deps/codediff.nvim deps/nui.nvim
 
 # Clone deps and let codediff fetch its native library and watcher binary up
-# front, so the first :Review inside a test doesn't block on installer output.
+# front, so the first :Fathom inside a test doesn't block on installer output.
 deps: $(DEPS)
 	nvim --headless --noplugin -u tests/e2e/child_init.lua \
 	  -c "lua require('codediff.core.diff')" \

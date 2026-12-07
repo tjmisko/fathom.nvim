@@ -1,4 +1,4 @@
--- :Review N reviews a pull request in the checkout that has its branch, and
+-- :Fathom N reviews a pull request in the checkout that has its branch, and
 -- :q / :wq in its last window, or :qa anywhere in it, end it on the finish screen. gh is a stub; git is real.
 local H = dofile("tests/helpers.lua")
 local eq, expect_match, expect_no_match = H.eq, H.expect_match, H.expect_no_match
@@ -88,7 +88,7 @@ local function start(dir)
   vim.env.PATH = T_DIR .. "/bin:" .. saved_path
   E.restart(dir or repo)
   child.lua(STUBS)
-  child.lua([[require("review.pr")._proc = ...]], { T_DIR .. "/proc" })
+  child.lua([[require("fathom.pr")._proc = ...]], { T_DIR .. "/proc" })
   vim.fn.mkdir(T_DIR .. "/proc", "p")
 end
 
@@ -101,15 +101,15 @@ local function notes()
 end
 
 local function state_dir()
-  return child.lua_get([[require("review.pr").state_root(...) .. "/pr-7"]], { origin })
+  return child.lua_get([[require("fathom.pr").state_root(...) .. "/pr-7"]], { origin })
 end
 
-local IN_REVIEW = [[require("review.pr").session ~= nil]]
-local ON_FINISH = [[vim.bo.filetype == "review_finish"]]
-local NO_SESSION = [[require("review.pr").session == nil]]
+local IN_REVIEW = [[require("fathom.pr").session ~= nil]]
+local ON_FINISH = [[vim.bo.filetype == "fathom_finish"]]
+local NO_SESSION = [[require("fathom.pr").session == nil]]
 
 local function open_review(arg)
-  child.cmd("Review " .. (arg or "7"))
+  child.cmd("Fathom " .. (arg or "7"))
   E.wait_for(IN_REVIEW, "a review session", 15000)
   E.wait_ready("a.txt")
 end
@@ -199,7 +199,7 @@ T["open"]["should use pr.worktree_cmd when it is set"] = function()
   start()
   local wt = T_DIR .. "/custom/feature"
   child.lua([[local wt = ...
-  require("review.config").get().pr.worktree_cmd = function(branch, base)
+  require("fathom.config").get().pr.worktree_cmd = function(branch, base)
     return { "sh", "-c", 'git worktree add -q -b "$1" "$2" "$3" && echo created && echo "$2"', "_", branch, wt, base }
   end]], { wt })
   open_review()
@@ -245,17 +245,17 @@ local FAKE_TELESCOPE = [[
 T["open"]["should open the pull request chosen with enter in the telescope picker"] = function()
   start()
   child.lua(FAKE_TELESCOPE)
-  child.cmd("Review")
+  child.cmd("Fathom")
   E.wait_for([[_G.fake_picker ~= nil]], "the picker")
   child.lua([[_G.fake_picker.select()]])
   E.wait_for(IN_REVIEW, "a review session", 15000)
-  eq(child.lua_get([[require("review.pr").session.number]]), 7)
+  eq(child.lua_get([[require("fathom.pr").session.number]]), 7)
 end
 
 T["open"]["should open nothing when the telescope picker closes without a choice"] = function()
   start()
   child.lua(FAKE_TELESCOPE)
-  child.cmd("Review")
+  child.cmd("Fathom")
   E.wait_for([[_G.fake_picker ~= nil]], "the picker")
   child.lua([[vim.api.nvim_buf_delete(_G.fake_picker.buf, { force = true })]])
   vim.uv.sleep(500)
@@ -271,14 +271,14 @@ T["open"]["should leave no spinner or progress messages once the review is open"
     vim.api.nvim_echo = function(...) _G.echoes = _G.echoes + 1 return echo(...) end
   ]])
   open_review()
-  eq(child.lua_get([[require("review.pr")._progress.win()]]), vim.NIL)
+  eq(child.lua_get([[require("fathom.pr")._progress.win()]]), vim.NIL)
   eq(child.lua_get([[_G.echoes]]), 0)
 end
 
 T["open"]["should refuse when a claude process runs in the worktree"] = function()
   start()
   fake_claude_in(agent)
-  child.cmd("Review 7")
+  child.cmd("Fathom 7")
   E.wait_for([[#_G.notes > 0]], "a notification")
   expect_match(notes(), "still running")
   eq(child.lua_get(IN_REVIEW), false)
@@ -300,7 +300,7 @@ end
 T["open"]["should refuse on first open when the worktree has uncommitted changes"] = function()
   edit_agent()
   start()
-  child.cmd("Review 7")
+  child.cmd("Fathom 7")
   E.wait_for([[#_G.notes > 0]], "a notification")
   expect_match(notes(), "uncommitted changes")
   eq(child.lua_get(IN_REVIEW), false)
@@ -317,22 +317,22 @@ end
 T["open"]["should order the file panel by the pr's review focus"] = function()
   write_pr("## Review focus\n### Core\n- `a.txt` — The change.\n")
   start()
-  child.lua([[require("review.config").get().focus = { enabled = true }]])
+  child.lua([[require("fathom.config").get().focus = { enabled = true }]])
   open_review()
-  eq(child.lua_get([[require("review.focus").current().core[1].intent]]), "The change.")
+  eq(child.lua_get([[require("fathom.focus").current().core[1].intent]]), "The change.")
 end
 
 T["open"]["should find owner/repo#n through pr.repo_dirs from outside the repo"] = function()
   local elsewhere = E.tempdir()
   start(elsewhere)
-  child.lua([[require("review.config").get().pr.repo_dirs = { ... }]], { T_DIR })
-  open_review(require("review.pr").slug_of(origin) .. "#7")
+  child.lua([[require("fathom.config").get().pr.repo_dirs = { ... }]], { T_DIR })
+  open_review(require("fathom.pr").slug_of(origin) .. "#7")
   eq(child.fn.getcwd(), agent)
 end
 
 T["open"]["should say so when no checkout has owner/repo"] = function()
   start()
-  child.cmd("Review nobody/nothing#7")
+  child.cmd("Fathom nobody/nothing#7")
   E.wait_for([[#_G.notes > 0]], "a notification")
   expect_match(notes(), "No local checkout of nobody/nothing")
 end
@@ -341,17 +341,17 @@ T["open"]["should switch to the open review instead of starting a second one"] =
   start()
   open_review()
   child.cmd("tabfirst")
-  child.cmd("Review 7")
-  eq(child.lua_get(IN_REVIEW .. [[ and vim.api.nvim_get_current_tabpage() == require("review.pr").session.tab]]), true)
+  child.cmd("Fathom 7")
+  eq(child.lua_get(IN_REVIEW .. [[ and vim.api.nvim_get_current_tabpage() == require("fathom.pr").session.tab]]), true)
   expect_match(notes(), "Already reviewing #7")
 end
 
 T["picker"] = MiniTest.new_set()
 
-T["picker"]["should open the chosen pr when :Review has no argument"] = function()
+T["picker"]["should open the chosen pr when :Fathom has no argument"] = function()
   start()
   answers(7)
-  child.cmd("Review")
+  child.cmd("Fathom")
   E.wait_for(IN_REVIEW, "a review session", 15000)
   E.wait_ready("a.txt")
 end
@@ -376,7 +376,7 @@ T["picker"]["should list a paused review with edits first"] = function()
       cb(nil)
     end
   ]])
-  child.cmd("Review")
+  child.cmd("Fathom")
   E.wait_for([[_G.listed ~= nil]], "the pr list")
   local listed = child.lua_get("_G.listed")
   expect_match(listed[1], "^#7 .*paused · 0 comments, 0 reviewed, 1 edited")
@@ -386,7 +386,7 @@ end
 T["picker"]["should use the saved list when gh fails"] = function()
   start()
   answers(7)
-  child.cmd("Review")
+  child.cmd("Fathom")
   E.wait_for(IN_REVIEW, "a review session", 15000)
   E.wait_ready("a.txt")
   finish_screen("qa")
@@ -394,14 +394,14 @@ T["picker"]["should use the saved list when gh fails"] = function()
   E.wait_for(NO_SESSION, "the review to end")
   vim.fn.writefile({}, T_DIR .. "/list.fail")
   answers(7)
-  child.cmd("Review")
+  child.cmd("Fathom")
   E.wait_for(IN_REVIEW, "a review session from the saved list", 15000)
 end
 
 T["picker"]["should report gh failing when nothing is saved"] = function()
   vim.fn.writefile({}, T_DIR .. "/list.fail")
   start()
-  child.cmd("Review")
+  child.cmd("Fathom")
   E.wait_for([[#_G.notes > 0]], "a notification")
   expect_match(notes(), "gh pr list failed: gh: offline")
 end
@@ -409,11 +409,11 @@ end
 T["exit"] = MiniTest.new_set()
 
 -- The review windows still open in the review tab.
-local REVIEW_WINDOWS = [[#require("review.pr").review_windows(require("review.pr").session)]]
+local REVIEW_WINDOWS = [[#require("fathom.pr").review_windows(require("fathom.pr").session)]]
 
 local function go_to_review_window(index)
   child.lua([[
-    local pr = require("review.pr")
+    local pr = require("fathom.pr")
     vim.api.nvim_set_current_win(pr.review_windows(pr.session)[...])
   ]], { index })
 end
@@ -441,7 +441,7 @@ T["exit"]["should close a read-only diff pane on :wq without writing it"] = func
   open_review()
   child.lua([[
     local lifecycle = require("codediff.ui.lifecycle")
-    local original = lifecycle.get_windows(require("review.pr").session.tab)
+    local original = lifecycle.get_windows(require("fathom.pr").session.tab)
     vim.api.nvim_set_current_win(original)
   ]])
   local closed = child.api.nvim_get_current_win()
@@ -498,18 +498,18 @@ T["view"] = MiniTest.new_set()
 T["view"]["should bring back both diff panes and the file panel after they were closed"] = function()
   start()
   open_review()
-  child.lua([[require("review.store").add("a.txt", 1, "note", "kept note")]])
+  child.lua([[require("fathom.store").add("a.txt", 1, "note", "kept note")]])
   child.type_keys(":q<CR>")
   E.wait_for(REVIEW_WINDOWS .. " == 1", "a review window to close")
   child.cmd("botright new")
   local tabs = #child.api.nvim_list_tabpages()
-  child.cmd("Review view reset")
+  child.cmd("Fathom view reset")
   E.wait_for(REVIEW_WINDOWS .. " == 3", "the review windows to come back", 15000)
   E.wait_ready("a.txt")
   eq(#child.api.nvim_list_tabpages(), tabs)
-  eq(child.lua_get(IN_REVIEW .. [[ and vim.api.nvim_get_current_tabpage() == require("review.pr").session.tab]]), true)
-  eq(child.lua_get([[require("codediff.ui.lifecycle").get_session(require("review.pr").session.tab) ~= nil]]), true)
-  eq(child.lua_get([[require("review.store").get_all()[1].text]]), "kept note")
+  eq(child.lua_get(IN_REVIEW .. [[ and vim.api.nvim_get_current_tabpage() == require("fathom.pr").session.tab]]), true)
+  eq(child.lua_get([[require("codediff.ui.lifecycle").get_session(require("fathom.pr").session.tab) ~= nil]]), true)
+  eq(child.lua_get([[require("fathom.store").get_all()[1].text]]), "kept note")
   eq(child.fn.getcwd(), agent)
   eq(child.fn.getcwd(-1, -1), repo)
   finish_screen("qa")
@@ -517,13 +517,13 @@ end
 
 T["view"]["should warn outside a pull request review"] = function()
   start()
-  child.cmd("Review view reset")
+  child.cmd("Fathom view reset")
   expect_match(notes(), "Not in a pull request review")
 end
 
 T["view"]["should reject an unknown view action"] = function()
   start()
-  child.cmd("Review view sideways")
+  child.cmd("Fathom view sideways")
   expect_match(notes(), "Unknown view action: sideways")
 end
 
@@ -544,7 +544,7 @@ T["exit"]["should leave :wq to the comment popup"] = function()
   child.type_keys("popup note", "<Esc>", ":wq<CR>")
   E.wait_for(E.BACK_IN_DIFF, "the diff")
   eq(child.lua_get(ON_FINISH), false)
-  eq(child.lua_get([[require("review.store").get_all()[1].text]]), "popup note")
+  eq(child.lua_get([[require("fathom.store").get_all()[1].text]]), "popup note")
 end
 
 T["exit"]["should not expand :qa! in the review tab"] = function()
@@ -602,7 +602,7 @@ end
 T["finish"]["should start fresh after a review is abandoned and its edits discarded"] = function()
   start()
   open_review()
-  child.lua([[require("review.store").add("a.txt", 1, "note", "gone")]])
+  child.lua([[require("fathom.store").add("a.txt", 1, "note", "gone")]])
   edit_agent()
   finish_screen()
   child.type_keys("e", "e")
@@ -614,19 +614,19 @@ T["finish"]["should start fresh after a review is abandoned and its edits discar
   child.lua("_G.notes = {}")
   open_review()
   expect_no_match(notes(), "Resuming")
-  eq(child.lua_get([[#require("review.store").get_all()]]), 0)
+  eq(child.lua_get([[#require("fathom.store").get_all()]]), 0)
 end
 
 T["finish"]["should keep comments across a pause"] = function()
   start()
   open_review()
-  child.lua([[require("review.store").add("a.txt", 1, "note", "keep me")]])
+  child.lua([[require("fathom.store").add("a.txt", 1, "note", "keep me")]])
   finish_screen()
   child.type_keys("p")
   E.wait_for(NO_SESSION, "the review to pause")
   open_review()
   expect_match(notes(), "Resuming #7: 1 comments")
-  eq(child.lua_get([[require("review.store").get_all()[1].text]]), "keep me")
+  eq(child.lua_get([[require("fathom.store").get_all()[1].text]]), "keep me")
 end
 
 T["finish"]["should commit edits locally when finishing with commit"] = function()
@@ -699,7 +699,7 @@ T["finish"]["should submit the comments and then settle the edits"] = function()
   start()
   open_review()
   edit_agent()
-  child.lua([[require("review.store").add("a.txt", 1, "note", "hi there")]])
+  child.lua([[require("fathom.store").add("a.txt", 1, "note", "hi there")]])
   finish_screen()
   child.type_keys("e", "c")
   E.wait_for(NO_SESSION, "the review to end")
@@ -733,21 +733,21 @@ T["finish"]["should keep the screen and the comments when gh fails"] = function(
   vim.fn.writefile({}, T_DIR .. "/review.fail")
   start()
   open_review()
-  child.lua([[require("review.store").add("a.txt", 1, "note", "hi")]])
+  child.lua([[require("fathom.store").add("a.txt", 1, "note", "hi")]])
   finish_screen()
   child.type_keys("c")
   E.wait_for([[table.concat(_G.notes, "\n"):find("gh pr review failed") ~= nil]], "the failure")
   eq(child.lua_get(ON_FINISH), true)
-  eq(child.lua_get([[require("review.store").count()]]), 1)
+  eq(child.lua_get([[require("fathom.store").count()]]), 1)
 end
 
-T["finish"]["should send the comments to the buffer :Review was called from"] = function()
+T["finish"]["should send the comments to the buffer :Fathom was called from"] = function()
   start()
   local prompt = T_DIR .. "/prompt.md"
   vim.fn.writefile({ "draft", "" }, prompt)
   child.cmd("edit " .. prompt)
   open_review()
-  child.lua([[require("review.store").add("a.txt", 1, "note", "hi there")]])
+  child.lua([[require("fathom.store").add("a.txt", 1, "note", "hi there")]])
   finish_screen()
   expect_match(finish_text(), "Send to Claude")
   child.type_keys("s")
@@ -763,10 +763,10 @@ end
 T["finish"]["should treat closing the review tab another way as a pause"] = function()
   start()
   open_review()
-  child.lua([[require("review.store").add("a.txt", 1, "note", "kept")]])
+  child.lua([[require("fathom.store").add("a.txt", 1, "note", "kept")]])
   child.cmd("tabclose")
   E.wait_for(NO_SESSION, "the session to end")
-  eq(child.lua_get([[require("review.storage").get_storage_path()]]) ~= state_dir() .. "/comments.json", true)
+  eq(child.lua_get([[require("fathom.storage").get_storage_path()]]) ~= state_dir() .. "/comments.json", true)
   eq(vim.fn.filereadable(state_dir() .. "/comments.json"), 1)
 end
 

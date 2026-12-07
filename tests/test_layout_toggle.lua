@@ -1,9 +1,9 @@
 local H = dofile("tests/helpers.lua")
 local eq = H.eq
 
-local store = require("review.store")
-local marks = require("review.marks")
-local config = require("review.config")
+local store = require("fathom.store")
+local marks = require("fathom.marks")
+local config = require("fathom.config")
 
 local bufnr
 
@@ -36,7 +36,7 @@ local T = MiniTest.new_set({
 T["comments survive buffer recreation"] = MiniTest.new_set()
 
 T["comments survive buffer recreation"]["re-renders comments on a new buffer for the same file"] = function()
-  local ns_id = vim.api.nvim_create_namespace("review")
+  local ns_id = vim.api.nvim_create_namespace("fathom")
 
   -- Add comments to the store (simulates comments added before layout toggle)
   store.add("test.lua", 3, "issue", "Fix this")
@@ -74,7 +74,7 @@ T["comments survive buffer recreation"]["re-renders comments on a new buffer for
 end
 
 T["comments survive buffer recreation"]["re-renders file comments on a new buffer"] = function()
-  local ns_id = vim.api.nvim_create_namespace("review")
+  local ns_id = vim.api.nvim_create_namespace("fathom")
 
   store.add("test.lua", 0, "note", "File-level comment")
   marks.render_for_buffer(bufnr, "new", "test.lua")
@@ -99,7 +99,7 @@ T["comments survive buffer recreation"]["re-renders file comments on a new buffe
 end
 
 T["comments survive buffer recreation"]["re-renders alignment padding on new buffers"] = function()
-  local ns_padding = vim.api.nvim_create_namespace("review_padding")
+  local ns_padding = vim.api.nvim_create_namespace("fathom_padding")
 
   store.add("test.lua", 3, "issue", "Only on new side", nil, "new")
 
@@ -149,11 +149,11 @@ T["CodeDiffOpen autocmd"] = MiniTest.new_set()
 
 T["CodeDiffOpen autocmd"]["autocmd is registered after setup"] = function()
   -- Run setup to register autocmds
-  local review = require("review")
+  local review = require("fathom")
   review.setup()
 
   local autocmds = vim.api.nvim_get_autocmds({
-    group = "review",
+    group = "fathom",
     event = "User",
     pattern = "CodeDiffOpen",
   })

@@ -1,4 +1,4 @@
--- Notes on any file: :Review note works in ordinary buffers, renders there,
+-- Notes on any file: :Fathom note works in ordinary buffers, renders there,
 -- and ends up in the review and the export like any other comment.
 local H = dofile("tests/helpers.lua")
 local eq, expect_match = H.eq, H.expect_match
@@ -22,17 +22,17 @@ local function make_repo()
 end
 
 local function extmark_count()
-  return child.lua_get([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("review"), 0, -1, {})]])
+  return child.lua_get([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("fathom"), 0, -1, {})]])
 end
 
 local function summary()
   return child.lua_get([[table.concat(vim.tbl_map(function(c)
     return c.type .. "@" .. c.file .. ":" .. c.line .. (c.line_end and ("-" .. c.line_end) or "")
-  end, require("review.store").get_all()), ",")]])
+  end, require("fathom.store").get_all()), ",")]])
 end
 
 local function add_note_here(text)
-  child.cmd("Review note")
+  child.cmd("Fathom note")
   E.wait_for(E.IN_POPUP, "popup")
   child.type_keys(text, "<C-s>")
   E.wait_for(E.BACK_IN_DIFF, "popup closed")
@@ -43,7 +43,7 @@ local repo
 local T = MiniTest.new_set({
   hooks = {
     pre_case = function()
-      vim.fn.delete(sandbox .. "/data/nvim/review", "rf")
+      vim.fn.delete(sandbox .. "/data/nvim/fathom", "rf")
       repo = make_repo()
       E.restart(repo)
     end,
@@ -64,15 +64,15 @@ T["adds a note on the current line of a plain buffer"] = function()
   child.type_keys("3G")
   add_note_here("plain note")
   eq(summary(), "issue@api.lua:3")
-  E.wait_for([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("review"), 0, -1, {}) >= 1]], "note rendered")
+  E.wait_for([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("fathom"), 0, -1, {}) >= 1]], "note rendered")
 end
 
 T["adds a range note from a visual selection"] = function()
   child.cmd("edit utils.lua")
-  child.type_keys("V", "2j", ":Review note<CR>")
+  child.type_keys("V", "2j", ":Fathom note<CR>")
   E.wait_for(E.IN_POPUP, "popup")
   child.type_keys("range note", "<C-s>")
-  E.wait_for([[require("review.store").count() == 1]], "note stored")
+  E.wait_for([[require("fathom.store").count() == 1]], "note stored")
   eq(summary(), "issue@utils.lua:1-3")
 end
 
@@ -83,16 +83,16 @@ T["renders notes when the file is opened again"] = function()
   child.cmd("edit utils.lua")
   eq(extmark_count(), 0)
   child.cmd("edit api.lua")
-  E.wait_for([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("review"), 0, -1, {}) >= 1]], "note re-rendered")
+  E.wait_for([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("fathom"), 0, -1, {}) >= 1]], "note re-rendered")
 end
 
 T["notes appear in the review and in the export"] = function()
   child.cmd("edit api.lua")
   child.type_keys("4G")
   add_note_here("seen from the diff too")
-  child.cmd("Review open")
+  child.cmd("Fathom open")
   E.wait_ready("api.lua")
-  E.wait_for([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("review"), 0, -1, {}) >= 1]], "note on the diff pane")
+  E.wait_for([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("fathom"), 0, -1, {}) >= 1]], "note on the diff pane")
   child.type_keys("C")
   E.wait_for([[vim.bo.filetype == "markdown"]], "preview")
   expect_match(child.fn.getreg("+"), "%*%*%[ISSUE%]%*%* `api%.lua:4` %- seen from the diff too")
@@ -102,15 +102,15 @@ T["edits and deletes the note at the cursor"] = function()
   child.cmd("edit api.lua")
   child.type_keys("3G")
   add_note_here("first draft")
-  child.cmd("Review edit")
+  child.cmd("Fathom edit")
   E.wait_for(E.IN_POPUP, "edit popup")
   child.type_keys("<Esc>", "ggdG", "i", "final", "<C-s>") -- replace the prefilled text
-  E.wait_for([[(require("review.store").get_all()[1] or {}).text == "final"]], "note updated")
+  E.wait_for([[(require("fathom.store").get_all()[1] or {}).text == "final"]], "note updated")
   E.wait_for(E.BACK_IN_DIFF, "popup closed") -- stopinsert is deferred; don't type into the file
   -- typed, not child.cmd: the confirmation prompt would block a synchronous request
-  child.type_keys(":Review delete<CR>", "1<CR>")
-  E.wait_for([[require("review.store").count() == 0]], "note deleted")
-  E.wait_for([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("review"), 0, -1, {}) == 0]], "mark removed")
+  child.type_keys(":Fathom delete<CR>", "1<CR>")
+  E.wait_for([[require("fathom.store").count() == 0]], "note deleted")
+  E.wait_for([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("fathom"), 0, -1, {}) == 0]], "mark removed")
 end
 
 T["notes follow edits once the file is written"] = function()
@@ -119,16 +119,16 @@ T["notes follow edits once the file is written"] = function()
   add_note_here("on the function")
   child.type_keys("gg", "O", "-- new first line", "<Esc>")
   child.cmd("write")
-  E.wait_for([[require("review.store").get_all()[1].line == 4]], "note moved to line 4")
+  E.wait_for([[require("fathom.store").get_all()[1].line == 4]], "note moved to line 4")
   eq(child.api.nvim_buf_get_lines(0, 3, 4, false), { "function M.a()" })
 end
 
 local function pick_first_from_list()
   child.lua([[vim.ui.select = function(items, _, on_choice) on_choice(items[1]) end]])
-  child.cmd("Review list")
+  child.cmd("Fathom list")
 end
 
-T[":Review list opens a note's file when no review is open"] = function()
+T[":Fathom list opens a note's file when no review is open"] = function()
   child.cmd("edit utils.lua")
   child.type_keys("3G")
   add_note_here("in utils")
@@ -137,19 +137,19 @@ T[":Review list opens a note's file when no review is open"] = function()
   E.wait_for([[vim.fn.expand("%:t") == "utils.lua" and vim.fn.line(".") == 3]], "utils.lua at line 3")
 end
 
-T[":Review list switches the review to the comment's file and line"] = function()
+T[":Fathom list switches the review to the comment's file and line"] = function()
   vim.fn.writefile({ "local M = {}", "", "M.x = 1", "", "return M" }, repo .. "/utils.lua")
-  child.lua([[require("review.store").add("utils.lua", 3, "note", "in utils")]])
-  child.cmd("Review open")
+  child.lua([[require("fathom.store").add("utils.lua", 3, "note", "in utils")]])
+  child.cmd("Fathom open")
   E.wait_ready("api.lua")
   pick_first_from_list()
   E.wait_ready("utils.lua")
   E.wait_for([[vim.fn.line(".") == 3]], "cursor on line 3")
 end
 
-T[":Review list puts old-side comments in the original pane"] = function()
-  child.lua([[require("review.store").add("api.lua", 4, "issue", "old line", nil, "old")]])
-  child.cmd("Review open")
+T[":Fathom list puts old-side comments in the original pane"] = function()
+  child.lua([[require("fathom.store").add("api.lua", 4, "issue", "old line", nil, "old")]])
+  child.cmd("Fathom open")
   E.wait_ready("api.lua")
   pick_first_from_list()
   E.wait_for([[(function()
@@ -162,9 +162,9 @@ T["refuses files outside the repository"] = function()
   local outside = vim.fn.tempname() .. ".lua"
   vim.fn.writefile({ "elsewhere" }, outside)
   child.cmd("edit " .. vim.fn.fnameescape(outside))
-  child.cmd("Review note")
+  child.cmd("Fathom note")
   vim.uv.sleep(200)
-  eq(child.lua_get([[require("review.store").count()]]), 0)
+  eq(child.lua_get([[require("fathom.store").count()]]), 0)
   expect_match(child.lua_get([[vim.fn.execute("messages")]]), "Could not determine cursor position", true)
   vim.fn.delete(outside)
 end

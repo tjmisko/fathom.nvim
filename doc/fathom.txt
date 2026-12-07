@@ -1,25 +1,25 @@
-*review.txt*  Code review comments for codediff.nvim
+*fathom.txt*  Code review comments for codediff.nvim
 
-Author: George Guimarães
+Author: Tristan Misko (forked from review.nvim by George Guimarães)
 License: Apache License, Version 2.0
 
 ==============================================================================
-CONTENTS                                                     *review-contents*
+CONTENTS                                                     *fathom-contents*
 
-    1. Overview .............. |review-overview|
-    2. Requirements .......... |review-requirements|
-    3. Commands .............. |review-commands|
-    4. Configuration ......... |review-config|
-    5. Keymaps ............... |review-keymaps|
-    6. Highlight Groups ...... |review-highlights|
-    7. Export Format ......... |review-export|
-    8. Storage ............... |review-storage|
-    9. Reviewed Files ........ |review-reviewed|
+    1. Overview .............. |fathom-overview|
+    2. Requirements .......... |fathom-requirements|
+    3. Commands .............. |fathom-commands|
+    4. Configuration ......... |fathom-config|
+    5. Keymaps ............... |fathom-keymaps|
+    6. Highlight Groups ...... |fathom-highlights|
+    7. Export Format ......... |fathom-export|
+    8. Storage ............... |fathom-storage|
+    9. Reviewed Files ........ |fathom-reviewed|
 
 ==============================================================================
-1. OVERVIEW                                                  *review-overview*
+1. OVERVIEW                                                  *fathom-overview*
 
-review.nvim adds code review comments to |codediff.nvim|. You add comments
+fathom.nvim adds code review comments to |codediff.nvim|. You add comments
 (notes, suggestions, issues and praise) to lines in a diff. Then you export
 the comments to the clipboard, or you send them to sidekick.nvim for an AI
 chat.
@@ -28,149 +28,149 @@ Features:
 - Comments on a line or on a range of lines, shown as boxes of virtual text
 - Four comment types: Note, Suggestion, Issue and Praise
 - One comment store for each repository, kept across restarts
-- Notes on any file with `:Review note`, with no diff open
+- Notes on any file with `:Fathom note`, with no diff open
 - A markdown export for AI chats
 - A commit picker to review a revision range
 - A branch picker, with an optional picker for the base
 - A readonly mode and an edit mode, each with its own keymaps
-- Files marked as reviewed, which `<Tab>` skips (|review-reviewed|)
+- Files marked as reviewed, which `<Tab>` skips (|fathom-reviewed|)
 
 ==============================================================================
-2. REQUIREMENTS                                          *review-requirements*
+2. REQUIREMENTS                                          *fathom-requirements*
 
 - Neovim >= 0.10
 - codediff.nvim (https://github.com/esmuellert/codediff.nvim)
 - nui.nvim (https://github.com/MunifTanjim/nui.nvim)
 
 ==============================================================================
-3. COMMANDS                                                 *review-commands*
+3. COMMANDS                                                 *fathom-commands*
 
-All commands start with `:Review`.
+All commands start with `:Fathom`.
 
-                                                                     *:Review*
-:Review                     Pick an open pull request to review, with `gh`.
+                                                                     *:Fathom*
+:Fathom                     Pick an open pull request to review, with `gh`.
 
-:Review {n}                 Review pull request {n}. Also `#`{n} and
-:Review {owner/repo#n}      {owner/repo#n}. `:q` and `:wq` in the last
+:Fathom {n}                 Review pull request {n}. Also `#`{n} and
+:Fathom {owner/repo#n}      {owner/repo#n}. `:q` and `:wq` in the last
                             review window (diff panes and file panel), or
                             `:qa` and `:wqa` anywhere in the review tab,
                             open the finish screen: `s` sends the export to
-                            the file `:Review` was run from, `c`, `a` and
+                            the file `:Fathom` was run from, `c`, `a` and
                             `r` submit it with `gh pr review`, `p` pauses
                             and `x` abandons. `e` chooses what happens to
                             your edits. `:q` and `:wq` in other windows,
                             such as fugitive's, keep their meaning.
                             `:qa!` quits.
 
-                                                               *:Review-view*
-:Review view reset          Bring back the diff panes and the file panel of
+                                                               *:Fathom-view*
+:Fathom view reset          Bring back the diff panes and the file panel of
                             the pull request review in a fresh review tab.
                             Comments, marks and edits stay. Other windows in
                             the review tab close.
 
-:Review open                Open the codediff view with the review keymaps.
+:Fathom open                Open the codediff view with the review keymaps.
                             The view shows the staged and unstaged changes.
 
-                                                             *:Review-commits*
-:Review commits             Open the commit picker with the last 50 commits.
+                                                             *:Fathom-commits*
+:Fathom commits             Open the commit picker with the last 50 commits.
                             Use `<Space>` to select a range. Use `<CR>` to
                             confirm.
 
-:Review commits {sha}       Review a single commit (diffs {sha}^ against
+:Fathom commits {sha}       Review a single commit (diffs {sha}^ against
                             {sha}).
 
-:Review commits {rev1} {rev2}
+:Fathom commits {rev1} {rev2}
                             Review a revision range. This command does not
                             open the picker.
 
-                                                              *:Review-branch*
-:Review branch              Pick a branch to review. review.nvim finds the
+                                                              *:Fathom-branch*
+:Fathom branch              Pick a branch to review. fathom.nvim finds the
                             base. When `branch.pick_base` is true, a second
                             picker opens for the base.
 
-:Review branch {target} [{base}]
+:Fathom branch {target} [{base}]
                             Review a branch. This command does not open a
                             picker. When you do not give {base}, the base is
-                            `branch.base` or the base that review.nvim finds.
+                            `branch.base` or the base that fathom.nvim finds.
 
-                                                               *:Review-close*
-:Review close               Export the comments and close the review tab.
+                                                               *:Fathom-close*
+:Fathom close               Export the comments and close the review tab.
                             When `export.clear_on_close` is true (default),
-                            review.nvim also archives and clears the
+                            fathom.nvim also archives and clears the
                             comments.
 
-                                                              *:Review-export*
-:Review export              Export the comments to the targets in
-                            |review-config-export| and open a preview split.
+                                                              *:Fathom-export*
+:Fathom export              Export the comments to the targets in
+                            |fathom-config-export| and open a preview split.
 
-                                                             *:Review-preview*
-:Review preview             Show the export in a vertical split.
+                                                             *:Fathom-preview*
+:Fathom preview             Show the export in a vertical split.
 
-                                                            *:Review-sidekick*
-:Review sidekick            Send the comments to sidekick.nvim.
+                                                            *:Fathom-sidekick*
+:Fathom sidekick            Send the comments to sidekick.nvim.
 
-                                                                *:Review-list*
-:Review list                Show all comments in a picker. In a review, the
+                                                                *:Fathom-list*
+:Fathom list                Show all comments in a picker. In a review, the
                             comment that you pick opens in the diff, at its
                             line, in the pane of its side. If the file is
-                            not in the review, review.nvim shows a warning.
+                            not in the review, fathom.nvim shows a warning.
                             Outside a review, the file of the comment opens
                             at its line.
 
-                                                               *:Review-clear*
-:Review clear               Archive and clear all comments.
+                                                               *:Fathom-clear*
+:Fathom clear               Archive and clear all comments.
 
-                                                              *:Review-toggle*
-:Review toggle              Toggle between readonly mode and edit mode.
+                                                              *:Fathom-toggle*
+:Fathom toggle              Toggle between readonly mode and edit mode.
 
-                                                                *:Review-note*
-:Review note                Add a comment on the current line of a file in
+                                                                *:Fathom-note*
+:Fathom note                Add a comment on the current line of a file in
                             the repository. You do not need a diff.
 
 :'<,'>Review note           Add a comment on the selected lines.
 
-                                                                *:Review-edit*
-:Review edit                Edit the comment at the cursor, in a diff or in
+                                                                *:Fathom-edit*
+:Fathom edit                Edit the comment at the cursor, in a diff or in
                             a different buffer.
 
-                                                              *:Review-delete*
-:Review delete              Delete the comment at the cursor.
+                                                              *:Fathom-delete*
+:Fathom delete              Delete the comment at the cursor.
 
 ==============================================================================
-4. CONFIGURATION                                              *review-config*
+4. CONFIGURATION                                              *fathom-config*
 
-Call `require("review").setup(opts)` with the options below. All the fields
+Call `require("fathom").setup(opts)` with the options below. All the fields
 are optional. The example shows the default values.
 >lua
-    require("review").setup({
+    require("fathom").setup({
       comment_types = {
         note = {
           key = "n",
           name = "Note",
           icon = "📝",
-          hl = "ReviewNote",
-          line_hl = "ReviewNoteLine",
+          hl = "FathomNote",
+          line_hl = "FathomNoteLine",
         },
         suggestion = {
           key = "s",
           name = "Suggestion",
           icon = "💡",
-          hl = "ReviewSuggestion",
-          line_hl = "ReviewSuggestionLine",
+          hl = "FathomSuggestion",
+          line_hl = "FathomSuggestionLine",
         },
         issue = {
           key = "i",
           name = "Issue",
           icon = "⚠️",
-          hl = "ReviewIssue",
-          line_hl = "ReviewIssueLine",
+          hl = "FathomIssue",
+          line_hl = "FathomIssueLine",
         },
         praise = {
           key = "p",
           name = "Praise",
           icon = "✨",
-          hl = "ReviewPraise",
-          line_hl = "ReviewPraiseLine",
+          hl = "FathomPraise",
+          line_hl = "FathomPraiseLine",
         },
       },
 
@@ -180,7 +180,7 @@ are optional. The example shows the default values.
 
       focus = {
         enabled = false,  -- Core files first, then Peripheral
-        file = nil,       -- nil uses the PR body under :Review {n}
+        file = nil,       -- nil uses the PR body under :Fathom {n}
       },
 
       branch = {
@@ -189,70 +189,70 @@ are optional. The example shows the default values.
       },
 
       export = {
-        -- header: four lines, see |review-config-export|
+        -- header: four lines, see |fathom-config-export|
         clipboard = true,
         on_export = nil,
         clear_on_close = true,
       },
 
-      keymaps = { ... },  -- see |review-keymaps|
+      keymaps = { ... },  -- see |fathom-keymaps|
     })
 <
 
-                                                     *review-config-codediff*
+                                                     *fathom-config-codediff*
 codediff.readonly ~
     When true (default), the diff buffers are read-only and single-key
     keymaps are active (for example, `i` adds a comment). When false, the
     leader-based keymaps are active. Press `R` to toggle the mode.
 
-                                                       *review-config-branch*
+                                                       *fathom-config-branch*
 branch.base ~
-    The base for `:Review branch` when you do not give one. The base picker
-    also puts the cursor on it. When nil (default), review.nvim uses
+    The base for `:Fathom branch` when you do not give one. The base picker
+    also puts the cursor on it. When nil (default), fathom.nvim uses
     `origin/HEAD`, then `main` or `master`.
 
 branch.pick_base ~
-    When true, `:Review branch` with no arguments opens a base picker after
+    When true, `:Fathom branch` with no arguments opens a base picker after
     the target picker. The cursor starts on `branch.base` or on the base that
-    review.nvim finds. Defaults to false. When you give {target}, no picker
+    fathom.nvim finds. Defaults to false. When you give {target}, no picker
     opens.
 
-                                                        *review-config-export*
+                                                        *fathom-config-export*
 export.header ~
     The text at the top of every export. The default has four lines: an
     instruction, the comment types and the `~` legend. A custom header
     replaces all four lines. If the reader needs the comment types and the
-    `~` legend, explain them in your header. See |review-export|.
+    `~` legend, explain them in your header. See |fathom-export|.
 
 export.clipboard ~
     When true (default), copy the export to the `+` and `*` registers.
 
 export.on_export ~
     A `function(markdown, comments)` that runs on every export (`C`,
-    `:Review export` and `q`). Use it to send the export to a tmux pane, a
+    `:Fathom export` and `q`). Use it to send the export to a tmux pane, a
     file or an agent. Defaults to nil.
 
 export.clear_on_close ~
-    When true (default), `q` and `:Review close` archive and clear the
+    When true (default), `q` and `:Fathom close` archive and clear the
     comments after the export. When false, the comments stay.
 
-                                                            *review-config-pr*
+                                                            *fathom-config-pr*
 pr.repo_dirs ~
-    Directories whose subdirectories `:Review owner/repo#n` searches for a
+    Directories whose subdirectories `:Fathom owner/repo#n` searches for a
     checkout of owner/repo. Defaults to `{}`.
 
 pr.worktree_cmd ~
     A `function(branch, base)` that returns a command which creates a
-    worktree and prints its path last. When nil (default), review.nvim runs
+    worktree and prints its path last. When nil (default), fathom.nvim runs
     `git worktree add` next to the repository.
 
 ==============================================================================
-5. KEYMAPS                                                   *review-keymaps*
+5. KEYMAPS                                                   *fathom-keymaps*
 
 Use `opts.keymaps` to change the keymaps. To disable a keymap, set it to
 `false`. The keymaps are local to the buffers of the review diff.
 
-READONLY MODE (default)                              *review-keymaps-readonly*
+READONLY MODE (default)                              *fathom-keymaps-readonly*
 
 These keymaps are active when `codediff.readonly = true`:
 
@@ -263,7 +263,7 @@ These keymaps are active when `codediff.readonly = true`:
     `F`       Add a comment on the whole file         |n|
     `r`       Mark reviewed and go to the next file   |n|
 
-EDIT MODE                                               *review-keymaps-edit*
+EDIT MODE                                               *fathom-keymaps-edit*
 
 These keymaps are active when `codediff.readonly = false`:
 
@@ -278,7 +278,7 @@ These keymaps are active when `codediff.readonly = false`:
     `<localleader>ce`    Edit the comment at the cursor      |n|
     `<localleader>cd`    Delete the comment at the cursor    |n|
 
-NAVIGATION                                               *review-keymaps-nav*
+NAVIGATION                                               *fathom-keymaps-nav*
 
     Key         Description ~
     `]n`          Next comment in the file              |n|
@@ -289,7 +289,7 @@ NAVIGATION                                               *review-keymaps-nav*
     `f`           Show or hide the file panel           |n|
     `c`           List all comments                     |n|
 
-ACTIONS                                               *review-keymaps-actions*
+ACTIONS                                               *fathom-keymaps-actions*
 
     Key         Description ~
     `C`           Export to the clipboard and preview    |n|
@@ -301,7 +301,7 @@ ACTIONS                                               *review-keymaps-actions*
     `t`           Toggle side-by-side and inline layout  |n|
     `g?`          Show the codediff help                 |n|
 
-POPUP                                                 *review-keymaps-popup*
+POPUP                                                 *fathom-keymaps-popup*
 
 These keymaps are active in the comment popup. The comment box has the
 `markdown` filetype. Thus, your markdown |FileType| autocommands and
@@ -315,31 +315,31 @@ ftplugins apply to it (for example, spell check).
     `<Tab>`       Go to the next comment type            |i, n|
 
 ==============================================================================
-6. HIGHLIGHT GROUPS                                      *review-highlights*
+6. HIGHLIGHT GROUPS                                      *fathom-highlights*
 
-review.nvim defines these highlight groups with default links. To change
+fathom.nvim defines these highlight groups with default links. To change
 them, set them after you call setup() or in a |ColorScheme| autocommand.
 
   Group                   Default link      Usage ~
-  `ReviewNote`              DiagnosticInfo    Note virtual text and sign
-  `ReviewSuggestion`        DiagnosticHint    Suggestion virtual text and sign
-  `ReviewIssue`             DiagnosticWarn    Issue virtual text and sign
-  `ReviewPraise`            DiagnosticOk      Praise virtual text and sign
-  `ReviewSign`              Comment           Sign column marker (●)
-  `ReviewVirtText`          Comment           General virtual text
-  `ReviewPickerHash`        Identifier        Commit hash in the picker
-  `ReviewPickerMeta`        Comment           Author and date in the picker
-  `ReviewPickerSelected`    String            Selected commit marker
-  `ReviewReviewed`          DiagnosticOk      Check mark of a reviewed file
+  `FathomNote`              DiagnosticInfo    Note virtual text and sign
+  `FathomSuggestion`        DiagnosticHint    Suggestion virtual text and sign
+  `FathomIssue`             DiagnosticWarn    Issue virtual text and sign
+  `FathomPraise`            DiagnosticOk      Praise virtual text and sign
+  `FathomSign`              Comment           Sign column marker (●)
+  `FathomVirtText`          Comment           General virtual text
+  `FathomPickerHash`        Identifier        Commit hash in the picker
+  `FathomPickerMeta`        Comment           Author and date in the picker
+  `FathomPickerSelected`    String            Selected commit marker
+  `FathomReviewed`          DiagnosticOk      Check mark of a reviewed file
 
   Group                   Default bg        Usage ~
-  `ReviewNoteLine`          #0d1f28           Note line background
-  `ReviewSuggestionLine`    #152015           Suggestion line background
-  `ReviewIssueLine`         #28250d           Issue line background
-  `ReviewPraiseLine`        #15152a           Praise line background
+  `FathomNoteLine`          #0d1f28           Note line background
+  `FathomSuggestionLine`    #152015           Suggestion line background
+  `FathomIssueLine`         #28250d           Issue line background
+  `FathomPraiseLine`        #15152a           Praise line background
 
 ==============================================================================
-7. EXPORT FORMAT                                              *review-export*
+7. EXPORT FORMAT                                              *fathom-export*
 
 The export is a header and a numbered markdown list: >markdown
     I reviewed your code and have the following comments. Please address them.
@@ -353,23 +353,23 @@ The export is a header and a numbered markdown list: >markdown
 <
 A `~` before a line number means the old (left) side of the diff. Ranges use
 `start-end`. A comment with no line number is about the whole file. To change
-the header, use `export.header` (|review-config-export|). To see the export
-without a copy to the clipboard, use `:Review preview`.
+the header, use `export.header` (|fathom-config-export|). To see the export
+without a copy to the clipboard, use `:Fathom preview`.
 
 ==============================================================================
-8. STORAGE                                                   *review-storage*
+8. STORAGE                                                   *fathom-storage*
 
 Each repository has one comment store. The store is a JSON file in: >
     stdpath("data")/review/{project-hash}.json
 <
 On Linux and macOS, stdpath("data") is usually `~/.local/share/nvim`. The
-store keeps the comments across restarts. `:Review clear` moves the store to
+store keeps the comments across restarts. `:Fathom clear` moves the store to
 `stdpath("data")/review/archive/` and starts an empty store. `q` and
-`:Review close` do the same when `export.clear_on_close` is true. After 30
-days, review.nvim deletes the archived files. The live store does not expire.
+`:Fathom close` do the same when `export.clear_on_close` is true. After 30
+days, fathom.nvim deletes the archived files. The live store does not expire.
 
 ==============================================================================
-9. REVIEWED FILES                                           *review-reviewed*
+9. REVIEWED FILES                                           *fathom-reviewed*
 
 When you finish a file, press `r` (`<localleader>cr` in edit mode). The file
 gets a check mark in the file panel, and the review goes to the next
@@ -380,13 +380,13 @@ files are reviewed, `r` stays on the file and tells you.
 go to every file. When no file is marked, `<Tab>` works as before. They also
 work in the file panel, unless codediff maps the same key there.
 
-A mark is for the exact contents of both sides of the diff. review.nvim gets
+A mark is for the exact contents of both sides of the diff. fathom.nvim gets
 the blob of each side from git. If one side changes, the mark no longer
 applies. The check mark goes away at the next redraw of the file panel.
 
 The marks are in `stdpath("data")/review/{project-hash}.reviewed.json`. `q`
-(with `export.clear_on_close`) and `:Review clear` remove them with the
-comments. `C` and `:Review export` keep them. The export does not include the
+(with `export.clear_on_close`) and `:Fathom clear` remove them with the
+comments. `C` and `:Fathom export` keep them. The export does not include the
 marks.
 
 ==============================================================================

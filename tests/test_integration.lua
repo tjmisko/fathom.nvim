@@ -1,9 +1,9 @@
 local H = dofile("tests/helpers.lua")
 local eq, neq, expect_match = H.eq, H.neq, H.expect_match
 
-local store = require("review.store")
-local marks = require("review.marks")
-local config = require("review.config")
+local store = require("fathom.store")
+local marks = require("fathom.marks")
+local config = require("fathom.config")
 
 local bufnr
 
@@ -49,7 +49,7 @@ T["comments and marks"]["adds comment and renders extmark on buffer"] = function
   marks.render_for_buffer(bufnr)
 
   -- Check extmarks were created
-  local ns_id = vim.api.nvim_create_namespace("review")
+  local ns_id = vim.api.nvim_create_namespace("fathom")
   local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, { details = true })
 
   eq(1, #extmarks)
@@ -64,7 +64,7 @@ T["comments and marks"]["renders multiple comments on different lines"] = functi
 
   marks.render_for_buffer(bufnr)
 
-  local ns_id = vim.api.nvim_create_namespace("review")
+  local ns_id = vim.api.nvim_create_namespace("fathom")
   local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, { details = true })
 
   eq(3, #extmarks)
@@ -74,7 +74,7 @@ T["comments and marks"]["clears marks when comments are cleared"] = function()
   store.add("test_file.lua", 3, "issue", "Issue here")
   marks.render_for_buffer(bufnr)
 
-  local ns_id = vim.api.nvim_create_namespace("review")
+  local ns_id = vim.api.nvim_create_namespace("fathom")
   local extmarks_before = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, {})
   eq(1, #extmarks_before)
 
@@ -91,7 +91,7 @@ T["comments and marks"]["extmarks include virtual text with comment type"] = fun
 
   marks.render_for_buffer(bufnr)
 
-  local ns_id = vim.api.nvim_create_namespace("review")
+  local ns_id = vim.api.nvim_create_namespace("fathom")
   local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, { details = true })
 
   eq(1, #extmarks)
@@ -106,7 +106,7 @@ T["comments and marks"]["extmarks include sign in gutter"] = function()
 
   marks.render_for_buffer(bufnr)
 
-  local ns_id = vim.api.nvim_create_namespace("review")
+  local ns_id = vim.api.nvim_create_namespace("fathom")
   local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, { details = true })
 
   local details = extmarks[1][4]
@@ -122,7 +122,7 @@ T["comment types"]["each comment type has correct highlight group"] = function()
     store.add("test_file.lua", 3, type_name, "Test " .. type_name)
     marks.render_for_buffer(bufnr)
 
-    local ns_id = vim.api.nvim_create_namespace("review")
+    local ns_id = vim.api.nvim_create_namespace("fathom")
     local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns_id, 0, -1, { details = true })
 
     local details = extmarks[1][4]
@@ -139,7 +139,7 @@ T["export integration"]["exports comments from buffer to markdown"] = function()
   store.add("test_file.lua", 3, "issue", "Missing error handling")
   store.add("test_file.lua", 7, "suggestion", "Use local variable")
 
-  local export = require("review.export")
+  local export = require("fathom.export")
   local md = export.generate_markdown()
 
   expect_match(md, "test_file.lua:3")

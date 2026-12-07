@@ -1,4 +1,4 @@
--- :Review branch reviews a branch against its base using the merge base, so
+-- :Fathom branch reviews a branch against its base using the merge base, so
 -- commits that only landed on the base don't show up.
 local H = dofile("tests/helpers.lua")
 local eq, expect_match, expect_no_match = H.eq, H.expect_match, H.expect_no_match
@@ -45,7 +45,7 @@ end
 local T = MiniTest.new_set({
   hooks = {
     pre_case = function()
-      vim.fn.delete(sandbox .. "/data/nvim/review", "rf") -- stored comments must not leak between cases
+      vim.fn.delete(sandbox .. "/data/nvim/fathom", "rf") -- stored comments must not leak between cases
       repo = make_branch_repo()
       E.restart(repo)
     end,
@@ -62,14 +62,14 @@ local T = MiniTest.new_set({
 })
 
 T["reviews the current branch against main using the merge base"] = function()
-  child.cmd("Review branch feature")
+  child.cmd("Fathom branch feature")
   E.wait_ready("api.lua")
   expect_match(explorer(), "api.lua", true)
   expect_no_match(explorer(), "main_only.lua", true)
 end
 
 T["picker lists the current branch first"] = function()
-  child.cmd("Review branch")
+  child.cmd("Fathom branch")
   E.wait_for([[vim.api.nvim_win_get_config(0).relative ~= ""]], "branch picker")
   expect_match(child.api.nvim_get_current_line(), "^feature %(current%)")
   child.type_keys("<CR>")
@@ -79,7 +79,7 @@ end
 
 T["uncommitted work on the current branch is included"] = function()
   vim.fn.writefile({ "return { dirty = true }" }, repo .. "/utils.lua")
-  child.cmd("Review branch feature")
+  child.cmd("Fathom branch feature")
   E.wait_ready("api.lua")
   expect_match(explorer(), "utils.lua", true)
 end
@@ -92,7 +92,7 @@ T["uncommitted work is included when the target is the current branch's upstream
   E.git(repo, "remote", "set-head", "origin", "main") -- the bare clone's HEAD was feature, and origin/HEAD is the default base
   E.git(repo, "branch", "-q", "--set-upstream-to=origin/feature")
   vim.fn.writefile({ "return { dirty = true }" }, repo .. "/utils.lua")
-  child.cmd("Review branch origin/feature")
+  child.cmd("Fathom branch origin/feature")
   E.wait_ready("api.lua")
   expect_match(explorer(), "utils.lua", true)
   vim.fn.delete(remote, "rf")
@@ -100,7 +100,7 @@ end
 
 T["reviews another branch without checking it out"] = function()
   E.git(repo, "checkout", "-q", "main")
-  child.cmd("Review branch feature")
+  child.cmd("Fathom branch feature")
   E.wait_ready("api.lua")
   expect_match(explorer(), "api.lua", true)
   expect_no_match(explorer(), "main_only.lua", true)
@@ -133,15 +133,15 @@ end
 
 T["diffs the merge base of the configured base and the working tree"] = function()
   child.lua(RECORD_CODEDIFF_ARGS)
-  child.cmd("Review branch feature")
+  child.cmd("Fathom branch feature")
   E.wait_ready("api.lua")
   eq(child.lua_get([[_G.CODEDIFF_ARGS]]), { "main..." })
 end
 
 T["branch.pick_base opens a second picker and uses its selected base"] = function()
-  child.lua([[require("review.config").setup({ branch = { pick_base = true } })]])
+  child.lua([[require("fathom.config").setup({ branch = { pick_base = true } })]])
   child.lua(RECORD_CODEDIFF_ARGS)
-  child.cmd("Review branch")
+  child.cmd("Fathom branch")
   E.wait_for([[vim.api.nvim_win_get_config(0).relative ~= ""]], "target branch picker")
   expect_match(child.api.nvim_get_current_line(), "^feature %(current%)")
 
@@ -156,9 +156,9 @@ end
 
 T["branch.pick_base can select a non-default base"] = function()
   E.git(repo, "branch", "-q", "develop", "main~1")
-  child.lua([[require("review.config").setup({ branch = { pick_base = true } })]])
+  child.lua([[require("fathom.config").setup({ branch = { pick_base = true } })]])
   child.lua(RECORD_CODEDIFF_ARGS)
-  child.cmd("Review branch")
+  child.cmd("Fathom branch")
   E.wait_for([[vim.api.nvim_win_get_config(0).relative ~= ""]], "target branch picker")
   child.type_keys("<CR>")
   wait_for_base_picker("^main")
@@ -184,9 +184,9 @@ T["branch.pick_base prefers a remote-only origin HEAD"] = function()
   E.git(repo, "remote", "add", "origin", remote)
   E.git(repo, "fetch", "-q", "origin")
   E.git(repo, "remote", "set-head", "origin", "trunk")
-  child.lua([[require("review.config").setup({ branch = { pick_base = true } })]])
+  child.lua([[require("fathom.config").setup({ branch = { pick_base = true } })]])
   child.lua(RECORD_CODEDIFF_ARGS)
-  child.cmd("Review branch")
+  child.cmd("Fathom branch")
   E.wait_for([[vim.api.nvim_win_get_config(0).relative ~= ""]], "target branch picker")
   child.type_keys("<CR>")
   wait_for_base_picker("^origin/trunk")
@@ -198,9 +198,9 @@ T["branch.pick_base prefers a remote-only origin HEAD"] = function()
 end
 
 T["cancelling the base picker does not open a review"] = function()
-  child.lua([[require("review.config").setup({ branch = { pick_base = true } })]])
+  child.lua([[require("fathom.config").setup({ branch = { pick_base = true } })]])
   child.lua(RECORD_CODEDIFF_ARGS)
-  child.cmd("Review branch")
+  child.cmd("Fathom branch")
   E.wait_for([[vim.api.nvim_win_get_config(0).relative ~= ""]], "target branch picker")
   child.type_keys("<CR>")
   wait_for_base_picker("^main")
@@ -213,9 +213,9 @@ end
 
 T["branch.pick_base works without a conventional default branch"] = function()
   E.git(repo, "branch", "-m", "main", "trunk")
-  child.lua([[require("review.config").setup({ branch = { pick_base = true } })]])
+  child.lua([[require("fathom.config").setup({ branch = { pick_base = true } })]])
   child.lua(RECORD_CODEDIFF_ARGS)
-  child.cmd("Review branch")
+  child.cmd("Fathom branch")
   E.wait_for([[vim.api.nvim_win_get_config(0).relative ~= ""]], "target branch picker")
   child.type_keys("<CR>")
   wait_for_base_picker("^trunk")
@@ -227,29 +227,29 @@ end
 
 T["honours branch.base from config"] = function()
   E.git(repo, "branch", "-q", "develop", "main~1")
-  child.lua([[require("review.config").setup({ branch = { base = "develop", pick_base = true } })]])
+  child.lua([[require("fathom.config").setup({ branch = { base = "develop", pick_base = true } })]])
   child.lua(RECORD_CODEDIFF_ARGS)
-  child.cmd("Review branch feature")
+  child.cmd("Fathom branch feature")
   E.wait_ready("api.lua")
   eq(child.lua_get([[_G.CODEDIFF_ARGS]]), { "develop..." })
 end
 
 T["warns about comments made on another branch"] = function()
-  child.cmd("Review branch feature")
+  child.cmd("Fathom branch feature")
   E.wait_ready("api.lua")
   child.type_keys("4G", "i")
   E.wait_for(E.IN_POPUP, "popup")
   child.type_keys("made on feature", "<C-s>")
-  E.wait_for([[require("review.store").count() == 1]], "comment stored")
+  E.wait_for([[require("fathom.store").count() == 1]], "comment stored")
   E.wait_for(E.BACK_IN_DIFF, "focus back in diff") -- stopinsert is deferred; don't type into the pane
-  child.lua([[require("review.config").get().export.clear_on_close = false]])
+  child.lua([[require("fathom.config").get().export.clear_on_close = false]])
   child.type_keys("q")
   E.wait_for([[vim.fn.tabpagenr("$") == 1]], "review closed")
-  eq(child.lua_get([[require("review.store").count()]]), 1)
+  eq(child.lua_get([[require("fathom.store").count()]]), 1)
 
   E.git(repo, "checkout", "-q", "main")
   vim.fn.writefile({ "-- edited on main", "return 'only on main'" }, repo .. "/main_only.lua") -- something to review on main
-  child.cmd("Review open")
+  child.cmd("Fathom open")
   E.wait_ready("main_only.lua")
   expect_match(child.lua_get([[vim.fn.execute("messages")]]), "1 from feature", true)
 end

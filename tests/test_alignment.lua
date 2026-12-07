@@ -1,9 +1,9 @@
 local H = dofile("tests/helpers.lua")
 local eq, neq = H.eq, H.neq
 
-local store = require("review.store")
-local marks = require("review.marks")
-local config = require("review.config")
+local store = require("fathom.store")
+local marks = require("fathom.marks")
+local config = require("fathom.config")
 
 local orig_buf, mod_buf
 local ns_padding
@@ -13,7 +13,7 @@ local T = MiniTest.new_set({
     pre_case = function()
       store.clear()
       config.setup()
-      ns_padding = vim.api.nvim_create_namespace("review_padding")
+      ns_padding = vim.api.nvim_create_namespace("fathom_padding")
 
       local lines = {
         "local M = {}",

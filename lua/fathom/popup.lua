@@ -1,8 +1,8 @@
 local M = {}
 
-local config = require("review.config")
+local config = require("fathom.config")
 
-local ns = vim.api.nvim_create_namespace("review_popup")
+local ns = vim.api.nvim_create_namespace("fathom_popup")
 local buffer_count = 0
 
 ---Centered over the diff panes in a codediff tab, else centered in the editor.
@@ -62,7 +62,7 @@ function M.open(initial_type, initial_text, callback)
   local ok_layout, Layout = pcall(require, "nui.layout")
 
   if not (ok_popup and ok_layout) then
-    vim.notify("nui.nvim is required for comment input", vim.log.levels.ERROR, { title = "review.nvim" })
+    vim.notify("nui.nvim is required for comment input", vim.log.levels.ERROR, { title = "fathom.nvim" })
     callback(nil, nil)
     return
   end
@@ -226,7 +226,7 @@ function M.open(initial_type, initial_text, callback)
   for _, au in ipairs(vim.api.nvim_get_autocmds({ event = "QuitPre", buffer = bufnr })) do
     vim.api.nvim_del_autocmd(au.id)
   end
-  vim.api.nvim_buf_set_name(bufnr, "review://comment/" .. buffer_count)
+  vim.api.nvim_buf_set_name(bufnr, "fathom://comment/" .. buffer_count)
   vim.bo[bufnr].modified = false
   vim.api.nvim_create_autocmd("BufWriteCmd", {
     buffer = bufnr,
