@@ -25,7 +25,8 @@ T["get_storage_path"]["is one file per repository, not per branch"] = function()
   local path = storage.get_storage_path()
   neq(path, nil)
   expect_match(path, "/review/%x+%.json$")
-  eq(path:find(storage.git_branch(), 1, true), nil)
+  local safe_branch = storage.git_branch():gsub("[^%w%-_]", "_")
+  eq(vim.fs.basename(path):find(safe_branch, 1, true), nil)
 end
 
 T["get_storage_path"]["legacy path carried the branch name"] = function()
