@@ -1,4 +1,4 @@
-.PHONY: test test-file test-e2e test-all bench deps demo
+.PHONY: test test-file test-e2e test-live test-all bench deps demo
 
 # Tests persist comments via stdpath("data"); point that at a scratch dir.
 TEST_HOME = $(CURDIR)/.tests
@@ -17,8 +17,15 @@ test-file: deps/mini.test
 test-e2e: deps
 	$(NVIM_TEST) -c "lua MiniTest.run({ collect = { find_files = function() return vim.fn.globpath('tests/e2e', 'test_*.lua', true, true) end } })"
 
+# Live tests against GitHub: open PRs and reviews in the sandbox repository
+# tjmisko/fathom-ops (needs gh auth). Opt-in; not part of test or test-all.
+# gh keeps its login under the real config dir, not the scratch one.
+test-live: deps/mini.test
+	GH_CONFIG_DIR="$${GH_CONFIG_DIR:-$${XDG_CONFIG_HOME:-$$HOME/.config}/gh}" \
+	$(NVIM_TEST) -c "lua MiniTest.run({ collect = { find_files = function() return vim.fn.globpath('tests/live', 'test_*.lua', true, true) end } })"
+
 test-all: deps
-	$(NVIM_TEST) -c "lua MiniTest.run()"
+	$(NVIM_TEST) -c "lua MiniTest.run({ collect = { find_files = function() return vim.tbl_filter(function(path) return not path:find('^tests/live/') end, vim.fn.globpath('tests', '**/test_*.lua', true, true)) end } })"
 
 # Time :Fathom to the diff on screen (cached and first open, gh hanging).
 # Prints the times and warns when the cached open is slow; never fails.
