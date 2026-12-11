@@ -1,4 +1,4 @@
-.PHONY: test test-file test-e2e test-all deps demo
+.PHONY: test test-file test-e2e test-all bench deps demo
 
 # Tests persist comments via stdpath("data"); point that at a scratch dir.
 TEST_HOME = $(CURDIR)/.tests
@@ -19,6 +19,11 @@ test-e2e: deps
 
 test-all: deps
 	$(NVIM_TEST) -c "lua MiniTest.run()"
+
+# Time :Fathom to the diff on screen (cached and first open, gh hanging).
+# Prints the times and warns when the cached open is slow; never fails.
+bench: deps
+	-$(NVIM_TEST) -c "lua dofile('bench/open.lua')" -c "qa!"
 
 DEPS = deps/mini.test deps/codediff.nvim deps/nui.nvim
 
