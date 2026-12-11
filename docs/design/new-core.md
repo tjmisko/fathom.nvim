@@ -21,7 +21,8 @@ Speed is the priority. GitHub is never on the path to seeing something.
 These hold everywhere; tests check them.
 
 1. **Opening never waits on GitHub when there is a cache.** The first open of
-   a PR never seen before waits only on `git fetch`.
+   a PR never seen before waits on `git fetch`, and at most about 300ms for
+   gh to name its branches.
 2. **Only you change your drafts.** A pull never touches them.
 3. **fathom only creates things on GitHub.** It never edits or deletes
    anything already there (v1).
@@ -191,7 +192,12 @@ scrolling list.
 - Enter sends. Each destination reports in the header: spinner, `✓`, or
   `✗` with the reason. On success it closes; on failure it stays, the
   destinations that succeeded switch off, and Enter retries the rest.
-- `q` pauses (drafts kept), `x` archives the drafts. Both only here.
+- `q` pauses (drafts kept), `x` archives the drafts. Both only here. `x` is
+  refused while a submit is recorded as interrupted, with a message saying to
+  resume or finish it first (archiving would strand fathom's pending review).
+- A draft GitHub keeps refusing (a reply to a deleted thread) stops the
+  submit with an error naming the draft and a key that moves it into the
+  review body.
 
 Defaults:
 
@@ -221,10 +227,13 @@ full height), same two-window frame.
   outdated.
 - `]n`/`[n` (fathom's existing keys) move between drafts and threads,
   across files.
-- `<leader>vt` opens the thread on the current line: its comments, `r`
-  replies (a draft, sent with the review), `e` edits your draft.
-- Open question: a float anchored to the line, or a split at the bottom that
-  follows `]n`. Prototype both.
+- `<leader>vt` opens the thread on the current line in a float anchored
+  under the line (prototype: `proto/thread.lua`): the thread's state in the
+  title, comments separated by a dashed rule, your draft labelled "draft,
+  sent with the review", resolved threads dimmed. Keys inside: `r` replies (a
+  reply draft, sent with the review), `e` edits your draft, `q` closes. While
+  it is open, `]n`/`[n` move it to the next or previous thread. Near the
+  bottom of the window it opens above the line instead.
 
 ### Keys
 
@@ -301,7 +310,22 @@ Each step is usable and tested on its own.
 Existing comments and paused reviews from the current fathom are not
 migrated; the new core starts clean and leaves the old files alone.
 
+### Submit edge cases (decided)
+
+- Comments on GitHub start with their type in bold (`**[ISSUE]**`), as in
+  the agent export; notes have no label. A FILE thread for a line outside
+  the diff starts with `path:line`.
+- When GitHub definitely refuses the create (for example, one pending review
+  per PR), fathom clears its "create sent" mark, so a retry never adopts a
+  pending review it did not make.
+- A submit that fails before anything is sent clears the submission record,
+  which unlocks the drafts.
+- When gh answers late and names a head branch that was not fetched, fathom
+  fetches it in the background.
+- "unpushed → body" marks show only when GitHub is on; a draft only partly on
+  unpushed lines goes to the body; matching against GitHub covers the first
+  100 threads and comments for now.
+
 ## Open questions
 
-- Thread view: float or bottom split (prototype both in step 5).
 - Whether `fathom prefetch` needs agent hooks, after measuring step 2.
