@@ -317,6 +317,10 @@ unit test checks the defaults against `$VIMRUNTIME/doc/index.txt` and
 `nvim --clean`. `K` stays LSP hover; `]f` (Vim's `gf`) and `<Tab>`
 (`CTRL-I`) are native, so they are not defaults.
 
+The diff buffers also carry codediff's own view keys, which fathom leaves to
+codediff's config: `q` (close the tab; the review ends without the finish
+screen, drafts kept), `t` (layout), `g?` (help), `]f`/`[f` and others.
+
 One flat `keymaps` table; every action takes a key, a list of keys, or
 `false`. Buffer-local in the review's diff buffers (and the file panel, for
 marks and file navigation), removed when the review closes.

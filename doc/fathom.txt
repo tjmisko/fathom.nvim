@@ -362,8 +362,11 @@ REVIEW BUFFERS                                       *fathom-keymaps-review*
     `next_hunk`           off            Next hunk                          |n|
     `prev_hunk`           off            Previous hunk                      |n|
 
-`]f` and `[f` (every file), `t` (layout) and `g?` (help) are codediff's own
-keys; set them in codediff's config. `]f` is also Vim's `gf`, and `<Tab>` is
+`]f` and `[f` (every file), `q` (close the review tab), `t` (layout) and
+`g?` (help) are codediff's own keys; set them in codediff's config. codediff's
+`q` ends the review without the finish screen; drafts are kept and the next
+open resumes them. Set codediff's `keymaps.view.quit` or `toggle_layout` to
+`false` to give `q` or `t` back to Vim. `]f` is also Vim's `gf`, and `<Tab>` is
 `CTRL-I`, so fathom does not use them by default; you may map them.
 
 POPUP                                                 *fathom-keymaps-popup*

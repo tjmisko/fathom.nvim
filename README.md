@@ -23,7 +23,7 @@ GitHub is never on the path to seeing something: a pull request you opened befor
 
 fathom is for reading work you did not write, mostly an agent's. When you see something wrong, fix it right there: the right side of the diff is the real file, so edit it and `:w`. Editing is part of reviewing. Nobody labored over the code, so fixing it on the spot is usually quicker than a comment and another round; leave comments for what the agent or a person should do or learn.
 
-fathom never takes over Vim's own keys. In the diff, `i` inserts, `d` deletes and `q` records a macro, as in any buffer; review actions are under `<leader>v`. Single-key shortcuts appear only in fathom's own windows, such as the finish screen.
+fathom never takes over Vim's own keys. In the diff, `i` inserts and `d` deletes, as in any buffer; review actions are under `<leader>v`. The diff itself is codediff's, and codediff keeps a few single keys there, such as `q` (close the review tab) and `t` (toggle the layout); turn them off in codediff's config if you want Vim's. Single-key shortcuts appear only in fathom's own windows, such as the finish screen.
 
 ## Requirements
 
@@ -211,7 +211,7 @@ The diff panes are the real files, always editable: fix a line while you read it
 | `<leader>vq` | Finish the review on the finish screen (as `:q`/`:wq` in the last review window) |
 | `<leader>v?` | fathom.nvim help |
 
-`t` and `g?` are codediff's (toggle the layout; its help). Every key is configurable: a key, a list of keys, or `false` (see [Configuration](#configuration)).
+`q`, `t` and `g?` in the diff are codediff's: `q` closes the review tab without the finish screen (drafts are kept and the next open resumes them), `t` toggles the layout, `g?` shows its help. Set codediff's `keymaps.view.quit` or `toggle_layout` to `false` to give `q` or `t` back to Vim. Every key is configurable: a key, a list of keys, or `false` (see [Configuration](#configuration)).
 
 The comment popup is a markdown buffer: `:w` keeps the text, `:wq` or `<C-s>` submits it, `q` or `Esc` (normal mode) cancels, `<Tab>`/`<S-Tab>` change the type.
 
