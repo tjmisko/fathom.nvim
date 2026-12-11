@@ -203,6 +203,60 @@ T["drafts"]["should refuse to move a draft to another commit or a bad anchor"] =
   eq(r.drafts[1].anchor.line, 1)
 end
 
+T["draft to body"] = MiniTest.new_set()
+
+T["draft to body"]["should append a draft to the body as path:line and drop it"] = function()
+  local r = pr_review()
+  r.body = "Summary."
+  assert(review.review_draft_add(r, { type = "issue", anchor = line_anchor(4, 6), body = "first\nsecond  " }))
+  local entry = assert(review.review_draft_to_body(r, "d1", nil, 300))
+  eq(entry, "- **[ISSUE]** `a.lua:4-6` - first\n  second")
+  eq(r.body, "Summary.\n\n" .. entry)
+  eq(r.drafts, {})
+  eq(r.updated, 300)
+end
+
+T["draft to body"]["should list a second moved draft right under the first"] = function()
+  local r = pr_review()
+  assert(review.review_draft_add(r, { anchor = line_anchor(1), body = "one" }))
+  assert(review.review_draft_add(r, { type = "question", anchor = { path = "b.lua" }, body = "two" }))
+  assert(review.review_draft_add(r, { reply_to = "PRRT_1", body = "three" }))
+  review.review_draft_to_body(r, "d1")
+  review.review_draft_to_body(r, "d2")
+  review.review_draft_to_body(r, "d3")
+  eq(r.body, "- **[NOTE]** `a.lua:1` - one\n- **[QUESTION]** `b.lua` - two\n- **[NOTE]** three")
+end
+
+T["draft to body"]["should name the commit of an outdated draft's lines"] = function()
+  local r = pr_review()
+  assert(review.review_draft_add(r, { anchor = line_anchor(2), body = "stale" }))
+  r.drafts[1].outdated = true
+  r.commit = "B0000000000"
+  assert(review.review_draft_add(r, { anchor = { commit = "B0000000000", path = "c.lua", side = "LEFT", line = 3 }, body = "fresh" }))
+  review.review_draft_to_body(r, "d1")
+  review.review_draft_to_body(r, "d2")
+  eq(r.body, "- **[NOTE]** `a.lua:2` at A - stale\n- **[NOTE]** `c.lua:~3` - fresh")
+end
+
+T["draft to body"]["should refuse while a submit is recorded unless GitHub refused the draft"] = function()
+  local r = pr_review()
+  assert(review.review_draft_add(r, { anchor = line_anchor(1), body = "one" }))
+  assert(review.review_submission_begin(r))
+  expect_match(select(2, review.review_draft_to_body(r, "d1")), "frozen")
+  assert(review.review_draft_to_body(r, "d1", { refused = true }))
+  eq(r.drafts, {})
+end
+
+T["draft to body"]["should refuse after the review was submitted and for a missing draft"] = function()
+  local r = pr_review()
+  assert(review.review_draft_add(r, { anchor = line_anchor(1), body = "one" }))
+  expect_match(select(2, review.review_draft_to_body(r, "d9")), "no draft")
+  assert(review.review_submission_begin(r))
+  assert(review.review_submission_finish(r, "PRR_1"))
+  expect_match(select(2, review.review_draft_to_body(r, "d1", { refused = true })), "submitted")
+  eq(#r.drafts, 1)
+end
+
 T["body and decision"] = MiniTest.new_set()
 
 T["body and decision"]["should set the body and decision"] = function()

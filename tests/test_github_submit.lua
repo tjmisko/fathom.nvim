@@ -20,6 +20,8 @@ local function fake_new()
     fail_bodies = {}, -- body -> message: that alias is refused
     refuse_event = {}, -- event -> message
     lose_answer = {}, -- kind -> true: apply the request, answer as if the process died
+    refuse_create = nil, -- message: GitHub answers the create with this error and makes nothing
+    refuse_create_whole = nil, -- message: GitHub refuses the whole create request (no data)
     next_id = 1,
   }
 end
@@ -116,6 +118,12 @@ local function handle_check(variables)
 end
 
 local function handle_create(query, variables)
+  if fake.refuse_create then
+    return answer({ addPullRequestReview = vim.NIL }, { { path = { "addPullRequestReview" }, message = fake.refuse_create } })
+  end
+  if fake.refuse_create_whole then
+    return { code = 1, stdout = vim.json.encode({ errors = { { message = fake.refuse_create_whole } } }), stderr = "" }
+  end
   for _, review in ipairs(fake.reviews) do
     if review.state == "PENDING" and review.viewer then
       return answer({ addPullRequestReview = vim.NIL }, {
@@ -209,7 +217,7 @@ local function await(fn)
     return done
   end, 5)
   assert(done, "callback never called")
-  return unpack(results, 1, 2)
+  return unpack(results, 1, 3)
 end
 
 local function plan_new(overrides)
@@ -249,12 +257,12 @@ local function submit(plan, opts)
       on_review_id = function(id)
         record.review_id = id
       end,
-    }, nil, function(err, result)
+    }, nil, function(err, result, failure)
       if not err then
         record.submitting = false
         record.done = true
       end
-      cb(err, result)
+      cb(err, result, failure)
     end)
     -- Recorded as submitting before the first request.
     record.submitting = true
@@ -548,6 +556,59 @@ T["partial failure"]["should surface GitHub refusing the event and submit later 
   eq(#fake.reviews, 1)
   eq(fake.reviews[1].state, "COMMENTED")
   eq(#comment_bodies(fake.reviews[1]), 3)
+end
+
+T["partial failure"]["should name each draft GitHub refused by its id when an alias fails with an error"] = function()
+  local plan = plan_new({
+    files = { { key = "d3", path = "b.lua", body = "whole file" }, { key = "d4", path = "c.lua", body = "gone" } },
+    replies = {},
+  })
+  fake.fail_bodies["gone"] = "Could not resolve to a node with the global id"
+  local err, _, failure = submit(plan)
+  expect_match(err, "did not post")
+  eq(failure, { refused = { d4 = "Could not resolve to a node with the global id" } })
+end
+
+T["partial failure"]["should name no refused draft when an alias comes back empty without an error"] = function()
+  local plan = plan_new({ files = { { key = "d3", path = "b.lua", body = "whole file" } } })
+  local real = runner
+  github.runner_set(function(cmd, opts, on_exit)
+    if command_parse(cmd):find("subjectType:FILE", 1, true) then
+      on_exit({ code = 0, stdout = vim.json.encode({ data = { f1 = vim.NIL } }), stderr = "" })
+      return
+    end
+    return real(cmd, opts, on_exit)
+  end)
+  local err, _, failure = submit(plan)
+  expect_match(err, "b.lua %(no answer%)")
+  eq(failure, nil)
+end
+
+T["partial failure"]["should report the create as refused when GitHub answers it with an error"] = function()
+  fake.refuse_create = "User can only have one pending review per pull request"
+  local err, _, failure = submit(plan_new())
+  expect_match(err, "one pending review")
+  eq(failure, { create_refused = true })
+  eq(record.create_sent, true)
+  eq(#fake.reviews, 0)
+end
+
+T["partial failure"]["should report the create as refused when GitHub refuses the whole request"] = function()
+  fake.refuse_create_whole = "Variable $commit of type GitObjectID! was provided invalid value"
+  local err, _, failure = submit(plan_new())
+  expect_match(err, "could not create the review: GitHub: Variable")
+  eq(failure, { create_refused = true })
+end
+
+T["partial failure"]["should not report the create as refused when its answer is lost"] = function()
+  fake.lose_answer.create = true
+  local err, _, failure = submit(plan_new())
+  expect_match(err, "could not create the review")
+  eq(failure, nil)
+  -- It landed: the retry adopts it, as the create was recorded as sent.
+  err = submit(plan_new())
+  eq(err, nil)
+  eq(#fake.reviews, 1)
 end
 
 T["partial failure"]["should report a check that fails without sending anything"] = function()

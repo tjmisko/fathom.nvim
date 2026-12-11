@@ -176,14 +176,17 @@ end
 ---mutations). `callback(nil, data, field_errors)` with whatever data came
 ---back and each failed field's message by alias; an error only when there is
 ---no data at all (the process failed, or GitHub refused the whole request).
+---`answered` is true when GitHub's answer was read (so a refusal is
+---definite); false when the process failed or its output was unreadable, and
+---the request may or may not have reached GitHub.
 ---@param query string
 ---@param variables table<string, string|number|boolean>
 ---@param opts fathom.GithubOpts|nil
----@param callback fun(err: string|nil, data: table|nil, field_errors: table<string, string>|nil)
+---@param callback fun(err: string|nil, data: table|nil, field_errors: table<string, string>|nil, answered: boolean)
 function M.graphql_partial(query, variables, opts, callback)
   graphql_response(query, variables, opts, function(err, response)
     if err then
-      callback(err)
+      callback(err, nil, nil, false)
       return
     end
     ---@cast response table
@@ -200,10 +203,10 @@ function M.graphql_partial(query, variables, opts, callback)
     end
     if type(response.data) ~= "table" then
       local reason = #general > 0 and table.concat(general, "; ") or graphql_errors_describe(response.errors)
-      callback("GitHub: " .. (reason or "no data in the answer"))
+      callback("GitHub: " .. (reason or "no data in the answer"), nil, nil, true)
       return
     end
-    callback(nil, response.data, field_errors)
+    callback(nil, response.data, field_errors, true)
   end)
 end
 
@@ -745,6 +748,10 @@ end
 ---@field on_create_sent (fun(): boolean|nil, string|nil)|nil runs just before the create is sent; record it here, and return nil and a reason to stop without sending
 ---@field on_review_id fun(review_id: string)|nil runs as soon as fathom's pending review is known, before any further request; record it here
 
+---@class fathom.SubmitFailure
+---@field create_refused boolean|nil GitHub answered the create and refused it: no review was made, so the "create sent" mark can be cleared
+---@field refused table<string, string>|nil drafts GitHub answered and refused, by draft id (plan key), with its reason
+
 ---@class fathom.SubmitResult
 ---@field review_id string
 ---@field already boolean the review was submitted before this call (an interrupted submit that landed)
@@ -774,12 +781,13 @@ local function review_id_of(data, field)
 end
 
 ---Submit a review (see the section comment). `callback(nil, result)` once it
----is submitted, or was already; an error naming what failed otherwise. A
----failure after the pending review exists leaves it on GitHub, recorded
----through `on_review_id`; calling again with that id resumes it.
+---is submitted, or was already; an error naming what failed otherwise, with
+---a `failure` saying what GitHub definitely refused when it did. A failure
+---after the pending review exists leaves it on GitHub, recorded through
+---`on_review_id`; calling again with that id resumes it.
 ---@param request fathom.SubmitRequest
 ---@param opts fathom.GithubOpts|nil
----@param callback fun(err: string|nil, result: fathom.SubmitResult|nil)
+---@param callback fun(err: string|nil, result: fathom.SubmitResult|nil, failure: fathom.SubmitFailure|nil)
 function M.submit(request, opts, callback)
   local function fail_soon(message)
     vim.schedule(function()
@@ -849,21 +857,24 @@ function M.submit(request, opts, callback)
         return
       end
       local failed = {}
+      local refused = {}
       for _, alias in ipairs(mutation.order) do
         local payload = data[alias]
         local ok = type(payload) == "table" and (type(payload.thread) == "table" or type(payload.comment) == "table")
         if not ok then
           local entry = mutation.aliases[alias]
           table.insert(failed, string.format("%s (%s)", entry_describe(entry), field_errors[alias] or "no answer"))
+          if field_errors[alias] and type(entry.item.key) == "string" then
+            refused[entry.item.key] = field_errors[alias]
+          end
         end
       end
       if #failed > 0 then
-        callback(string.format(
-          "%d of %d comments did not post: %s; Enter retries only those",
-          #failed,
-          #mutation.order,
-          table.concat(failed, "; ")
-        ))
+        callback(
+          string.format("%d of %d comments did not post: %s; Enter retries only those", #failed, #mutation.order, table.concat(failed, "; ")),
+          nil,
+          next(refused) and { refused = refused } or nil
+        )
         return
       end
       finish(review_id)
@@ -883,14 +894,18 @@ function M.submit(request, opts, callback)
     create_sent = true
     local query, variables = M.submit_create_mutation(pr_id, plan.commit, plan.threads)
     requests = requests + 1
-    M.graphql_partial(query, variables, opts, function(err, data, field_errors)
+    M.graphql_partial(query, variables, opts, function(err, data, field_errors, answered)
+      -- GitHub answered and made no review (e.g. one pending review per PR):
+      -- a definite refusal, so no pending review can be from this create.
+      -- A process that failed may still have reached GitHub: not definite.
       if err then
-        callback("could not create the review: " .. err)
+        callback("could not create the review: " .. err, nil, answered and { create_refused = true } or nil)
         return
       end
       local review_id = review_id_of(data, "addPullRequestReview")
       if not review_id then
-        callback("GitHub did not create the review: " .. (field_errors.addPullRequestReview or "no answer"))
+        local refusal = field_errors.addPullRequestReview
+        callback("GitHub did not create the review: " .. (refusal or "no answer"), nil, refusal and { create_refused = true } or nil)
         return
       end
       record(review_id)

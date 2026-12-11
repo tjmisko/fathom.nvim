@@ -74,6 +74,7 @@ M.DESTINATIONS = {
 ---@field failed { verbs: string[], errors: string[] }|nil after a failed send
 ---@field prompt_written boolean the export is in the prompt; quit after the round
 ---@field unpushed fathom.FinishUnpushed|nil the review's commit has commits the PR head on GitHub does not
+---@field refused table<string, string>|nil drafts GitHub refused on the last try, by id, with its reason
 
 ---@class fathom.FinishUnpushed
 ---@field count integer commits on the review's commit that the PR head does not have
@@ -312,6 +313,7 @@ function M.state_send_begin(state)
     return nil, blocked
   end
   state.failed = nil
+  state.refused = nil
   state.sending = {}
   for _, destination in ipairs(M.state_destinations(state)) do
     table.insert(state.sending, { id = destination.id, status = "busy" })
@@ -368,6 +370,133 @@ function M.state_send_settle(state, id, err)
   state.sending = nil
   state.failed = { verbs = verbs, errors = errors }
   return "failed"
+end
+
+---The first draft GitHub refused on the last try, in list order.
+---@param state fathom.FinishState
+---@return fathom.Draft|nil
+---@return integer|nil index
+function M.state_refused_first(state)
+  if not state.refused then
+    return nil
+  end
+  for index, draft in ipairs(state.review.drafts) do
+    if state.refused[draft.id] then
+      return draft, index
+    end
+  end
+  return nil
+end
+
+---The draft `b` moves into the review body: the one under the cursor, unless
+---a submit is interrupted and GitHub did not refuse it; then the first one
+---GitHub refused.
+---@param state fathom.FinishState
+---@return fathom.Draft|nil
+function M.state_body_target(state)
+  local draft = state.review.drafts[state.cursor]
+  local refused = state.refused or {}
+  if draft and (not M.state_submit_interrupted(state) or refused[draft.id]) then
+    return draft
+  end
+  return (M.state_refused_first(state))
+end
+
+---Take a draft out of the list after it was moved or deleted: the cursor
+---stays in range and the expanded rows reset.
+---@param state fathom.FinishState
+---@param id string
+local function state_draft_forget(state, id)
+  if state.refused then
+    state.refused[id] = nil
+    if not next(state.refused) then
+      state.refused = nil
+    end
+  end
+  state.expanded = {}
+  state.cursor = math.max(0, math.min(state.cursor, #state.review.drafts))
+end
+
+---Move a draft into the review body (b). Refused while sending, and while a
+---submit is interrupted unless GitHub refused this draft (it was never
+---posted). The caller drops it from the comment store when it came from
+---there.
+---@param state fathom.FinishState
+---@param id string
+---@return fathom.Draft|nil draft the draft that moved
+---@return string|nil err
+function M.state_draft_body_move(state, id)
+  if state.sending then
+    return nil, "sending"
+  end
+  local draft = core_review.review_draft_find(state.review, id)
+  if not draft then
+    return nil, "no draft " .. tostring(id)
+  end
+  local refused = state.refused ~= nil and state.refused[id] ~= nil
+  local entry, err = core_review.review_draft_to_body(state.review, id, { refused = refused })
+  if not entry then
+    return nil, err
+  end
+  state_draft_forget(state, id)
+  return draft
+end
+
+---Delete a draft (D). Refused while sending or while a submit is recorded.
+---@param state fathom.FinishState
+---@param id string
+---@return fathom.Draft|nil draft the deleted draft
+---@return string|nil err
+function M.state_draft_delete(state, id)
+  if state.sending then
+    return nil, "sending"
+  end
+  local draft = core_review.review_draft_find(state.review, id)
+  if not draft then
+    return nil, "no draft " .. tostring(id)
+  end
+  local ok, err = core_review.review_draft_delete(state.review, id)
+  if not ok then
+    return nil, err
+  end
+  state_draft_forget(state, id)
+  return draft
+end
+
+---Why `x` cannot archive now; nil when it can. Archiving while a submit is
+---interrupted would strand fathom's pending review on GitHub.
+---@param state fathom.FinishState
+---@return string|nil
+function M.state_archive_blocker(state)
+  if state.sending then
+    return "sending"
+  end
+  if M.state_submit_interrupted(state) then
+    return "A submit to GitHub was interrupted: resume it (Enter) or finish it on GitHub before archiving"
+  end
+  return nil
+end
+
+---A submit that failed: forget a create GitHub definitely refused, and the
+---whole submission record when nothing reached GitHub (no review id, no
+---create sent), which unlocks the drafts. Remembers the drafts GitHub
+---refused. Returns true when the submission record changed.
+---@param state fathom.FinishState
+---@param failure fathom.SubmitFailure|nil
+---@return boolean changed
+function M.state_submit_failed(state, failure)
+  state.refused = failure and failure.refused and next(failure.refused) and vim.deepcopy(failure.refused) or nil
+  local submission = state.review.submission
+  if type(submission) ~= "table" or submission.state ~= "submitting" then
+    return false
+  end
+  if failure and failure.create_refused then
+    submission.create_sent = nil
+  end
+  if not submission.review_id and not submission.create_sent then
+    core_review.review_submission_clear(state.review)
+  end
+  return true
 end
 
 ---Copy markdown to the + register and check it landed. Without a provider
@@ -585,6 +714,21 @@ local function line_first(text)
   return (vim.trim(text):match("^[^\n]*") or "")
 end
 
+---"issue a.lua:4", "note reply", for a status line.
+---@param draft fathom.Draft
+---@return string
+local function draft_describe(draft)
+  local anchor = draft.anchor
+  if draft.reply_to and not anchor then
+    return draft.type .. " reply"
+  end
+  if not anchor then
+    return draft.type
+  end
+  local range = range_text(draft)
+  return string.format("%s %s%s", draft.type, anchor.path, range == "file" and "" or (":" .. range))
+end
+
 ---@param state fathom.FinishState
 ---@param canvas fathom.Canvas
 ---@param frame_count integer
@@ -611,12 +755,18 @@ local function status_line(state, canvas, frame_count)
   end
   if state.failed then
     local reason = table.concat(state.failed.errors, "; "):gsub("%s*\n%s*", " ")
-    return canvas.line({
+    local chunks = {
       pad,
       { "⏎", "FathomKey" },
       { "  Retry: " .. table.concat(state.failed.verbs, ", "), "FathomError" },
-      { "  ✗ " .. reason, "FathomMuted" },
-    })
+    }
+    local refused = M.state_refused_first(state)
+    if refused then
+      table.insert(chunks, { "  b", "FathomKey" })
+      table.insert(chunks, { " moves " .. draft_describe(refused) .. " to the body", "FathomAction" })
+    end
+    table.insert(chunks, { "  ✗ " .. reason, "FathomMuted" })
+    return canvas.line(chunks)
   end
   local blocked = M.state_blocker(state)
   if blocked then
@@ -758,6 +908,9 @@ function M.render_list(state, width, code_read)
     local range = range_text(draft)
     -- Lines only in unpushed commits: GitHub gets this draft in the body.
     local moved = M.state_draft_to_body(state, draft) and (BODY_MARK .. "  ") or ""
+    if state.refused and state.refused[draft.id] then
+      moved = "refused  " .. moved
+    end
     local path = draft.anchor and draft.anchor.path or ""
     path = path_fit(path, math.max(1, width - PAD - TEXT_COL - frame.text_width(range) - frame.text_width(moved) - 2))
     local dir, base = path:match("^(.-)([^/]*)$")
@@ -1071,8 +1224,11 @@ local function github_send(screen, callback)
         core_review.review_submission_review_id_set(review, review_id)
         review_save(screen)
       end,
-    }, nil, function(err, result)
+    }, nil, function(err, result, failure)
       if err then
+        if M.state_submit_failed(state, failure) then
+          review_save(screen)
+        end
         callback(err)
         return
       end
@@ -1280,8 +1436,45 @@ local function keys_setup(screen)
     close(screen)
     session_pause(screen.session)
   end)
+  map("b", function()
+    local draft = M.state_body_target(state)
+    if not draft then
+      return
+    end
+    local moved, err = M.state_draft_body_move(state, draft.id)
+    if not moved then
+      notify("Could not move the draft into the body: " .. tostring(err), vim.log.levels.WARN)
+      return
+    end
+    if moved.store_id then
+      require("fathom.store").delete(moved.store_id)
+    end
+    review_save(screen)
+    draw(screen)
+  end)
+  map("D", function()
+    local draft = state.review.drafts[state.cursor]
+    if not draft then
+      return
+    end
+    local deleted, err = M.state_draft_delete(state, draft.id)
+    if not deleted then
+      notify("Could not delete the draft: " .. tostring(err), vim.log.levels.WARN)
+      return
+    end
+    if deleted.store_id then
+      require("fathom.store").delete(deleted.store_id)
+    end
+    review_save(screen)
+    draw(screen)
+  end)
   map("x", function()
     if state.sending then
+      return
+    end
+    local blocked = M.state_archive_blocker(state)
+    if blocked then
+      notify(blocked, vim.log.levels.WARN)
       return
     end
     local count = #state.review.drafts

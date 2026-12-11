@@ -231,6 +231,115 @@ T["send"]["should clear a failure when a destination is toggled"] = function()
   eq(state.failed, nil)
 end
 
+T["submit decisions"] = MiniTest.new_set()
+
+local DECISIONS_INFO = { number = 18, title = "T", repo = "o/r", commit = "a1b2c3d4e5", branch = "feat/bg" }
+
+local function interrupted(state, fields)
+  state.review.submission = vim.tbl_extend("force", { state = "submitting", commit = "A", at = 1 }, fields or {})
+end
+
+T["submit decisions"]["should refuse x while a submit is recorded as interrupted"] = function()
+  local state = state_with({ drafts = 1 })
+  eq(finish.state_archive_blocker(state), nil)
+  interrupted(state, { review_id = "PRR_1" })
+  expect_match(finish.state_archive_blocker(state), "resume it %(Enter%) or finish it")
+  state.review.submission.state = "done"
+  eq(finish.state_archive_blocker(state), nil)
+end
+
+T["submit decisions"]["should clear the create mark and the record when GitHub definitely refused the create"] = function()
+  local state = state_with({ drafts = 1 })
+  interrupted(state, { create_sent = true })
+  eq(finish.state_submit_failed(state, { create_refused = true }), true)
+  eq(state.review.submission, nil)
+  -- The drafts are unlocked again.
+  assert(core_review.review_draft_edit(state.review, "d1", { body = "changed" }))
+end
+
+T["submit decisions"]["should clear the record when a submit failed before anything was sent"] = function()
+  local state = state_with({ drafts = 1 })
+  interrupted(state)
+  eq(finish.state_submit_failed(state, nil), true)
+  eq(state.review.submission, nil)
+end
+
+T["submit decisions"]["should keep the record when the create may have reached GitHub"] = function()
+  local state = state_with({ drafts = 1 })
+  interrupted(state, { create_sent = true })
+  finish.state_submit_failed(state, nil)
+  eq(state.review.submission.create_sent, true)
+end
+
+T["submit decisions"]["should keep the record when fathom's pending review exists"] = function()
+  local state = state_with({ drafts = 1 })
+  interrupted(state, { review_id = "PRR_1", create_sent = true })
+  finish.state_submit_failed(state, { create_refused = true })
+  eq(state.review.submission.review_id, "PRR_1")
+  eq(state.review.submission.state, "submitting")
+end
+
+T["submit decisions"]["should leave a done or missing record alone"] = function()
+  local state = state_with({ drafts = 1 })
+  eq(finish.state_submit_failed(state, { create_refused = true }), false)
+  state.review.submission = { state = "done", commit = "A", at = 1 }
+  eq(finish.state_submit_failed(state, nil), false)
+  eq(state.review.submission.state, "done")
+end
+
+T["submit decisions"]["should name a refused draft and the key that moves it into the body"] = function()
+  local state = state_with({ drafts = 2 })
+  interrupted(state, { review_id = "PRR_1" })
+  assert(finish.state_send_begin(state))
+  finish.state_submit_failed(state, { refused = { d2 = "Could not resolve to a node" } })
+  finish.state_send_settle(state, "github", "1 of 1 comments did not post")
+  local line = finish.render_header(state, DECISIONS_INFO, 120).lines[5]
+  expect_match(line, "Retry: comment on GitHub", true)
+  expect_match(line, "b moves issue a.lua:2 to the body", true)
+  local list = finish.render_list(state, 84)
+  expect_match(list.lines[list.items[2] + 1], "refused", true)
+  expect_no_match(list.lines[list.items[1] + 1], "refused", true)
+end
+
+T["submit decisions"]["should move only a refused draft into the body while a submit is interrupted"] = function()
+  local state = state_with({ drafts = 2, body = "Summary." })
+  interrupted(state, { review_id = "PRR_1" })
+  state.refused = { d2 = "gone" }
+  state.cursor = 1
+  -- The cursor is on a draft GitHub took: b goes to the refused one instead.
+  eq(finish.state_body_target(state).id, "d2")
+  expect_match(select(2, finish.state_draft_body_move(state, "d1")), "frozen")
+  local moved = assert(finish.state_draft_body_move(state, "d2"))
+  eq(moved.id, "d2")
+  eq(vim.tbl_map(function(d) return d.id end, state.review.drafts), { "d1" })
+  eq(state.review.body, "Summary.\n\n- **[ISSUE]** `a.lua:2` - Draft 2")
+  eq(state.refused, nil)
+  eq(finish.state_body_target(state), nil)
+end
+
+T["submit decisions"]["should move the draft under the cursor into the body when nothing is being submitted"] = function()
+  local state = state_with({ drafts = 3 })
+  state.cursor = 3
+  eq(finish.state_body_target(state).id, "d3")
+  assert(finish.state_draft_body_move(state, "d3"))
+  eq(state.cursor, 2)
+  assert(finish.state_draft_body_move(state, "d1"))
+  eq(state.review.body, "- **[ISSUE]** `a.lua:3` - Draft 3\n- **[ISSUE]** `a.lua:1` - Draft 1")
+  expect_match(select(2, finish.state_draft_body_move(state, "d9")), "no draft")
+end
+
+T["submit decisions"]["should delete a draft only when nothing is being submitted"] = function()
+  local state = state_with({ drafts = 2 })
+  state.cursor = 2
+  assert(finish.state_draft_delete(state, "d2"))
+  eq(state.cursor, 1)
+  interrupted(state)
+  expect_match(select(2, finish.state_draft_delete(state, "d1")), "frozen")
+  state.review.submission = nil
+  assert(finish.state_send_begin(state))
+  eq(select(2, finish.state_draft_delete(state, "d1")), "sending")
+end
+
 T["clipboard"] = MiniTest.new_set()
 
 T["clipboard"]["should copy and report no error when a provider is present"] = function()

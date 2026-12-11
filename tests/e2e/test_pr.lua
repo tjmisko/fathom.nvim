@@ -47,6 +47,7 @@ case "$1 $2" in
         echo '{"data":{"addPullRequestReview":{"pullRequestReview":{"id":"PRR_7"}}}}' ;;
       *"comments(first:1)"*)
         echo "$*" >> "$dir/check.log"
+        [ -f "$dir/check.fail" ] && { echo "gh: offline" >&2; exit 1; }
         pending='[]'; ours='null'
         [ -f "$dir/review.pending" ] && { pending="[${review/STATE/PENDING}]"; ours="${review/STATE/PENDING}"; }
         [ -f "$dir/review.submitted" ] && ours="${review/STATE/COMMENTED}"
@@ -1050,6 +1051,36 @@ T["finish"]["should resume an interrupted submit after reopening without creatin
   eq(log_count("submit.log"), 2)
   -- The second check asked for the recorded review.
   expect_match(log_read("check.log"), "review=PRR_7", true)
+end
+
+T["finish"]["should refuse to archive while a submit is interrupted"] = function()
+  vim.fn.writefile({}, T_DIR .. "/submit.fail")
+  start()
+  open_review()
+  child.lua([[require("fathom.store").add("a.txt", 1, "note", "keep me")]])
+  finish_screen()
+  child.type_keys("<CR>")
+  finish_wait_text("Retry: comment on GitHub", "the retry line")
+  child.type_keys("x")
+  expect_match(notes(), "resume it %(Enter%) or finish it on GitHub before archiving")
+  eq(child.lua_get(ON_FINISH), true)
+  eq(child.lua_get([[require("fathom.store").count()]]), 1)
+end
+
+T["finish"]["should unlock the drafts when the submit failed before anything was sent"] = function()
+  vim.fn.writefile({}, T_DIR .. "/check.fail")
+  start()
+  open_review()
+  child.lua([[require("fathom.store").add("a.txt", 1, "note", "never sent")]])
+  finish_screen()
+  child.type_keys("<CR>")
+  finish_wait_text("Retry: comment on GitHub", "the retry line")
+  local saved = child.lua_get([[require("fathom.core.review").review_load_pr(...)]], { slug(), 7 })
+  eq(saved.submission, nil)
+  expect_no_match(finish_text(), "resumes the interrupted submit", true)
+  -- Not interrupted, so x archives.
+  child.type_keys("x")
+  E.wait_for(NO_SESSION, "the review to end")
 end
 
 T["finish"]["should retry only the destinations that failed"] = function()

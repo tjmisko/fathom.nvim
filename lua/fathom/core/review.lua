@@ -527,19 +527,61 @@ local function draft_text(draft)
 end
 
 ---A draft appended to the review body: "- **[ISSUE]** `a.lua:4` - text",
----later lines indented under it.
+---later lines indented under it; "- **[ISSUE]** text" without an anchor.
 ---@param draft fathom.Draft
----@param anchor fathom.Anchor
+---@param anchor fathom.Anchor|nil
+---@param commit string|nil named after the location, for lines on another commit
 ---@return string
-local function body_entry(draft, anchor)
+local function body_entry(draft, anchor, commit)
   local lines = vim.split(vim.trim(draft.body or ""), "\n", { plain = true })
   local label = string.format("**[%s]** ", draft.type:upper())
-  local out = { string.format("- %s`%s` - %s", label, anchor_location(anchor), lines[1] or "") }
+  local location = ""
+  if anchor then
+    location = string.format("`%s`%s - ", anchor_location(anchor), commit and (" at " .. commit:sub(1, 7)) or "")
+  end
+  local out = { string.format("- %s%s%s", label, location, lines[1] or "") }
   for i = 2, #lines do
     local line = lines[i]:gsub("%s+$", "")
     table.insert(out, line == "" and "" or ("  " .. line))
   end
   return table.concat(out, "\n")
+end
+
+---Move a draft into the review body as a note, "- **[ISSUE]** `a.lua:4` -
+---text", and drop it from the drafts. An outdated draft's note names the
+---commit its lines are on. While a submit is recorded as interrupted only a
+---draft GitHub refused may move (`opts.refused`): it was never posted, and
+---the body goes out only with the last request.
+---@param review fathom.Review
+---@param id string
+---@param opts { refused: boolean|nil }|nil
+---@param now integer|nil
+---@return string|nil entry the text added to the body
+---@return string|nil err
+function M.review_draft_to_body(review, id, opts, now)
+  local submission = review.submission
+  if submission and submission.state == "done" then
+    return nil, "the review was submitted; it is frozen"
+  end
+  if submission and not (opts and opts.refused) then
+    return nil, "the review is being submitted; drafts are frozen"
+  end
+  local draft, index = M.review_draft_find(review, id)
+  if not draft then
+    return nil, "no draft " .. tostring(id)
+  end
+  local stale = draft.outdated or (draft.anchor and draft.anchor.commit ~= review.commit)
+  local entry = body_entry(draft, draft.anchor, stale and draft.anchor and draft.anchor.commit or nil)
+  local body = vim.trim(review.body or "")
+  if body == "" then
+    review.body = entry
+  else
+    local last = body:match("([^\n]*)$") or ""
+    review.body = body .. (last:match("^%- ") and "\n" or "\n\n") .. entry
+  end
+  table.remove(review.drafts, index)
+  review.updated = time_now(now)
+  return entry
 end
 
 ---Where every draft goes on GitHub (submit step 1), checked locally against
