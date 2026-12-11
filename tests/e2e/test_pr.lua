@@ -453,6 +453,27 @@ T["open fast"]["should open a pr never seen before while gh hangs, waiting only 
   eq(child.lua_get([[require("fathom.pr").session.title]]), "")
 end
 
+T["open fast"]["should fetch the head branch gh names late and make the pr-n branch track it"] = function()
+  E.git(repo, "worktree", "remove", agent)
+  E.git(repo, "branch", "-q", "-D", "feature")
+  E.git(repo, "update-ref", "-d", "refs/remotes/origin/feature")
+  vim.fn.writefile({}, T_DIR .. "/graphql.slow")
+  start()
+  open_review()
+  local wt = T_DIR .. "/repo-pr-7"
+  eq(child.fn.getcwd(), wt)
+  E.wait_for(string.format([[vim.trim(vim.fn.system({ "git", "-C", %q, "rev-parse", "--abbrev-ref", "pr-7@{upstream}" })) == "origin/feature"]], wt), "pr-7 to track origin/feature", 10000)
+  eq(remote_ref_exists("feature"), true)
+end
+
+T["open fast"]["should leave a branch that already tracks something alone when gh names the head"] = function()
+  start()
+  open_review()
+  E.wait_for([[require("fathom.pr").session.head_fetch_started == true]], "the head check")
+  child.lua([[vim.wait(300)]])
+  eq(vim.trim(E.git(agent, "rev-parse", "--abbrev-ref", "feature@{upstream}")), "origin/feature")
+end
+
 T["open fast"]["should fetch only the pr head and the default branch, never every branch, when gh does not answer in time"] = function()
   E.git(origin, "branch", "unrelated", "main")
   gh_hang()

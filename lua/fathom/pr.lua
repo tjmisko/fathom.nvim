@@ -49,6 +49,7 @@ end
 ---@field pr_oid_remote string|nil a newer PR head found by the background fetch
 ---@field refresh_error string|nil why the last refresh from GitHub failed
 ---@field fetch_error string|nil why the background fetch failed
+---@field head_fetch_started boolean|nil the head branch gh named has been looked for (see _head_fetch_apply)
 
 ---@type FathomPrSession|nil
 M.session = nil
@@ -1310,6 +1311,7 @@ function M._refresh_apply(session, refresh)
     focus.set(focus.parse_body(snapshot.body))
   end
   local repo = session.repo
+  M._head_fetch_apply(session, snapshot)
   local base = repo.remote .. "/" .. snapshot.base
   if snapshot.base == "" or base == session.base then
     return
@@ -1326,6 +1328,60 @@ function M._refresh_apply(session, refresh)
       return
     end
     M.reset_view()
+  end)
+end
+
+---A head branch gh named after the open (a late answer on a first open) that
+---was not fetched: fetch it in the background, and when the worktree's
+---branch tracks nothing or only the PR ref (created as pr-<n> for want of a
+---name, or before the head branch was here), make it track the head branch. A fork's branch
+---is not on the remote; the glob refspec then matches nothing and nothing
+---changes. Runs once per session.
+---@param session FathomPrSession
+---@param snapshot fathom.Cache
+function M._head_fetch_apply(session, snapshot)
+  local head = type(snapshot.head) == "string" and snapshot.head or ""
+  if head == "" or head == snapshot.base or session.head_fetch_started then
+    return
+  end
+  session.head_fetch_started = true
+  local repo = session.repo
+  local tracking = repo.remote .. "/" .. head
+  local function upstream_set()
+    git.rev_parse(repo.root, tracking, function(err)
+      if err or M.session ~= session then
+        return
+      end
+      local branch = session.head
+      git.git_run(session.worktree, { "rev-parse", "--abbrev-ref", branch .. "@{upstream}" }, nil, function(no_upstream, stdout)
+        local upstream = vim.trim(stdout or "")
+        local pr_ref = repo.remote .. "/pr/" .. session.number
+        if M.session ~= session or (not no_upstream and upstream ~= pr_ref) then
+          return
+        end
+        git.git_run(session.worktree, { "branch", "--quiet", "--set-upstream-to=" .. tracking, branch }, nil, function() end)
+      end)
+    end)
+  end
+  git.rev_parse(repo.root, tracking, function(missing)
+    if M.session ~= session then
+      return
+    end
+    if not missing then
+      upstream_set()
+      return
+    end
+    local refspec = string.format("+refs/heads/%s*:refs/remotes/%s/%s*", head, repo.remote, head)
+    git.fetch(repo.root, repo.remote, { refspec }, { timeout = M.FETCH_TIMEOUT_MS }, function(err)
+      if M.session ~= session then
+        return
+      end
+      if err then
+        session.fetch_error = err
+        return
+      end
+      upstream_set()
+    end)
   end)
 end
 

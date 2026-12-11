@@ -321,7 +321,8 @@ migrated; the new core starts clean and leaves the old files alone.
 - A submit that fails before anything is sent clears the submission record,
   which unlocks the drafts.
 - When gh answers late and names a head branch that was not fetched, fathom
-  fetches it in the background.
+  fetches it in the background, and a worktree branch created as `pr-<n>`
+  is set to track it.
 - "unpushed → body" marks show only when GitHub is on; a draft only partly on
   unpushed lines goes to the body; matching against GitHub covers the first
   100 threads and comments for now.
