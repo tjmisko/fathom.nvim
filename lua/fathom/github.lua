@@ -501,13 +501,17 @@ end
 -- GitHub keeps one pending review per user per PR, and fathom never edits or
 -- deletes what is already there (rule 3). A pending review that is not
 -- fathom's is reported, not touched. fathom's own is the recorded review id,
--- or, when a submit was interrupted before the id was recorded, a pending
--- review on the commit being submitted. With one of those, the check
+-- or, when a submit was interrupted after its create was sent but before the
+-- id was recorded, a pending review on the commit being submitted with no
+-- body and no comment that is not one of the plan's drafts. Before the
+-- create is sent (`create_sent`), no pending review is fathom's: a failed
+-- check or a foreign review found on one try never lets the next take it
+-- over. With fathom's own review, the check
 -- compares its comments with the plan and only what is missing is sent:
 -- this is how an interrupted submit resumes and how a partial failure is
 -- retried. A recorded review that is already submitted is done.
 
-local REVIEW_NODE = [[id state viewerDidAuthor commit{oid}
+local REVIEW_NODE = [[id state viewerDidAuthor body commit{oid}
       comments(first:100){ nodes{ id body path replyTo{id} } }]]
 
 ---The check query; with `with_review` it also reads the review `$review`.
@@ -550,6 +554,7 @@ end
 ---@param review_node table the review as the check query reads it
 ---@param roots table<string, string> root comment id -> thread id
 ---@return fathom.SubmitMissing
+---@return integer extra comments in the review that match no draft
 function M.submit_missing(plan, review_node, roots)
   local comments = type(review_node.comments) == "table" and list(review_node.comments.nodes) or {}
   local used = {}
@@ -585,7 +590,13 @@ function M.submit_missing(plan, review_node, roots)
       table.insert(missing.replies, reply)
     end
   end
-  return missing
+  local extra = 0
+  for index in ipairs(comments) do
+    if not used[index] then
+      extra = extra + 1
+    end
+  end
+  return missing, extra
 end
 
 ---@class fathom.SubmitMutation
@@ -730,7 +741,8 @@ end
 ---@field number integer
 ---@field plan fathom.SubmitPlan
 ---@field review_id string|nil fathom's pending review, as recorded
----@field resuming boolean|nil a submit of this review was recorded as submitting before this call
+---@field create_sent boolean|nil an earlier try recorded sending the create (see on_create_sent); only then may an unrecorded pending review be fathom's
+---@field on_create_sent (fun(): boolean|nil, string|nil)|nil runs just before the create is sent; record it here, and return nil and a reason to stop without sending
 ---@field on_review_id fun(review_id: string)|nil runs as soon as fathom's pending review is known, before any further request; record it here
 
 ---@class fathom.SubmitResult
@@ -796,14 +808,13 @@ function M.submit(request, opts, callback)
 
   local requests = 0
   local recorded = request.review_id
-  local resuming = request.resuming == true
+  local create_sent = request.create_sent == true
 
   local function record(review_id)
     if review_id == recorded then
       return
     end
     recorded = review_id
-    resuming = true
     if request.on_review_id then
       request.on_review_id(review_id)
     end
@@ -862,6 +873,14 @@ function M.submit(request, opts, callback)
   local check
 
   local function create(pr_id)
+    if request.on_create_sent then
+      local marked, mark_err = request.on_create_sent()
+      if not marked then
+        callback("could not record the submit: " .. tostring(mark_err))
+        return
+      end
+    end
+    create_sent = true
     local query, variables = M.submit_create_mutation(pr_id, plan.commit, plan.threads)
     requests = requests + 1
     M.graphql_partial(query, variables, opts, function(err, data, field_errors)
@@ -917,11 +936,18 @@ function M.submit(request, opts, callback)
       if type(pending) == "table" and pending.viewerDidAuthor == false then
         pending = nil
       end
-      local existing = nil
+      local existing, missing = nil, nil
       if ours and ours.state == "PENDING" then
         existing = ours
+        missing = M.submit_missing(plan, existing, roots)
       elseif type(pending) == "table" then
-        local adoptable = resuming and not recorded and oid(pending.commit) == plan.commit
+        local extra
+        missing, extra = M.submit_missing(plan, pending, roots)
+        local adoptable = create_sent
+          and not recorded
+          and oid(pending.commit) == plan.commit
+          and body_normalize(type(pending.body) == "string" and pending.body or "") == ""
+          and extra == 0
         if not adoptable then
           local comments = type(pending.comments) == "table" and #list(pending.comments.nodes) or 0
           callback(string.format(
@@ -939,7 +965,7 @@ function M.submit(request, opts, callback)
         return
       end
       record(existing.id)
-      adds(existing.id, M.submit_missing(plan, existing, roots))
+      adds(existing.id, missing)
     end)
   end
 

@@ -984,7 +984,18 @@ local function github_send(screen, callback)
       number = session.number,
       plan = plan,
       review_id = review.submission.review_id,
-      resuming = resuming,
+      create_sent = review.submission.create_sent == true,
+      on_create_sent = function()
+        if review.submission.create_sent then
+          return true
+        end
+        core_review.review_submission_create_sent_set(review)
+        local marked, mark_err = review_save(screen)
+        if not marked then
+          review.submission.create_sent = nil
+        end
+        return marked, mark_err
+      end,
       on_review_id = function(review_id)
         core_review.review_submission_review_id_set(review, review_id)
         review_save(screen)

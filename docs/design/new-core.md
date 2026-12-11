@@ -131,8 +131,12 @@ How it is done (step 4):
 - GitHub keeps one pending review per user per PR. One that fathom did not
   start is reported in the status line and left alone (rule 3): submit or
   discard it on GitHub, then retry. fathom's own is the recorded review id,
-  or, after a submit interrupted before the id was recorded, your pending
-  review on the commit being submitted.
+  or, after a submit interrupted between sending the create and recording
+  the id, your pending review on the commit being submitted, if it has no
+  body and every comment in it is one of the drafts. Sending the create is
+  recorded (`create_sent`) and saved just before it goes; without that mark
+  no unrecorded pending review is fathom's, so a retry after a failed check
+  or a reported foreign review never takes one over.
 - Resuming compares fathom's pending review with the drafts (by path and
   text; a reply also by its thread) and sends only what is missing. A
   recorded review that GitHub shows as submitted is marked done.

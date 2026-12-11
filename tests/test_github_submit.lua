@@ -51,6 +51,7 @@ local function review_node(review)
     id = review.id,
     state = review.state,
     viewerDidAuthor = review.viewer,
+    body = review.body,
     commit = { oid = review.commit },
     comments = {
       nodes = vim.tbl_map(function(c)
@@ -237,7 +238,14 @@ local function submit(plan, opts)
       number = 18,
       plan = plan,
       review_id = record.review_id,
-      resuming = record.submitting,
+      create_sent = record.create_sent,
+      on_create_sent = function()
+        if record.create_sent_fails then
+          return nil, "disk full"
+        end
+        record.create_sent = true
+        return true
+      end,
       on_review_id = function(id)
         record.review_id = id
       end,
@@ -389,9 +397,68 @@ T["pending review"]["should treat a foreign pending review on the same commit as
   table.insert(fake.reviews, { id = "PRR_FOREIGN", state = "PENDING", commit = COMMIT, viewer = true, comments = {} })
   record.submitting = false
   local err = await(function(cb)
-    github.submit({ slug = "o/r", number = 18, plan = plan_new(), resuming = false }, nil, cb)
+    github.submit({ slug = "o/r", number = 18, plan = plan_new(), create_sent = false }, nil, cb)
   end)
   expect_match(err, "fathom did not start")
+end
+
+T["pending review"]["should leave a foreign pending review untouched when submit is tried twice"] = function()
+  local foreign = { id = "PRR_FOREIGN", state = "PENDING", commit = COMMIT, viewer = true, comments = {} }
+  table.insert(fake.reviews, foreign)
+  comment_add(foreign, { path = "x.lua", body = "mine from the web" })
+  local err = submit(plan_new())
+  expect_match(err, "fathom did not start")
+  eq(record.submitting, true)
+  err = submit(plan_new())
+  expect_match(err, "fathom did not start")
+  eq(vim.tbl_map(function(r)
+    return r.kind
+  end, fake.requests), { "check", "check" })
+  eq(foreign.state, "PENDING")
+  eq(comment_bodies(foreign), { "mine from the web" })
+  eq(record.review_id, nil)
+  eq(record.create_sent, nil)
+end
+
+T["pending review"]["should leave an empty foreign pending review untouched when the check failed on the first try"] = function()
+  github.runner_set(function(_, _, on_exit)
+    on_exit({ code = 1, stdout = "", stderr = "gh: offline" })
+  end)
+  expect_match(submit(plan_new()), "could not check GitHub")
+  github.runner_set(runner)
+  local foreign = { id = "PRR_FOREIGN", state = "PENDING", commit = COMMIT, viewer = true, comments = {} }
+  table.insert(fake.reviews, foreign)
+  expect_match(submit(plan_new()), "fathom did not start")
+  eq(foreign.state, "PENDING")
+  eq(#requests_of("create"), 0)
+end
+
+T["pending review"]["should not adopt a pending review holding a comment fathom did not write when its create was sent"] = function()
+  local mixed = { id = "PRR_MIXED", state = "PENDING", commit = COMMIT, viewer = true, comments = {} }
+  table.insert(fake.reviews, mixed)
+  thread_add(mixed, "a.lua", "on three", 3)
+  comment_add(mixed, { path = "x.lua", body = "mine from the web" })
+  record = { submitting = true, create_sent = true }
+  local err = submit(plan_new())
+  expect_match(err, "pending review on #18 %(2 comments%) that fathom did not start")
+  eq(mixed.state, "PENDING")
+  eq(#mixed.comments, 2)
+end
+
+T["pending review"]["should not adopt a pending review with a body when its create was sent"] = function()
+  local foreign = { id = "PRR_FOREIGN", state = "PENDING", commit = COMMIT, viewer = true, comments = {}, body = "draft summary" }
+  table.insert(fake.reviews, foreign)
+  record = { submitting = true, create_sent = true }
+  expect_match(submit(plan_new()), "fathom did not start")
+  eq(foreign.state, "PENDING")
+end
+
+T["pending review"]["should send no create when recording that the create is sent fails"] = function()
+  record = { submitting = false, create_sent_fails = true }
+  local err = submit(plan_new())
+  expect_match(err, "could not record the submit: disk full")
+  eq(#requests_of("create"), 0)
+  eq(#fake.reviews, 0)
 end
 
 T["pending review"]["should resume its own recorded pending review, adding only what is missing"] = function()
@@ -417,7 +484,7 @@ T["pending review"]["should adopt a pending review on the commit when a submit w
   table.insert(fake.reviews, lost)
   thread_add(lost, "a.lua", "on three", 3)
   thread_add(lost, "a.lua", "seven to nine", 9)
-  record = { submitting = true }
+  record = { submitting = true, create_sent = true }
   local err = submit(plan_new())
   eq(err, nil)
   eq(record.review_id, "PRR_LOST")
@@ -427,7 +494,7 @@ end
 
 T["pending review"]["should not adopt a pending review on another commit"] = function()
   table.insert(fake.reviews, { id = "PRR_OLD", state = "PENDING", commit = "0ld", viewer = true, comments = {} })
-  record = { submitting = true }
+  record = { submitting = true, create_sent = true }
   local err = submit(plan_new())
   expect_match(err, "fathom did not start")
   eq(#fake.reviews, 1)

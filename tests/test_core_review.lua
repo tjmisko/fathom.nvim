@@ -523,6 +523,20 @@ T["submission"]["should record submitting before the request and done after"] = 
   eq(r.submission, { state = "done", commit = "A", at = 600, review_id = "PRR_1" })
 end
 
+T["submission"]["should mark the create as sent only while submitting"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "x", anchor = line_anchor(1) })
+  local ok, err = review.review_submission_create_sent_set(r)
+  eq(ok, nil)
+  expect_match(err, "no submit in progress")
+  review.review_submission_begin(r, 500)
+  eq(r.submission.create_sent, nil)
+  eq(review.review_submission_create_sent_set(r), true)
+  eq(r.submission.create_sent, true)
+  review.review_submission_finish(r, "PRR_1", 600)
+  eq(review.review_submission_create_sent_set(r), nil)
+end
+
 T["submission"]["should refuse a second begin when one is recorded"] = function()
   local r = pr_review()
   review.review_submission_begin(r)

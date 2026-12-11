@@ -156,7 +156,11 @@ local function submit(pr, plan, record)
       number = pr.number,
       plan = plan,
       review_id = record.review_id,
-      resuming = record.submitting,
+      create_sent = record.create_sent,
+      on_create_sent = function()
+        record.create_sent = true
+        return true
+      end,
       on_review_id = function(id)
         record.review_id = id
       end,
@@ -277,7 +281,10 @@ mutation($pr:ID!,$commit:GitObjectID!){ addPullRequestReview(input:{pullRequestI
   local review = review_new(pr)
   draft(review, { body = "from fathom", anchor = { path = "live.txt", side = "RIGHT", line = 7 } })
   local plan = assert(core_review.review_submit_plan(review, pr.diff))
-  local err = submit(pr, plan)
+  local err, _, record = submit(pr, plan)
+  expect_match(err, "pending review on #%d+ %(1 comment%) that fathom did not start")
+  -- A second try (Enter again, or the next open) still leaves it alone.
+  err = submit(pr, plan, record)
   expect_match(err, "pending review on #%d+ %(1 comment%) that fathom did not start")
   local state = pr_read(pr.number)
   eq(#state.reviews, 1)

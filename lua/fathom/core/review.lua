@@ -34,6 +34,7 @@ M.SIDES = { LEFT = true, RIGHT = true }
 ---@class fathom.Submission
 ---@field state "submitting"|"done"
 ---@field review_id string|nil GitHub review id, once known
+---@field create_sent boolean|nil the request creating the review was sent; until then no pending review on GitHub can be fathom's
 ---@field commit string
 ---@field at integer
 
@@ -669,6 +670,20 @@ function M.review_submission_review_id_set(review, review_id)
     return nil, "review id must be a non-empty string"
   end
   review.submission.review_id = review_id
+  return true
+end
+
+---Remember that the request creating the review is about to be sent. Save
+---the review after this and before that request: only a submit marked here
+---may take over a pending review whose id it never recorded.
+---@param review fathom.Review
+---@return boolean|nil ok
+---@return string|nil err
+function M.review_submission_create_sent_set(review)
+  if not review.submission or review.submission.state ~= "submitting" then
+    return nil, "no submit in progress"
+  end
+  review.submission.create_sent = true
   return true
 end
 
