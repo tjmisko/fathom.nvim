@@ -57,7 +57,9 @@ All commands start with `:Fathom`.
                             open the finish screen: `c`, `r` and `a`
                             choose the decision; `p`, `g` and `y` switch
                             the agent prompt (the file `:Fathom` was run
-                            from), GitHub and the clipboard on or off;
+                            from, offered only when it is detected as an
+                            agent's prompt), GitHub and the clipboard on or
+                            off;
                             Enter sends. `e` edits the review body, `q`
                             pauses and `x` archives the comments. After a
                             send to the agent prompt Neovim quits with exit

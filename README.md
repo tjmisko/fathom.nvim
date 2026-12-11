@@ -119,10 +119,12 @@ fathom.nvim fetches the pull request and opens it in the checkout that has its b
 
 The review windows are the two diff panes and the file panel. `:q` or `:wq` in the last review window still open, or `:qa` or `:wqa` anywhere in the review tab, opens the finish screen. Its header shows the decision, where the review goes, and a line that says what Enter does. Below it are the review body and your comments.
 
+When the checkout has commits the pull request on GitHub does not, the header shows `N unpushed`. The review is sent to GitHub against the pull request's head: comments move to their lines there, and the send line says how many comments are on lines that exist only in the unpushed commits. Those go into the review body and are marked in the list. Pushing first makes the note go away.
+
 | Key | Action |
 |-----|--------|
 | `c`, `r`, `a` | Choose the decision: comment, request changes or approve |
-| `p` | Send to the agent prompt: add the export to the file `:Fathom` was run from, save it, and quit Neovim with exit status 0. Shown only when `:Fathom` was run from a file, such as the prompt file of an agent's Ctrl+G, and then on by default |
+| `p` | Send to the agent prompt: add the export to the file `:Fathom` was run from, save it, and quit Neovim with exit status 0. Shown only when that file is an agent's prompt (Codex, pi or Claude Code under Ctrl+G), and then on by default |
 | `g` | Send to GitHub with `gh pr review` (on by default when there is no agent prompt) |
 | `y` | Copy the export to the clipboard |
 | `Enter` | Send. Each destination shows its result. The screen closes when all succeed; when one fails, the others are switched off and Enter retries it |
