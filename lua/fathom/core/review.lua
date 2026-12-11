@@ -1,0 +1,717 @@
+-- Reviews and their drafts: the local source of truth.
+--
+-- Plain functions over plain tables, plus load/save/archive through
+-- core/storage. The rules this module keeps:
+--   2. Only you change your drafts. Nothing here takes a pull or a cache;
+--      drafts change only through the functions below.
+--   4. A review is pinned to a commit. Every draft is anchored to it; moving
+--      the review to a new commit carries each draft or marks it outdated.
+--   5. A submit happens at most once. The submission record is set to
+--      "submitting" (and saved) before any request; drafts are frozen while
+--      it is set.
+
+local anchor = require("fathom.core.anchor")
+local storage = require("fathom.core.storage")
+
+local M = {}
+
+M.VERSION = 1
+
+M.DRAFT_TYPES = { note = true, suggestion = true, issue = true, praise = true, question = true }
+M.DECISIONS = { comment = true, changes = true, approve = true }
+M.SIDES = { LEFT = true, RIGHT = true }
+
+---@class fathom.Draft
+---@field id string stable within its review, never reused
+---@field type "note"|"suggestion"|"issue"|"praise"|"question"
+---@field anchor fathom.Anchor|nil nil only for a reply
+---@field reply_to string|nil GitHub thread id this draft replies to
+---@field body string
+---@field created integer
+---@field updated integer
+---@field outdated boolean|nil true when moving the review could not carry it
+
+---@class fathom.Submission
+---@field state "submitting"|"done"
+---@field review_id string|nil GitHub review id, once known
+---@field commit string
+---@field at integer
+
+---@class fathom.Review
+---@field kind "pr"|"local"
+---@field repo string owner/name
+---@field pr integer|nil
+---@field branch string|nil for local reviews
+---@field commit string pinned commit
+---@field base string|nil
+---@field head string|nil head branch
+---@field body string
+---@field decision "comment"|"changes"|"approve"
+---@field drafts fathom.Draft[]
+---@field draft_id_next integer
+---@field submission fathom.Submission|nil
+---@field created integer
+---@field updated integer
+
+---@param value any
+---@return boolean
+local function string_nonempty(value)
+  return type(value) == "string" and value ~= ""
+end
+
+---@param value any
+---@return boolean
+local function integer_positive(value)
+  return type(value) == "number" and value >= 1 and value == math.floor(value)
+end
+
+---@param now integer|nil
+---@return integer
+local function time_now(now)
+  return now or os.time()
+end
+
+---Validate an anchor's shape. Line anchors need side and line; line_end, when
+---given, is not before line.
+---@param value any
+---@return boolean|nil ok
+---@return string|nil err
+function M.anchor_validate(value)
+  if type(value) ~= "table" then
+    return nil, "anchor must be a table"
+  end
+  if not string_nonempty(value.commit) then
+    return nil, "anchor needs a commit"
+  end
+  if not string_nonempty(value.path) then
+    return nil, "anchor needs a path"
+  end
+  if value.line == nil and value.line_end == nil and value.side == nil then
+    return true
+  end
+  if not M.SIDES[value.side] then
+    return nil, "anchor side must be LEFT or RIGHT"
+  end
+  if not integer_positive(value.line) then
+    return nil, "anchor line must be a positive integer"
+  end
+  if value.line_end ~= nil and (not integer_positive(value.line_end) or value.line_end < value.line) then
+    return nil, "anchor line_end must be an integer not before line"
+  end
+  return true
+end
+
+---@param value any
+---@return fathom.Anchor
+local function anchor_copy(value)
+  return {
+    commit = value.commit,
+    path = value.path,
+    side = value.side,
+    line = value.line,
+    line_end = value.line_end,
+  }
+end
+
+---New review pinned to `fields.commit`. A PR review needs `pr`; a local
+---review needs `branch`.
+---@param fields { repo: string, commit: string, pr?: integer, branch?: string, base?: string, head?: string }
+---@param now integer|nil
+---@return fathom.Review|nil
+---@return string|nil err
+function M.review_new(fields, now)
+  if type(fields) ~= "table" then
+    return nil, "fields must be a table"
+  end
+  if not storage.repo_slug(fields.repo) then
+    return nil, "repo must look like owner/name"
+  end
+  if not string_nonempty(fields.commit) then
+    return nil, "a review needs a commit to pin to"
+  end
+  local kind
+  if fields.pr ~= nil then
+    if not integer_positive(fields.pr) then
+      return nil, "pr must be a positive integer"
+    end
+    kind = "pr"
+  elseif string_nonempty(fields.branch) then
+    kind = "local"
+  else
+    return nil, "a review needs a pr number or a branch"
+  end
+  local time = time_now(now)
+  return {
+    kind = kind,
+    repo = fields.repo,
+    pr = fields.pr,
+    branch = kind == "local" and fields.branch or nil,
+    commit = fields.commit,
+    base = fields.base,
+    head = fields.head,
+    body = "",
+    decision = "comment",
+    drafts = {},
+    draft_id_next = 1,
+    submission = nil,
+    created = time,
+    updated = time,
+  }
+end
+
+---@param review fathom.Review
+---@return boolean|nil ok
+---@return string|nil err
+local function review_mutable(review)
+  if review.submission then
+    return nil, "the review is being submitted; drafts are frozen"
+  end
+  return true
+end
+
+---@param review fathom.Review
+---@param id string
+---@return fathom.Draft|nil
+---@return integer|nil index
+function M.review_draft_find(review, id)
+  for index, draft in ipairs(review.drafts) do
+    if draft.id == id then
+      return draft, index
+    end
+  end
+  return nil
+end
+
+---Add a draft. Its anchor is pinned to the review's commit: an anchor that
+---names another commit is refused. A reply (`reply_to`) may omit the anchor.
+---@param review fathom.Review
+---@param fields { type?: string, anchor?: table, reply_to?: string, body: string }
+---@param now integer|nil
+---@return fathom.Draft|nil
+---@return string|nil err
+function M.review_draft_add(review, fields, now)
+  local mutable, mutable_err = review_mutable(review)
+  if not mutable then
+    return nil, mutable_err
+  end
+  if type(fields) ~= "table" then
+    return nil, "fields must be a table"
+  end
+  local draft_type = fields.type or "note"
+  if not M.DRAFT_TYPES[draft_type] then
+    return nil, "unknown draft type: " .. tostring(draft_type)
+  end
+  if type(fields.body) ~= "string" or vim.trim(fields.body) == "" then
+    return nil, "a draft needs a body"
+  end
+  if fields.reply_to ~= nil and not string_nonempty(fields.reply_to) then
+    return nil, "reply_to must be a thread id"
+  end
+
+  local draft_anchor = nil
+  if fields.anchor ~= nil or fields.reply_to == nil then
+    if type(fields.anchor) ~= "table" then
+      return nil, "a draft needs an anchor"
+    end
+    local candidate = anchor_copy(fields.anchor)
+    candidate.commit = candidate.commit or review.commit
+    if candidate.commit ~= review.commit then
+      return nil, string.format("anchor is on %s but the review is pinned to %s", candidate.commit, review.commit)
+    end
+    local ok, err = M.anchor_validate(candidate)
+    if not ok then
+      return nil, err
+    end
+    draft_anchor = candidate
+  end
+
+  local time = time_now(now)
+  ---@type fathom.Draft
+  local draft = {
+    id = "d" .. review.draft_id_next,
+    type = draft_type,
+    anchor = draft_anchor,
+    reply_to = fields.reply_to,
+    body = fields.body,
+    created = time,
+    updated = time,
+  }
+  review.draft_id_next = review.draft_id_next + 1
+  table.insert(review.drafts, draft)
+  review.updated = time
+  return draft
+end
+
+---Change a draft's body and/or type.
+---@param review fathom.Review
+---@param id string
+---@param changes { body?: string, type?: string }
+---@param now integer|nil
+---@return fathom.Draft|nil
+---@return string|nil err
+function M.review_draft_edit(review, id, changes, now)
+  local mutable, mutable_err = review_mutable(review)
+  if not mutable then
+    return nil, mutable_err
+  end
+  local draft = M.review_draft_find(review, id)
+  if not draft then
+    return nil, "no draft " .. tostring(id)
+  end
+  if type(changes) ~= "table" then
+    return nil, "changes must be a table"
+  end
+  if changes.type ~= nil and not M.DRAFT_TYPES[changes.type] then
+    return nil, "unknown draft type: " .. tostring(changes.type)
+  end
+  if changes.body ~= nil and (type(changes.body) ~= "string" or vim.trim(changes.body) == "") then
+    return nil, "a draft needs a body; delete it instead"
+  end
+  draft.type = changes.type or draft.type
+  draft.body = changes.body or draft.body
+  local time = time_now(now)
+  draft.updated = time
+  review.updated = time
+  return draft
+end
+
+---@param review fathom.Review
+---@param id string
+---@param now integer|nil
+---@return boolean|nil ok
+---@return string|nil err
+function M.review_draft_delete(review, id, now)
+  local mutable, mutable_err = review_mutable(review)
+  if not mutable then
+    return nil, mutable_err
+  end
+  local _, index = M.review_draft_find(review, id)
+  if not index then
+    return nil, "no draft " .. tostring(id)
+  end
+  table.remove(review.drafts, index)
+  review.updated = time_now(now)
+  return true
+end
+
+---Re-anchor a draft on the review's commit. This is how an outdated draft is
+---fixed, so it clears `outdated`.
+---@param review fathom.Review
+---@param id string
+---@param new_anchor table
+---@param now integer|nil
+---@return fathom.Draft|nil
+---@return string|nil err
+function M.review_draft_move(review, id, new_anchor, now)
+  local mutable, mutable_err = review_mutable(review)
+  if not mutable then
+    return nil, mutable_err
+  end
+  local draft = M.review_draft_find(review, id)
+  if not draft then
+    return nil, "no draft " .. tostring(id)
+  end
+  if type(new_anchor) ~= "table" then
+    return nil, "anchor must be a table"
+  end
+  local candidate = anchor_copy(new_anchor)
+  candidate.commit = candidate.commit or review.commit
+  if candidate.commit ~= review.commit then
+    return nil, string.format("anchor is on %s but the review is pinned to %s", candidate.commit, review.commit)
+  end
+  local ok, err = M.anchor_validate(candidate)
+  if not ok then
+    return nil, err
+  end
+  draft.anchor = candidate
+  draft.outdated = nil
+  local time = time_now(now)
+  draft.updated = time
+  review.updated = time
+  return draft
+end
+
+---@param review fathom.Review
+---@param body string
+---@param now integer|nil
+---@return boolean|nil ok
+---@return string|nil err
+function M.review_body_set(review, body, now)
+  local mutable, mutable_err = review_mutable(review)
+  if not mutable then
+    return nil, mutable_err
+  end
+  if type(body) ~= "string" then
+    return nil, "body must be a string"
+  end
+  review.body = body
+  review.updated = time_now(now)
+  return true
+end
+
+---@param review fathom.Review
+---@param decision string
+---@param now integer|nil
+---@return boolean|nil ok
+---@return string|nil err
+function M.review_decision_set(review, decision, now)
+  local mutable, mutable_err = review_mutable(review)
+  if not mutable then
+    return nil, mutable_err
+  end
+  if not M.DECISIONS[decision] then
+    return nil, "decision must be comment, changes or approve"
+  end
+  review.decision = decision
+  review.updated = time_now(now)
+  return true
+end
+
+---Move the review to `commit_to`, carrying every draft with `git diff A B`
+---where A is the pinned commit. Drafts that cannot be carried keep their old
+---anchor and are marked outdated.
+---@param review fathom.Review
+---@param commit_to string
+---@param diff string|fathom.DiffFile[]
+---@param now integer|nil
+---@return { carried: string[], outdated: string[] }|nil
+---@return string|nil err
+function M.review_carry(review, commit_to, diff, now)
+  local mutable, mutable_err = review_mutable(review)
+  if not mutable then
+    return nil, mutable_err
+  end
+  if not string_nonempty(commit_to) then
+    return nil, "no commit to move to"
+  end
+  local files = type(diff) == "table" and diff or anchor.diff_parse(diff)
+  local result = { carried = {}, outdated = {} }
+  local time = time_now(now)
+  for _, draft in ipairs(review.drafts) do
+    if draft.anchor and not draft.outdated then
+      local carried = anchor.anchor_carry(files, draft.anchor, commit_to)
+      if carried then
+        draft.anchor = carried
+        table.insert(result.carried, draft.id)
+      else
+        draft.outdated = true
+        draft.updated = time
+        table.insert(result.outdated, draft.id)
+      end
+    elseif draft.outdated then
+      table.insert(result.outdated, draft.id)
+    end
+  end
+  review.commit = commit_to
+  review.updated = time
+  return result
+end
+
+---Can the review be submitted? Not while a draft is outdated, a draft is
+---anchored off the pinned commit, or a submission is already recorded.
+---@param review fathom.Review
+---@return boolean|nil ok
+---@return string|nil err
+function M.review_submittable(review)
+  if review.submission then
+    return nil, "already " .. review.submission.state
+  end
+  local outdated = {}
+  for _, draft in ipairs(review.drafts) do
+    if draft.outdated or (draft.anchor and draft.anchor.commit ~= review.commit) then
+      table.insert(outdated, draft.id)
+    end
+  end
+  if #outdated > 0 then
+    return nil, "fix or drop outdated drafts first: " .. table.concat(outdated, ", ")
+  end
+  return true
+end
+
+---Record that a submit is starting. Save the review after this and before
+---the first request.
+---@param review fathom.Review
+---@param now integer|nil
+---@return fathom.Submission|nil
+---@return string|nil err
+function M.review_submission_begin(review, now)
+  local ok, err = M.review_submittable(review)
+  if not ok then
+    return nil, err
+  end
+  review.submission = { state = "submitting", commit = review.commit, at = time_now(now) }
+  return review.submission
+end
+
+---Remember the GitHub review id once the review exists, so a retry looks for
+---it instead of creating another.
+---@param review fathom.Review
+---@param review_id string
+---@return boolean|nil ok
+---@return string|nil err
+function M.review_submission_review_id_set(review, review_id)
+  if not review.submission or review.submission.state ~= "submitting" then
+    return nil, "no submit in progress"
+  end
+  if not string_nonempty(review_id) then
+    return nil, "review id must be a non-empty string"
+  end
+  review.submission.review_id = review_id
+  return true
+end
+
+---@param review fathom.Review
+---@param review_id string|nil
+---@param now integer|nil
+---@return boolean|nil ok
+---@return string|nil err
+function M.review_submission_finish(review, review_id, now)
+  if not review.submission or review.submission.state ~= "submitting" then
+    return nil, "no submit in progress"
+  end
+  if review_id ~= nil and not string_nonempty(review_id) then
+    return nil, "review id must be a non-empty string"
+  end
+  review.submission.state = "done"
+  review.submission.review_id = review_id or review.submission.review_id
+  review.submission.at = time_now(now)
+  return true
+end
+
+---Forget an interrupted submit, after checking GitHub found no review from
+---it. Drafts become editable again. A finished submit cannot be cleared.
+---@param review fathom.Review
+---@return boolean|nil ok
+---@return string|nil err
+function M.review_submission_clear(review)
+  if not review.submission then
+    return true
+  end
+  if review.submission.state == "done" then
+    return nil, "the review was submitted; archive it instead"
+  end
+  review.submission = nil
+  return true
+end
+
+---Is this table shaped like a review? Used on load so a damaged file is
+---reported, not half-used.
+---@param data any
+---@return boolean|nil ok
+---@return string|nil err
+function M.review_validate(data)
+  if type(data) ~= "table" then
+    return nil, "review must be a table"
+  end
+  if data.kind ~= "pr" and data.kind ~= "local" then
+    return nil, "review kind must be pr or local"
+  end
+  if not storage.repo_slug(data.repo) then
+    return nil, "review repo must look like owner/name"
+  end
+  if data.kind == "pr" and not integer_positive(data.pr) then
+    return nil, "pr review needs a pr number"
+  end
+  if data.kind == "local" and not string_nonempty(data.branch) then
+    return nil, "local review needs a branch"
+  end
+  if not string_nonempty(data.commit) then
+    return nil, "review needs a commit"
+  end
+  if type(data.body) ~= "string" then
+    return nil, "review body must be a string"
+  end
+  if not M.DECISIONS[data.decision] then
+    return nil, "review decision is invalid"
+  end
+  if type(data.drafts) ~= "table" then
+    return nil, "review drafts must be a list"
+  end
+  if not integer_positive(data.draft_id_next) then
+    return nil, "review draft_id_next must be a positive integer"
+  end
+  local ids = {}
+  for index, draft in ipairs(data.drafts) do
+    if type(draft) ~= "table" or not string_nonempty(draft.id) then
+      return nil, string.format("draft %d has no id", index)
+    end
+    if ids[draft.id] then
+      return nil, "duplicate draft id " .. draft.id
+    end
+    ids[draft.id] = true
+    if not M.DRAFT_TYPES[draft.type] then
+      return nil, string.format("draft %s has an unknown type", draft.id)
+    end
+    if type(draft.body) ~= "string" then
+      return nil, string.format("draft %s has no body", draft.id)
+    end
+    if draft.anchor == nil and draft.reply_to == nil then
+      return nil, string.format("draft %s has no anchor", draft.id)
+    end
+    if draft.anchor ~= nil then
+      local ok, err = M.anchor_validate(draft.anchor)
+      if not ok then
+        return nil, string.format("draft %s: %s", draft.id, err)
+      end
+    end
+  end
+  if data.submission ~= nil then
+    local submission = data.submission
+    if type(submission) ~= "table" or (submission.state ~= "submitting" and submission.state ~= "done") then
+      return nil, "review submission is invalid"
+    end
+  end
+  return true
+end
+
+---@param review fathom.Review
+---@return string|nil
+---@return string|nil err
+function M.review_path(review)
+  if review.kind == "pr" then
+    return storage.review_pr_path(review.repo, review.pr)
+  end
+  return storage.review_local_path(review.repo, review.branch)
+end
+
+---@param path string
+---@return fathom.Review|nil
+---@return string|nil err
+local function review_read(path)
+  local data, err = storage.json_read(path, M.VERSION)
+  if not data then
+    return nil, err
+  end
+  local ok, invalid = M.review_validate(data)
+  if not ok then
+    return nil, string.format("%s: %s", path, invalid)
+  end
+  data.version = nil
+  return data
+end
+
+---Load a PR's review. nil, nil when there is none; nil and an error when the
+---file cannot be read (it is left as it is).
+---@param repo string
+---@param pr_number integer
+---@return fathom.Review|nil
+---@return string|nil err
+function M.review_load_pr(repo, pr_number)
+  local path, err = storage.review_pr_path(repo, pr_number)
+  if not path then
+    return nil, err
+  end
+  return review_read(path)
+end
+
+---@param repo string
+---@param branch string
+---@return fathom.Review|nil
+---@return string|nil err
+function M.review_load_local(repo, branch)
+  local path, err = storage.review_local_path(repo, branch)
+  if not path then
+    return nil, err
+  end
+  return review_read(path)
+end
+
+---@param review fathom.Review
+---@return boolean|nil ok
+---@return string|nil err
+function M.review_save(review)
+  local ok, invalid = M.review_validate(review)
+  if not ok then
+    return nil, invalid
+  end
+  local path, err = M.review_path(review)
+  if not path then
+    return nil, err
+  end
+  return storage.json_write(path, review, M.VERSION)
+end
+
+---Move a review into the archive (x on the finish screen, or after a
+---submit): written under archive/ with a timestamp, then the live file is
+---removed.
+---@param review fathom.Review
+---@param now integer|nil
+---@return string|nil archived path
+---@return string|nil err
+function M.review_archive(review, now)
+  local ok, invalid = M.review_validate(review)
+  if not ok then
+    return nil, invalid
+  end
+  local live_path, path_err = M.review_path(review)
+  if not live_path then
+    return nil, path_err
+  end
+  local dir = storage.archive_dir(review.repo)
+  local stem = vim.fn.fnamemodify(live_path, ":t:r")
+  local stamp = os.date("%Y%m%d-%H%M%S", time_now(now))
+  local target = string.format("%s/%s-%s.json", dir, stem, stamp)
+  local suffix = 1
+  while storage.file_exists(target) do
+    target = string.format("%s/%s-%s-%d.json", dir, stem, stamp, suffix)
+    suffix = suffix + 1
+  end
+  local written, write_err = storage.json_write(target, review, M.VERSION)
+  if not written then
+    return nil, write_err
+  end
+  local deleted, delete_err = storage.file_delete(live_path)
+  if not deleted then
+    return nil, delete_err
+  end
+  return target
+end
+
+---Archived review files for a repo, newest first.
+---@param repo string
+---@return string[]
+function M.review_archive_list(repo)
+  local dir = storage.archive_dir(repo)
+  if not dir then
+    return {}
+  end
+  local paths = vim.fn.glob(dir .. "/*.json", false, true)
+  local function sort_key(path)
+    local name = vim.fs.basename(path)
+    local stamp, suffix = name:match("%-(%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d)%-?(%d*)%.json$")
+    return (stamp or "") .. string.format("%06d", tonumber(suffix) or 0) .. name
+  end
+  table.sort(paths, function(a, b)
+    return sort_key(a) > sort_key(b)
+  end)
+  return paths
+end
+
+---Bring an archived review back as the live one (:Fathom restore). Refused
+---when a live review already exists for the same PR or branch, so restoring
+---never overwrites drafts. A restored review drops its submission record.
+---@param archived_path string
+---@return fathom.Review|nil
+---@return string|nil err
+function M.review_restore(archived_path)
+  local review, err = review_read(archived_path)
+  if not review then
+    return nil, err or ("no archived review at " .. tostring(archived_path))
+  end
+  local live_path, path_err = M.review_path(review)
+  if not live_path then
+    return nil, path_err
+  end
+  if storage.file_exists(live_path) then
+    return nil, "a review is already open for this; finish or archive it first"
+  end
+  review.submission = nil
+  local written, write_err = storage.json_write(live_path, review, M.VERSION)
+  if not written then
+    return nil, write_err
+  end
+  storage.file_delete(archived_path)
+  return review
+end
+
+return M

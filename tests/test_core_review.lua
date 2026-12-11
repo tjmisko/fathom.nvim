@@ -1,0 +1,573 @@
+local H = dofile("tests/helpers.lua")
+local eq, neq, expect_match, expect_truthy = H.eq, H.neq, H.expect_match, H.expect_truthy
+
+local storage = require("fathom.core.storage")
+local review = require("fathom.core.review")
+local cache = require("fathom.core.cache")
+
+local root
+
+local function pr_review(fields)
+  return assert(review.review_new(vim.tbl_extend("force", { repo = "o/r", pr = 18, commit = "A", head = "feat" }, fields or {}), 100))
+end
+
+local function line_anchor(line, line_end)
+  return { path = "a.lua", side = "RIGHT", line = line, line_end = line_end }
+end
+
+local function file_write_raw(path, content)
+  vim.fn.mkdir(vim.fs.dirname(path), "p")
+  local file = assert(io.open(path, "wb"))
+  file:write(content)
+  file:close()
+end
+
+local function file_read_raw(path)
+  local file = assert(io.open(path, "rb"))
+  local content = file:read("*a")
+  file:close()
+  return content
+end
+
+local T = MiniTest.new_set({
+  hooks = {
+    pre_case = function()
+      root = vim.fn.tempname()
+      storage.roots_set(root .. "/data", root .. "/cache")
+    end,
+    post_case = function()
+      storage.roots_set(nil, nil)
+      vim.fn.delete(root, "rf")
+    end,
+  },
+})
+
+T["review_new"] = MiniTest.new_set()
+
+T["review_new"]["should start empty and pinned when given a pr and a commit"] = function()
+  local r = pr_review()
+  eq(r.kind, "pr")
+  eq(r.commit, "A")
+  eq(r.body, "")
+  eq(r.decision, "comment")
+  eq(r.drafts, {})
+  eq(r.submission, nil)
+  eq({ r.created, r.updated }, { 100, 100 })
+end
+
+T["review_new"]["should make a local review when given a branch and no pr"] = function()
+  local r = assert(review.review_new({ repo = "o/r", branch = "feat/x", commit = "A" }))
+  eq(r.kind, "local")
+  eq(r.branch, "feat/x")
+end
+
+T["review_new"]["should refuse missing or bad fields"] = function()
+  local cases = {
+    { nil, "table" },
+    { { pr = 1, commit = "A" }, "repo" },
+    { { repo = "bad", pr = 1, commit = "A" }, "repo" },
+    { { repo = "o/r", pr = 1 }, "commit" },
+    { { repo = "o/r", pr = 1, commit = "" }, "commit" },
+    { { repo = "o/r", commit = "A" }, "pr number or a branch" },
+    { { repo = "o/r", pr = 0, commit = "A" }, "pr" },
+    { { repo = "o/r", pr = "18", commit = "A" }, "pr" },
+    { { repo = "o/r", branch = "", commit = "A" }, "pr number or a branch" },
+  }
+  for _, case in ipairs(cases) do
+    local r, err = review.review_new(case[1])
+    eq(r, nil)
+    expect_match(err, case[2], true)
+  end
+end
+
+T["drafts"] = MiniTest.new_set()
+
+T["drafts"]["should give drafts stable ids that are never reused after a delete"] = function()
+  local r = pr_review()
+  local a = assert(review.review_draft_add(r, { body = "a", anchor = line_anchor(1) }))
+  local b = assert(review.review_draft_add(r, { body = "b", anchor = line_anchor(2) }))
+  eq({ a.id, b.id }, { "d1", "d2" })
+  assert(review.review_draft_delete(r, "d2"))
+  local c = assert(review.review_draft_add(r, { body = "c", anchor = line_anchor(3) }))
+  eq(c.id, "d3")
+end
+
+T["drafts"]["should pin the anchor to the review's commit when the anchor names none"] = function()
+  local r = pr_review()
+  local draft = assert(review.review_draft_add(r, { body = "x", anchor = line_anchor(4, 6) }, 200))
+  eq(draft.anchor, { commit = "A", path = "a.lua", side = "RIGHT", line = 4, line_end = 6 })
+  eq(draft.type, "note")
+  eq({ draft.created, draft.updated, r.updated }, { 200, 200, 200 })
+end
+
+T["drafts"]["should refuse an anchor on another commit"] = function()
+  local r = pr_review()
+  local draft, err = review.review_draft_add(r, { body = "x", anchor = { commit = "B", path = "a.lua" } })
+  eq(draft, nil)
+  expect_match(err, "pinned to A")
+  eq(#r.drafts, 0)
+end
+
+T["drafts"]["should add a file-level draft when the anchor has only a path"] = function()
+  local r = pr_review()
+  local draft = assert(review.review_draft_add(r, { type = "issue", body = "x", anchor = { path = "a.lua" } }))
+  eq(draft.anchor, { commit = "A", path = "a.lua" })
+end
+
+T["drafts"]["should add a reply draft without an anchor when it replies to a thread"] = function()
+  local r = pr_review()
+  local draft = assert(review.review_draft_add(r, { body = "agreed", reply_to = "PRRT_1" }))
+  eq(draft.reply_to, "PRRT_1")
+  eq(draft.anchor, nil)
+end
+
+T["drafts"]["should keep an anchor on a reply when one is given"] = function()
+  local r = pr_review()
+  local draft = assert(review.review_draft_add(r, { body = "x", reply_to = "PRRT_1", anchor = line_anchor(3) }))
+  eq(draft.anchor.line, 3)
+end
+
+T["drafts"]["should refuse bad draft input"] = function()
+  local r = pr_review()
+  local cases = {
+    { { body = "x" }, "anchor" },
+    { { body = "", anchor = line_anchor(1) }, "body" },
+    { { body = "   \n", anchor = line_anchor(1) }, "body" },
+    { { anchor = line_anchor(1) }, "body" },
+    { { type = "rant", body = "x", anchor = line_anchor(1) }, "type" },
+    { { body = "x", anchor = { path = "" } }, "path" },
+    { { body = "x", anchor = { path = "a.lua", line = 3 } }, "side" },
+    { { body = "x", anchor = { path = "a.lua", side = "UP", line = 3 } }, "side" },
+    { { body = "x", anchor = { path = "a.lua", side = "RIGHT", line = 0 } }, "line" },
+    { { body = "x", anchor = { path = "a.lua", side = "RIGHT", line = 1.5 } }, "line" },
+    { { body = "x", anchor = { path = "a.lua", side = "RIGHT", line = 5, line_end = 4 } }, "line_end" },
+    { { body = "x", reply_to = "" }, "reply_to" },
+    { "nope", "table" },
+  }
+  for _, case in ipairs(cases) do
+    local draft, err = review.review_draft_add(r, case[1])
+    eq(draft, nil)
+    expect_match(err, case[2], true)
+  end
+  eq(#r.drafts, 0)
+  eq(r.draft_id_next, 1)
+end
+
+T["drafts"]["should not keep a reference to the caller's anchor table"] = function()
+  local r = pr_review()
+  local given = line_anchor(1)
+  review.review_draft_add(r, { body = "x", anchor = given })
+  given.line = 99
+  eq(r.drafts[1].anchor.line, 1)
+end
+
+T["drafts"]["should edit body and type and bump updated"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "x", anchor = line_anchor(1) }, 100)
+  local draft = assert(review.review_draft_edit(r, "d1", { body = "y", type = "question" }, 300))
+  eq({ draft.body, draft.type, draft.created, draft.updated }, { "y", "question", 100, 300 })
+end
+
+T["drafts"]["should refuse an edit to a missing draft, an empty body or an unknown type"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "x", anchor = line_anchor(1) })
+  expect_match(select(2, review.review_draft_edit(r, "d9", { body = "y" })), "no draft")
+  expect_match(select(2, review.review_draft_edit(r, "d1", { body = "" })), "body")
+  expect_match(select(2, review.review_draft_edit(r, "d1", { type = "rant" })), "type")
+  expect_match(select(2, review.review_draft_edit(r, "d1", nil)), "table")
+  eq(r.drafts[1].body, "x")
+end
+
+T["drafts"]["should refuse to delete a missing draft"] = function()
+  local r = pr_review()
+  local ok, err = review.review_draft_delete(r, "d1")
+  eq(ok, nil)
+  expect_match(err, "no draft")
+end
+
+T["drafts"]["should move a draft to a new line on the same commit and clear outdated"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "x", anchor = line_anchor(1) })
+  r.drafts[1].outdated = true
+  local draft = assert(review.review_draft_move(r, "d1", { path = "b.lua", side = "LEFT", line = 9 }))
+  eq(draft.anchor, { commit = "A", path = "b.lua", side = "LEFT", line = 9 })
+  eq(draft.outdated, nil)
+end
+
+T["drafts"]["should refuse to move a draft to another commit or a bad anchor"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "x", anchor = line_anchor(1) })
+  expect_match(select(2, review.review_draft_move(r, "d1", { commit = "B", path = "a.lua" })), "pinned")
+  expect_match(select(2, review.review_draft_move(r, "d1", { path = "a.lua", line = 2 })), "side")
+  expect_match(select(2, review.review_draft_move(r, "d2", { path = "a.lua" })), "no draft")
+  eq(r.drafts[1].anchor.line, 1)
+end
+
+T["body and decision"] = MiniTest.new_set()
+
+T["body and decision"]["should set the body and decision"] = function()
+  local r = pr_review()
+  assert(review.review_body_set(r, "Looks good overall."))
+  assert(review.review_decision_set(r, "approve"))
+  eq({ r.body, r.decision }, { "Looks good overall.", "approve" })
+end
+
+T["body and decision"]["should allow an empty body"] = function()
+  local r = pr_review()
+  review.review_body_set(r, "x")
+  eq(review.review_body_set(r, ""), true)
+end
+
+T["body and decision"]["should refuse an unknown decision or a non-string body"] = function()
+  local r = pr_review()
+  eq(review.review_decision_set(r, "reject"), nil)
+  eq(review.review_body_set(r, 3), nil)
+  eq({ r.body, r.decision }, { "", "comment" })
+end
+
+T["carry"] = MiniTest.new_set()
+
+local DIFF_A_B = table.concat({
+  "diff --git a/a.lua b/a.lua",
+  "--- a/a.lua",
+  "+++ b/a.lua",
+  "@@ -1,3 +1,4 @@",
+  " one",
+  "+inserted",
+  " two",
+  "-three",
+  "diff --git a/old.lua b/new.lua",
+  "similarity index 100%",
+  "rename from old.lua",
+  "rename to new.lua",
+}, "\n") .. "\n"
+
+T["carry"]["should move the review forward, follow movable drafts and mark the rest outdated"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "on two", anchor = line_anchor(2) })
+  review.review_draft_add(r, { body = "on three", anchor = line_anchor(3) })
+  review.review_draft_add(r, { body = "on file", anchor = { path = "old.lua" } })
+  review.review_draft_add(r, { body = "reply", reply_to = "T1" })
+  local result = assert(review.review_carry(r, "B", DIFF_A_B))
+  eq(result, { carried = { "d1", "d3" }, outdated = { "d2" } })
+  eq(r.commit, "B")
+  eq(r.drafts[1].anchor, { commit = "B", path = "a.lua", side = "RIGHT", line = 3 })
+  eq(r.drafts[2].outdated, true)
+  eq(r.drafts[2].anchor.commit, "A")
+  eq(r.drafts[3].anchor, { commit = "B", path = "new.lua" })
+  eq(r.drafts[4].anchor, nil)
+end
+
+T["carry"]["should keep a draft outdated when the review moves again"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "on three", anchor = line_anchor(3) })
+  review.review_carry(r, "B", DIFF_A_B)
+  local result = review.review_carry(r, "C", "")
+  eq(result.outdated, { "d1" })
+  eq(r.drafts[1].anchor.commit, "A")
+end
+
+T["carry"]["should refuse to move without a target commit"] = function()
+  local r = pr_review()
+  eq(review.review_carry(r, "", DIFF_A_B), nil)
+  eq(r.commit, "A")
+end
+
+T["submission"] = MiniTest.new_set()
+
+T["submission"]["should record submitting before the request and done after"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "x", anchor = line_anchor(1) })
+  local submission = assert(review.review_submission_begin(r, 500))
+  eq(submission, { state = "submitting", commit = "A", at = 500 })
+  assert(review.review_submission_review_id_set(r, "PRR_1"))
+  assert(review.review_submission_finish(r, nil, 600))
+  eq(r.submission, { state = "done", commit = "A", at = 600, review_id = "PRR_1" })
+end
+
+T["submission"]["should refuse a second begin when one is recorded"] = function()
+  local r = pr_review()
+  review.review_submission_begin(r)
+  local again, err = review.review_submission_begin(r)
+  eq(again, nil)
+  expect_match(err, "already submitting")
+  review.review_submission_finish(r, "PRR_1")
+  expect_match(select(2, review.review_submission_begin(r)), "already done")
+end
+
+T["submission"]["should freeze drafts, body and decision while a submit is recorded"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "x", anchor = line_anchor(1) })
+  review.review_submission_begin(r)
+  expect_match(select(2, review.review_draft_add(r, { body = "y", anchor = line_anchor(2) })), "frozen")
+  expect_match(select(2, review.review_draft_edit(r, "d1", { body = "z" })), "frozen")
+  expect_match(select(2, review.review_draft_delete(r, "d1")), "frozen")
+  expect_match(select(2, review.review_draft_move(r, "d1", line_anchor(5))), "frozen")
+  expect_match(select(2, review.review_body_set(r, "b")), "frozen")
+  expect_match(select(2, review.review_decision_set(r, "approve")), "frozen")
+  expect_match(select(2, review.review_carry(r, "B", "")), "frozen")
+  eq(#r.drafts, 1)
+  eq(r.drafts[1].body, "x")
+end
+
+T["submission"]["should refuse to begin while a draft is outdated"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "x", anchor = line_anchor(3) })
+  review.review_carry(r, "B", DIFF_A_B)
+  local submission, err = review.review_submission_begin(r)
+  eq(submission, nil)
+  expect_match(err, "d1")
+  eq(r.submission, nil)
+end
+
+T["submission"]["should allow begin again after an outdated draft is moved"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "x", anchor = line_anchor(3) })
+  review.review_carry(r, "B", DIFF_A_B)
+  review.review_draft_move(r, "d1", line_anchor(4))
+  expect_truthy(review.review_submission_begin(r))
+end
+
+T["submission"]["should clear an interrupted submit and unfreeze drafts"] = function()
+  local r = pr_review()
+  review.review_submission_begin(r)
+  eq(review.review_submission_clear(r), true)
+  eq(r.submission, nil)
+  expect_truthy(review.review_draft_add(r, { body = "y", anchor = line_anchor(2) }))
+end
+
+T["submission"]["should refuse to clear a finished submit"] = function()
+  local r = pr_review()
+  review.review_submission_begin(r)
+  review.review_submission_finish(r, "PRR_1")
+  eq(review.review_submission_clear(r), nil)
+  eq(r.submission.state, "done")
+end
+
+T["submission"]["should refuse finish or review id without a submit in progress"] = function()
+  local r = pr_review()
+  eq(review.review_submission_finish(r, "PRR_1"), nil)
+  eq(review.review_submission_review_id_set(r, "PRR_1"), nil)
+  review.review_submission_begin(r)
+  eq(review.review_submission_review_id_set(r, ""), nil)
+  eq(review.review_submission_finish(r, ""), nil)
+end
+
+T["persistence"] = MiniTest.new_set()
+
+T["persistence"]["should round-trip a review with drafts and a submission"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "x", anchor = line_anchor(1, 2) })
+  review.review_draft_add(r, { body = "file", anchor = { path = "b.lua" } })
+  review.review_draft_add(r, { body = "reply", reply_to = "T1" })
+  review.review_body_set(r, "body")
+  review.review_submission_begin(r)
+  eq(review.review_save(r), true)
+  local loaded = assert(review.review_load_pr("o/r", 18))
+  eq(loaded, r)
+end
+
+T["persistence"]["should write a version field and use the pr path"] = function()
+  local r = pr_review()
+  review.review_save(r)
+  local raw = vim.json.decode(file_read_raw(storage.review_pr_path("o/r", 18)))
+  eq(raw.version, review.VERSION)
+end
+
+T["persistence"]["should round-trip a local review under its branch path"] = function()
+  local r = assert(review.review_new({ repo = "o/r", branch = "feat/x", commit = "A" }))
+  review.review_save(r)
+  eq(storage.file_exists(storage.review_local_path("o/r", "feat/x")), true)
+  eq(review.review_load_local("o/r", "feat/x"), r)
+end
+
+T["persistence"]["should keep ids stable across a save and load"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "x", anchor = line_anchor(1) })
+  review.review_draft_delete(r, "d1")
+  review.review_save(r)
+  local loaded = review.review_load_pr("o/r", 18)
+  eq(review.review_draft_add(loaded, { body = "y", anchor = line_anchor(1) }).id, "d2")
+end
+
+T["persistence"]["should return nil and no error when there is no review"] = function()
+  local loaded, err = review.review_load_pr("o/r", 18)
+  eq(loaded, nil)
+  eq(err, nil)
+end
+
+T["persistence"]["should return an error and leave the file when it is corrupt"] = function()
+  local path = storage.review_pr_path("o/r", 18)
+  file_write_raw(path, "{oops")
+  local loaded, err = review.review_load_pr("o/r", 18)
+  eq(loaded, nil)
+  expect_match(err, "corrupt")
+  eq(file_read_raw(path), "{oops")
+end
+
+T["persistence"]["should return an error and not overwrite when the file is from a newer version"] = function()
+  local path = storage.review_pr_path("o/r", 18)
+  local newer = vim.json.encode({ version = review.VERSION + 1, kind = "pr" })
+  file_write_raw(path, newer)
+  local loaded, err = review.review_load_pr("o/r", 18)
+  eq(loaded, nil)
+  expect_match(err, "newer")
+  local ok = review.review_save(pr_review())
+  eq(ok, nil)
+  eq(file_read_raw(path), newer)
+end
+
+T["persistence"]["should return an error when the file has the wrong shape"] = function()
+  local path = storage.review_pr_path("o/r", 18)
+  local base = vim.json.decode(vim.json.encode(pr_review()))
+  base.version = 1
+  local function variant(change)
+    local copy = vim.deepcopy(base)
+    change(copy)
+    return copy
+  end
+  local cases = {
+    variant(function(d) d.drafts = "x" end),
+    variant(function(d) d.kind = "weird" end),
+    variant(function(d) d.commit = "" end),
+    variant(function(d) d.decision = "maybe" end),
+    variant(function(d) d.draft_id_next = nil end),
+    variant(function(d) d.drafts = { { id = "d1", type = "note", body = "x" } } end),
+    variant(function(d) d.drafts = { { type = "note", body = "x", anchor = { commit = "A", path = "a" } } } end),
+    variant(function(d)
+      d.drafts = {
+        { id = "d1", type = "note", body = "x", anchor = { commit = "A", path = "a" } },
+        { id = "d1", type = "note", body = "y", anchor = { commit = "A", path = "a" } },
+      }
+    end),
+    variant(function(d) d.submission = { state = "maybe" } end),
+    variant(function(d) d.pr = nil end),
+  }
+  for _, data in ipairs(cases) do
+    file_write_raw(path, vim.json.encode(data))
+    local loaded, err = review.review_load_pr("o/r", 18)
+    eq(loaded, nil)
+    expect_truthy(err)
+  end
+end
+
+T["persistence"]["should refuse to save an invalid review"] = function()
+  local r = pr_review()
+  r.decision = "maybe"
+  eq(review.review_save(r), nil)
+  eq(storage.file_exists(storage.review_pr_path("o/r", 18)), false)
+end
+
+T["persistence"]["should refuse to load with a bad repo or pr"] = function()
+  eq(review.review_load_pr("bad", 18), nil)
+  eq(review.review_load_pr("o/r", -1), nil)
+  eq(review.review_load_local("o/r", ""), nil)
+end
+
+T["archive"] = MiniTest.new_set()
+
+T["archive"]["should move the review into the archive and remove the live file"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "x", anchor = line_anchor(1) })
+  review.review_save(r)
+  local archived = assert(review.review_archive(r, os.time({ year = 2026, month = 12, day = 10, hour = 15, min = 30, sec = 0 })))
+  expect_match(archived, "/o%2Fr/archive/pr-18-20261210-153000.json", true)
+  eq(storage.file_exists(storage.review_pr_path("o/r", 18)), false)
+  eq(review.review_load_pr("o/r", 18), nil)
+end
+
+T["archive"]["should archive a review that was never saved"] = function()
+  local archived = assert(review.review_archive(pr_review()))
+  eq(storage.file_exists(archived), true)
+end
+
+T["archive"]["should not overwrite an archive made in the same second"] = function()
+  local now = 1000
+  local first = review.review_archive(pr_review(), now)
+  local second = review.review_archive(pr_review(), now)
+  neq(first, second)
+  expect_match(second, "%-1%.json$")
+  eq(#review.review_archive_list("o/r"), 2)
+end
+
+T["archive"]["should list archives newest first across prs"] = function()
+  review.review_archive(pr_review({ pr = 7 }), 1000)
+  review.review_archive(pr_review({ pr = 18 }), 3000)
+  review.review_archive(pr_review({ pr = 9 }), 2000)
+  local names = vim.tbl_map(vim.fs.basename, review.review_archive_list("o/r"))
+  expect_match(names[1], "^pr%-18%-")
+  expect_match(names[2], "^pr%-9%-")
+  expect_match(names[3], "^pr%-7%-")
+end
+
+T["archive"]["should list nothing when there is no archive or the repo is bad"] = function()
+  eq(review.review_archive_list("o/r"), {})
+  eq(review.review_archive_list("bad"), {})
+end
+
+T["archive"]["should restore an archived review as the live one"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "keep me", anchor = line_anchor(1) })
+  local archived = review.review_archive(r)
+  local restored = assert(review.review_restore(archived))
+  eq(restored.drafts[1].body, "keep me")
+  eq(review.review_load_pr("o/r", 18).drafts[1].body, "keep me")
+  eq(storage.file_exists(archived), false)
+end
+
+T["archive"]["should refuse to restore over a live review"] = function()
+  local archived = review.review_archive(pr_review())
+  local live = pr_review()
+  review.review_draft_add(live, { body = "live", anchor = line_anchor(1) })
+  review.review_save(live)
+  local restored, err = review.review_restore(archived)
+  eq(restored, nil)
+  expect_match(err, "already")
+  eq(review.review_load_pr("o/r", 18).drafts[1].body, "live")
+  eq(storage.file_exists(archived), true)
+end
+
+T["archive"]["should drop the submission record when restoring"] = function()
+  local r = pr_review()
+  review.review_submission_begin(r)
+  review.review_submission_finish(r, "PRR_1")
+  local restored = review.review_restore(review.review_archive(r))
+  eq(restored.submission, nil)
+end
+
+T["archive"]["should report an error when restoring a missing or corrupt archive"] = function()
+  local missing, missing_err = review.review_restore(root .. "/nope.json")
+  eq(missing, nil)
+  expect_match(missing_err, "no archived review")
+  local path = root .. "/bad.json"
+  file_write_raw(path, "nope")
+  local corrupt, corrupt_err = review.review_restore(path)
+  eq(corrupt, nil)
+  expect_match(corrupt_err, "corrupt")
+end
+
+T["rules"] = MiniTest.new_set()
+
+T["rules"]["should leave drafts untouched when the cache is replaced"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "mine", anchor = line_anchor(1) })
+  review.review_save(r)
+  local before = file_read_raw(storage.review_pr_path("o/r", 18))
+  cache.cache_replace("o/r", 18, { head_oid = "B", threads = { { id = "T1", path = "a.lua", line = 1 } } })
+  cache.cache_replace("o/r", 18, { head_oid = "C" })
+  eq(file_read_raw(storage.review_pr_path("o/r", 18)), before)
+  eq(review.review_load_pr("o/r", 18).commit, "A")
+end
+
+T["rules"]["should keep every draft anchored to the pinned commit"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "a", anchor = line_anchor(1) })
+  review.review_draft_add(r, { body = "b", anchor = { path = "x" } })
+  review.review_carry(r, "B", "")
+  for _, draft in ipairs(r.drafts) do
+    eq(draft.anchor.commit, r.commit)
+  end
+  eq(review.review_submittable(r), true)
+end
+
+return T
