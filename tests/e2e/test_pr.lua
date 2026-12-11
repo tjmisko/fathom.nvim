@@ -452,6 +452,25 @@ T["open fast"]["should say so when the background fetch finds new commits"] = fu
   E.wait_for([[table.concat(_G.notes, "\n"):find("has new commits on GitHub") ~= nil]], "the new commits notice")
 end
 
+T["open fast"]["should pin the review to the worktree head and say so when the pr ref moved past it"] = function()
+  -- An earlier background fetch moved origin/pr/7 past the kept worktree.
+  local seed = T_DIR .. "/seed"
+  vim.fn.writefile({ "three", "x", "y" }, seed .. "/a.txt")
+  E.git(seed, "commit", "-q", "-am", "more")
+  E.git(seed, "push", "-q", origin, "feature")
+  E.git(origin, "update-ref", "refs/pull/7/head", "refs/heads/feature")
+  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/remotes/origin/pr/7")
+  local worktree_head = vim.trim(E.git(agent, "rev-parse", "HEAD"))
+  local moved_head = vim.trim(E.git(repo, "rev-parse", "origin/pr/7"))
+  gh_hang()
+  start()
+  cache_write()
+  open_review()
+  eq(child.lua_get([[require("fathom.pr").session.pr_oid]]), worktree_head)
+  eq(child.lua_get([[require("fathom.pr").session.pr_oid_remote]]), moved_head)
+  E.wait_for([[table.concat(_G.notes, "\n"):find("has new commits on GitHub") ~= nil]], "the new commits notice")
+end
+
 T["open fast"]["should keep a created worktree after the review and reuse it"] = function()
   E.git(repo, "worktree", "remove", agent)
   E.git(repo, "branch", "-q", "-D", "feature")

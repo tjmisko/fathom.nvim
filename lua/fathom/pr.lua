@@ -1008,6 +1008,19 @@ local function open_review_tab(worktree, head, base)
   return tab
 end
 
+---Record and announce a PR head past the one the review is pinned to.
+---@param session FathomPrSession
+---@param oid string
+local function pr_moved_notify(session, oid)
+  session.pr_oid_remote = oid
+  notify(string.format(
+    "#%d has new commits on GitHub (%s); this review stays on %s",
+    session.number,
+    oid:sub(1, 7),
+    session.pr_oid:sub(1, 7)
+  ))
+end
+
 ---@param repo FathomPrRepo
 ---@param number integer
 ---@param opts { prompt_buf: integer|nil, quit_after: boolean }
@@ -1067,6 +1080,18 @@ local function open_pr(repo, number, opts)
   if behind ~= "0" or ahead ~= "0" then
     notify(string.format("%s in %s is %s ahead, %s behind the PR head", head, worktree, ahead, behind), vim.log.levels.WARN)
   end
+  -- The review is pinned to the commit on screen: the worktree's HEAD. A
+  -- local PR ref past it (a kept worktree, an earlier fetch) is a moved head.
+  local pr_oid_local = pr_oid
+  local head_err, worktree_oid = await(git.rev_parse, worktree, "HEAD")
+  if head_err then
+    fail(head_err)
+  end
+  pr_oid = worktree_oid
+  local pr_oid_remote = nil
+  if behind ~= "0" then
+    pr_oid_remote = pr_oid_local
+  end
 
   vim.fn.mkdir(state, "p")
   vim.fn.writefile({ worktree }, state .. "/worktree")
@@ -1100,6 +1125,9 @@ local function open_pr(repo, number, opts)
     pr_oid = pr_oid,
   }
   M.session = session
+  if pr_oid_remote then
+    pr_moved_notify(session, pr_oid_remote)
+  end
   M.review_windows(session)
   -- Background work that landed while the diff opened applies now; the rest
   -- applies when it lands.
@@ -1167,16 +1195,10 @@ function M._fetch_apply(session, fetch)
     session.fetch_error = fetch.err
     return
   end
-  if not fetch.oid or fetch.oid == session.pr_oid then
+  if not fetch.oid or fetch.oid == session.pr_oid or fetch.oid == session.pr_oid_remote then
     return
   end
-  session.pr_oid_remote = fetch.oid
-  notify(string.format(
-    "#%d has new commits on GitHub (%s); this review stays on %s",
-    session.number,
-    fetch.oid:sub(1, 7),
-    session.pr_oid:sub(1, 7)
-  ))
+  pr_moved_notify(session, fetch.oid)
 end
 
 ---Bring a session up to date with a refresh that landed: title and body from
