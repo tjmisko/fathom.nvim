@@ -315,10 +315,10 @@ With `focus.enabled = true`, `:Fathom N` reads the PR body's `## Review focus` s
 The agent prompt, the clipboard and `<leader>vy` take the same markdown:
 
 ```markdown
-I reviewed your code and have the following comments. Please address them.
+Here is my review of your changes. Work through each comment below.
 
-Comment types: ISSUE (problems to fix), SUGGESTION (improvements), QUESTION (please answer), NOTE (observations)
-Lines prefixed with ~ refer to the old (left) side of the diff.
+Types: ISSUE is a problem to fix, SUGGESTION an improvement to make, QUESTION something to answer, NOTE something to know.
+A ~ before a line number means the old (left) side of the diff.
 
 1. **[ISSUE]** `src/api.ts:23` - This endpoint does not handle errors
 2. **[SUGGESTION]** `src/utils.ts:~10-~14` - The old implementation was cleaner

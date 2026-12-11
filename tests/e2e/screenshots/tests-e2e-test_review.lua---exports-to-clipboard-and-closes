@@ -30,10 +30,10 @@
 29|~                                       │~                                                          │~                                                          
 30|~                                       │~                                                          │~                                                          
 31|                                                                                                                                                                
-32|I reviewed your code and have the following comments. Please address them.                                                                                      
+32|Here is my review of your changes. Work through each comment below.                                                                                             
 33|                                                                                                                                                                
-34|Comment types: ISSUE (problems to fix), SUGGESTION (improvements), QUESTION (please answer), NOTE (observations)                                                
-35|Lines prefixed with ~ refer to the old (left) side of the diff.                                                                                                 
+34|Types: ISSUE is a problem to fix, SUGGESTION an improvement to make, QUESTION something to answer, NOTE something to know.                                      
+35|A ~ before a line number means the old (left) side of the diff.                                                                                                 
 36|                                                                                                                                                                
 37|1. **[ISSUE]** `api.lua:5` - error() here swallows the status code, return it too                                                                               
 38|2. **[NOTE]** `api.lua:12` - nice, pcall around decode is the right call                                                                                        
