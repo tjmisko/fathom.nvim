@@ -11,6 +11,7 @@ local M = {}
 local frame = require("fathom.ui.frame")
 local agent = require("fathom.agent")
 local git = require("fathom.git")
+local github = require("fathom.github")
 local core_review = require("fathom.core.review")
 
 M.WIDTH = 84
@@ -192,6 +193,9 @@ function M.state_sentence(state)
     table.insert(parts, M.state_verb(state, destination.id, false))
   end
   local sentence = M.sentence(parts)
+  if state.send.github and M.state_submit_interrupted(state) then
+    sentence = sentence .. " (resumes the interrupted submit)"
+  end
   local moved = M.state_body_count(state)
   if moved == 0 then
     return sentence
@@ -241,24 +245,24 @@ function M.state_body_count(state)
   return count
 end
 
----The review as GitHub gets it: with unpushed commits, each draft carried to
----the PR head where it can be; drafts that move to the body keep their
----original lines. The agent prompt and the clipboard get state.review as is.
+---Where each draft goes on GitHub, given the PR's diff at the commit
+---submitted against: with unpushed commits, drafts are carried to the PR
+---head first and those only in the unpushed commits go to the body. The
+---agent prompt and the clipboard get state.review as is.
 ---@param state fathom.FinishState
----@return fathom.Review
-function M.state_github_review(state)
-  if not state.unpushed then
-    return state.review
-  end
-  local copy = vim.deepcopy(state.review)
-  copy.commit = state.unpushed.plan.commit
-  for _, draft in ipairs(copy.drafts) do
-    local placement = state.unpushed.plan.by_id[draft.id]
-    if placement and placement.kind == "carried" and placement.anchor then
-      draft.anchor = vim.deepcopy(placement.anchor)
-    end
-  end
-  return copy
+---@param pr_diff string|fathom.DiffFile[] `git diff base...commit`
+---@return fathom.SubmitPlan|nil
+---@return string|nil err
+function M.state_submit_plan(state, pr_diff)
+  return core_review.review_submit_plan(state.review, pr_diff, state.unpushed and state.unpushed.plan or nil)
+end
+
+---Is an earlier submit to GitHub recorded as interrupted? Enter resumes it.
+---@param state fathom.FinishState
+---@return boolean
+function M.state_submit_interrupted(state)
+  local submission = state.review.submission
+  return type(submission) == "table" and submission.state == "submitting"
 end
 
 ---@param state fathom.FinishState
@@ -451,6 +455,14 @@ function M.review_from_comments(session, comments, saved)
       if not draft then
         core_review.review_draft_add(review, { type = draft_type, anchor = { commit = commit, path = path }, body = text })
       end
+    end
+  end
+  -- An interrupted (or unrecorded-as-archived) submit comes back with the
+  -- review, after the drafts, which it freezes (rule 5).
+  if type(saved) == "table" and type(saved.submission) == "table" then
+    local state = saved.submission.state
+    if state == "submitting" or state == "done" then
+      review.submission = vim.deepcopy(saved.submission)
     end
   end
   return review, persistable
@@ -742,19 +754,23 @@ local function timer_stop(screen)
   end
 end
 
----Body and decision, saved so a pause keeps them. Drafts stay in the comment
----store until step 7, so they are not saved here.
+---Body, decision and the submission record, saved so a pause keeps them.
+---Drafts stay in the comment store until step 7, so they are not saved here.
 ---@param screen fathom.FinishScreen
+---@return boolean|nil ok
+---@return string|nil err
 local function review_save(screen)
   if not screen.persistable then
-    return
+    return nil, "the review cannot be saved (no owner/name repo or commit)"
   end
   local copy = vim.deepcopy(screen.state.review)
   copy.drafts = {}
   local ok, err = core_review.review_save(copy)
   if not ok then
-    notify("Could not save the review body: " .. tostring(err), vim.log.levels.WARN)
+    notify("Could not save the review: " .. tostring(err), vim.log.levels.WARN)
+    return nil, err
   end
+  return true
 end
 
 ---@param screen fathom.FinishScreen
@@ -851,13 +867,41 @@ local function close(screen)
   frame.frame_close(screen.frame)
 end
 
+---End the round for the comment store: archive the comments, clear marks
+---and reviewed files, close the review. Edits in the PR's checkout stay
+---uncommitted; the state dir is kept when there are any, so the next open
+---treats them as yours.
+---@param session FathomPrSession
+---@param message string
+local function session_end(session, message)
+  require("fathom.store").archive_and_clear()
+  require("fathom.marks").clear_all()
+  require("fathom.storage").clear_reviewed()
+  local pr = require("fathom.pr")
+  local edits = session.worktree and vim.fn.isdirectory(session.worktree) == 1 and pr.edit_count(session.worktree) or 0
+  if edits == 0 then
+    vim.fn.delete(session.state, "rf")
+  else
+    message = message .. string.format("; kept your edits to %d file(s) uncommitted in %s", edits, session.worktree)
+  end
+  notify(message)
+  pr.close_session()
+end
+
+---Pause: keep the comments, reviewed files and edits; close the review.
+---@param session FathomPrSession
+local function session_pause(session)
+  notify(string.format("Paused #%d; drafts kept. Resume with :Fathom %d", session.number, session.number))
+  require("fathom.pr").close_session()
+end
+
 ---@param screen fathom.FinishScreen
 ---@param message string
 local function round_end(screen, message)
   local quit = screen.state.prompt_written
   review_archive(screen)
   close(screen)
-  require("fathom.finish").round_end(screen.session, message)
+  session_end(screen.session, message)
   if quit then
     agent.agent_session_end()
   end
@@ -887,6 +931,77 @@ local function settle(screen, id, err)
   end, M.CLOSE_DELAY_MS)
 end
 
+---Submit the review to GitHub (submit steps 0 to 6): read the PR's diff at
+---the commit submitted against, place every draft, record the submit before
+---the first request (rule 5) and the review id as soon as it exists, then
+---mark it done. An interrupted submit is resumed: github.submit checks
+---GitHub for it before sending anything again. `callback(err)` on the main
+---loop.
+---@param screen fathom.FinishScreen
+---@param callback fun(err: string|nil)
+local function github_send(screen, callback)
+  local state, session = screen.state, screen.session
+  local review = state.review
+  if review.submission and review.submission.state == "done" then
+    callback("this review was already submitted to GitHub; x archives it")
+    return
+  end
+  if not screen.persistable then
+    callback("cannot record the submit: the review has no owner/name repo or commit")
+    return
+  end
+  local unpushed = state.unpushed and state.unpushed.plan or nil
+  local commit = unpushed and unpushed.commit or review.commit
+  git.diff_text(session.worktree, session.base, commit, { merge_base = true }, function(diff_err, diff)
+    if diff_err then
+      callback("could not read the PR's diff: " .. diff_err)
+      return
+    end
+    local plan, plan_err = M.state_submit_plan(state, diff)
+    if not plan then
+      callback(plan_err)
+      return
+    end
+    local resuming = review.submission ~= nil
+    if not resuming then
+      local begun, begin_err = core_review.review_submission_begin(review)
+      if not begun then
+        callback(begin_err)
+        return
+      end
+      review.submission.commit = plan.commit
+    end
+    local saved, save_err = review_save(screen)
+    if not saved then
+      if not resuming then
+        core_review.review_submission_clear(review)
+      end
+      callback("could not record the submit: " .. tostring(save_err))
+      return
+    end
+    github.submit({
+      slug = session.repo.slug,
+      number = session.number,
+      plan = plan,
+      review_id = review.submission.review_id,
+      resuming = resuming,
+      on_review_id = function(review_id)
+        core_review.review_submission_review_id_set(review, review_id)
+        review_save(screen)
+      end,
+    }, nil, function(err, result)
+      if err then
+        callback(err)
+        return
+      end
+      ---@cast result fathom.SubmitResult
+      core_review.review_submission_finish(review, result.review_id)
+      review_save(screen)
+      callback(nil)
+    end)
+  end)
+end
+
 ---@param screen fathom.FinishScreen
 local function send(screen)
   local state = screen.state
@@ -912,8 +1027,7 @@ local function send(screen)
   end, entries)
   for _, id in ipairs(ids) do
     if id == "github" then
-      local github_markdown = agent.agent_export(M.state_github_review(state))
-      require("fathom.finish").github_submit(screen.session, state.review.decision, github_markdown, function(err)
+      github_send(screen, function(err)
         settle(screen, "github", err)
       end)
     elseif id == "prompt" then
@@ -1082,7 +1196,7 @@ local function keys_setup(screen)
       return
     end
     close(screen)
-    require("fathom.finish").round_pause(screen.session)
+    session_pause(screen.session)
   end)
   map("x", function()
     if state.sending then

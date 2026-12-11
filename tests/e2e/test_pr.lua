@@ -12,28 +12,70 @@ local saved_path = vim.env.PATH
 -- main checked out; agent is a worktree with feature.
 local T_DIR, repo, agent, origin
 
--- gh api graphql answers from graphql.json; it hangs while graphql.hang
--- exists (until the case's dir is deleted) and answers a second late while
--- graphql.slow exists.
+-- gh api graphql answers the pull from graphql.json; it hangs while
+-- graphql.hang exists (until the case's dir is deleted) and answers a second
+-- late while graphql.slow exists. The submit's requests are logged to
+-- check.log, create.log, adds.log and submit.log; review.pending and
+-- review.submitted stand for the review on GitHub, and submit.fail makes the
+-- last request fail.
 local GH = [[#!/usr/bin/env bash
 dir=$(dirname "$0")/..
 echo "$1 $2" >> "$dir/calls.log"
+review='{"id":"PRR_7","state":"STATE","viewerDidAuthor":true,"commit":{"oid":"x"},"comments":{"nodes":[]}}'
 case "$1 $2" in
   "api graphql")
     echo "$*" >> "$dir/graphql.log"
-    while [ -f "$dir/graphql.hang" ]; do sleep 0.1; done
-    [ -f "$dir/graphql.slow" ] && sleep 1
-    cat "$dir/graphql.json" ;;
+    case "$*" in
+      *submitPullRequestReview*)
+        echo "$*" >> "$dir/submit.log"
+        if [ -f "$dir/submit.fail" ]; then
+          echo '{"data":{"submitPullRequestReview":null},"errors":[{"path":["submitPullRequestReview"],"message":"review failed"}]}'
+          echo "gh: review failed" >&2; exit 1
+        fi
+        rm -f "$dir/review.pending"; touch "$dir/review.submitted"
+        echo '{"data":{"submitPullRequestReview":{"pullRequestReview":{"id":"PRR_7","state":"COMMENTED"}}}}' ;;
+      *addPullRequestReviewThread*)
+        echo "$*" >> "$dir/adds.log"
+        out=""
+        for alias in $(echo "$*" | grep -oE '[tfr][0-9]+: add' | cut -d: -f1); do
+          out="$out\"$alias\":{\"thread\":{\"id\":\"T_$alias\"},\"comment\":{\"id\":\"C_$alias\"}},"
+        done
+        echo "{\"data\":{${out%,}}}" ;;
+      *"addPullRequestReview(input"*)
+        echo "$*" >> "$dir/create.log"
+        touch "$dir/review.pending"
+        echo '{"data":{"addPullRequestReview":{"pullRequestReview":{"id":"PRR_7"}}}}' ;;
+      *"comments(first:1)"*)
+        echo "$*" >> "$dir/check.log"
+        pending='[]'; ours='null'
+        [ -f "$dir/review.pending" ] && { pending="[${review/STATE/PENDING}]"; ours="${review/STATE/PENDING}"; }
+        [ -f "$dir/review.submitted" ] && ours="${review/STATE/COMMENTED}"
+        echo "{\"data\":{\"repository\":{\"pullRequest\":{\"id\":\"PR_7\",\"pending\":{\"nodes\":$pending},\"reviewThreads\":{\"nodes\":[]}}},\"ours\":$ours}}" ;;
+      *)
+        while [ -f "$dir/graphql.hang" ]; do sleep 0.1; done
+        [ -f "$dir/graphql.slow" ] && sleep 1
+        cat "$dir/graphql.json" ;;
+    esac ;;
   "pr view") echo "title: Feature" ;;
   "pr list")
     [ -f "$dir/list.fail" ] && { echo "gh: offline" >&2; exit 1; }
     cat "$dir/list.json" ;;
-  "pr review")
-    [ -f "$dir/review.fail" ] && { echo "gh: review failed" >&2; exit 1; }
-    echo "$*" >> "$dir/gh.log"
-    while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cp "$2" "$dir/review.body"; shift; done ;;
 esac
 ]]
+
+local function log_read(name)
+  local path = T_DIR .. "/" .. name
+  return vim.fn.filereadable(path) == 1 and table.concat(vim.fn.readfile(path), "\n") or ""
+end
+
+-- How many times a submit request ran, by its log.
+local function log_count(name)
+  local count = 0
+  for _ in log_read(name):gmatch("api graphql") do
+    count = count + 1
+  end
+  return count
+end
 
 local function write_pr(body, base)
   local pr = {
@@ -931,9 +973,20 @@ T["finish"]["should submit to GitHub on enter with the comments and the chosen d
   expect_match(finish_text(), "Request changes on GitHub")
   child.type_keys("<CR>")
   E.wait_for(NO_SESSION, "the review to end")
-  expect_match(table.concat(vim.fn.readfile(T_DIR .. "/gh.log"), "\n"), "pr review 7 %-R .- %-%-request%-changes %-%-body%-file")
-  expect_match(table.concat(vim.fn.readfile(T_DIR .. "/review.body"), "\n"), "hi there")
+  -- The check, the review with its line thread, the submit: three requests.
+  eq({ log_count("check.log"), log_count("create.log"), log_count("adds.log"), log_count("submit.log") }, { 1, 1, 0, 1 })
+  local create = log_read("create.log")
+  expect_match(create, "commit=" .. vim.trim(E.git(agent, "rev-parse", "HEAD")), true)
+  expect_match(create, "p1=a.txt", true)
+  expect_match(create, "b1=hi there", true)
+  expect_match(create, "l1=1", true)
+  expect_match(log_read("submit.log"), "event:REQUEST_CHANGES", true)
   expect_match(notes(), "Requested changes on GitHub %(#7%)")
+  -- Recorded as done in the archived review.
+  local archived = child.lua_get([[require("fathom.core.review").review_archive_list(...)]], { slug() })
+  local saved = vim.json.decode(table.concat(vim.fn.readfile(archived[1]), "\n"))
+  eq(saved.submission.state, "done")
+  eq(saved.submission.review_id, "PRR_7")
 end
 
 T["finish"]["should approve with an empty body when there are no comments"] = function()
@@ -942,7 +995,8 @@ T["finish"]["should approve with an empty body when there are no comments"] = fu
   finish_screen()
   child.type_keys("a", "<CR>")
   E.wait_for(NO_SESSION, "the review to end")
-  expect_match(table.concat(vim.fn.readfile(T_DIR .. "/gh.log"), "\n"), "%-%-approve")
+  expect_match(log_read("submit.log"), "event:APPROVE", true)
+  expect_match(log_read("submit.log"), "-f body= ", true)
 end
 
 T["finish"]["should not request changes or comment without a body or comments"] = function()
@@ -955,24 +1009,51 @@ T["finish"]["should not request changes or comment without a body or comments"] 
   expect_match(finish_text(), "Commenting needs a review body or a comment")
   vim.uv.sleep(200)
   eq(child.lua_get(ON_FINISH), true)
-  eq(vim.fn.filereadable(T_DIR .. "/gh.log"), 0)
+  eq(log_read("check.log"), "")
+  eq(log_read("submit.log"), "")
 end
 
 T["finish"]["should keep the screen and the comments when gh fails"] = function()
-  vim.fn.writefile({}, T_DIR .. "/review.fail")
+  vim.fn.writefile({}, T_DIR .. "/submit.fail")
   start()
   open_review()
   child.lua([[require("fathom.store").add("a.txt", 1, "note", "hi")]])
   finish_screen()
   child.type_keys("<CR>")
   finish_wait_text("Retry: comment on GitHub", "the retry line")
-  expect_match(finish_text(), "gh: review failed")
+  expect_match(finish_text(), "review failed")
   eq(child.lua_get(ON_FINISH), true)
   eq(child.lua_get([[require("fathom.store").count()]]), 1)
+  -- The interrupted submit is recorded with its review id.
+  local saved = child.lua_get([[require("fathom.core.review").review_load_pr(...).submission]], { slug(), 7 })
+  eq(saved.state, "submitting")
+  eq(saved.review_id, "PRR_7")
+end
+
+T["finish"]["should resume an interrupted submit after reopening without creating a second review"] = function()
+  vim.fn.writefile({}, T_DIR .. "/submit.fail")
+  start()
+  open_review()
+  child.lua([[require("fathom.store").add("a.txt", 1, "note", "resume me")]])
+  finish_screen()
+  child.type_keys("<CR>")
+  finish_wait_text("Retry: comment on GitHub", "the retry line")
+  child.type_keys("q")
+  E.wait_for(NO_SESSION, "the review to pause")
+  vim.fn.delete(T_DIR .. "/submit.fail")
+  open_review()
+  finish_screen()
+  expect_match(finish_text(), "Comment on GitHub (resumes the interrupted submit)", true)
+  child.type_keys("<CR>")
+  E.wait_for(NO_SESSION, "the review to end")
+  eq(log_count("create.log"), 1)
+  eq(log_count("submit.log"), 2)
+  -- The second check asked for the recorded review.
+  expect_match(log_read("check.log"), "review=PRR_7", true)
 end
 
 T["finish"]["should retry only the destinations that failed"] = function()
-  vim.fn.writefile({}, T_DIR .. "/review.fail")
+  vim.fn.writefile({}, T_DIR .. "/submit.fail")
   start()
   open_review()
   child.lua([[require("fathom.store").add("a.txt", 1, "issue", "retry me")]])
@@ -986,11 +1067,12 @@ T["finish"]["should retry only the destinations that failed"] = function()
   expect_match(finish_text(), "y ○ Clipboard")
   expect_match(finish_text(), "g ● GitHub")
   child.fn.setreg("+", "untouched")
-  vim.fn.delete(T_DIR .. "/review.fail")
+  vim.fn.delete(T_DIR .. "/submit.fail")
   child.type_keys("<CR>")
   E.wait_for(NO_SESSION, "the review to end")
   eq(child.fn.getreg("+"), "untouched")
-  expect_match(table.concat(vim.fn.readfile(T_DIR .. "/review.body"), "\n"), "retry me")
+  expect_match(log_read("create.log"), "retry me", true)
+  eq(log_count("create.log"), 1)
 end
 
 T["finish"]["should send to the agent prompt on enter and quit when opened from pi's prompt"] = function()
@@ -1013,7 +1095,7 @@ T["finish"]["should send to the agent prompt on enter and quit when opened from 
   expect_match(text, "`a.txt:1` %- hi there")
   eq(child.lua_get("_G.quit_called"), true)
   eq(child.api.nvim_buf_get_name(0), prompt)
-  eq(vim.fn.filereadable(T_DIR .. "/gh.log"), 0)
+  eq(log_read("check.log"), "")
 end
 
 T["finish"]["should offer the agent prompt when Claude Code's variables are set and the buffer is a temp markdown file"] = function()
@@ -1073,9 +1155,12 @@ T["finish"]["should say the review has unpushed commits and which drafts move to
   child.type_keys("g")
   child.type_keys("<CR>")
   E.wait_for(NO_SESSION, "the review to end")
-  local body = table.concat(vim.fn.readfile(T_DIR .. "/review.body"), "\n")
-  expect_match(body, "`a.txt:1` - on a pushed line", true)
-  expect_match(body, "`a.txt:4` - on the unpushed line", true)
+  -- Against the PR head: the pushed line as a thread, the unpushed one in the body.
+  local create = log_read("create.log")
+  expect_match(create, "commit=" .. vim.trim(E.git(origin, "rev-parse", "feature")), true)
+  expect_match(create, "b1=on a pushed line", true)
+  expect_no_match(create, "unpushed line", true)
+  expect_match(log_read("submit.log"), "`a.txt:4` - on the unpushed line", true)
   expect_match(child.fn.getreg("+"), "`a.txt:4` - on the unpushed line", true)
 end
 
@@ -1113,7 +1198,7 @@ T["finish"]["should toggle destinations and expand drafts with their code"] = fu
   child.type_keys("<CR>")
   E.wait_for(NO_SESSION, "the review to end")
   expect_match(child.fn.getreg("+"), "`a.txt:1` %- first line")
-  eq(vim.fn.filereadable(T_DIR .. "/gh.log"), 0)
+  eq(log_read("check.log"), "")
 end
 
 T["finish"]["should move by item with j and k and keep the cursor off the labels"] = function()

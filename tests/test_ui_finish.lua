@@ -499,20 +499,47 @@ end
 
 T["unpushed"]["should give GitHub carried anchors and keep the original ones for the prompt and clipboard"] = function()
   local state = unpushed_state({ drafts = 2, to_body = { "d2" } })
-  local github_review = finish.state_github_review(state)
-  eq(github_review.commit, "e4f5a6b7c8d9")
-  eq(github_review.drafts[1].anchor, { commit = "e4f5a6b7c8d9", path = "a.lua", side = "RIGHT", line = 3 })
-  eq(github_review.drafts[2].anchor.line, 2)
+  local diff = table.concat({
+    "diff --git a/a.lua b/a.lua",
+    "--- a/a.lua",
+    "+++ b/a.lua",
+    "@@ -1,4 +1,4 @@",
+    " one",
+    " two",
+    "-three",
+    "+THREE",
+    " four",
+  }, "\n")
+  local plan = assert(finish.state_submit_plan(state, diff))
+  eq(plan.commit, "e4f5a6b7c8d9")
+  eq(#plan.threads, 1)
+  eq(plan.threads[1].line, 3)
+  eq(plan.in_body, { "d2" })
+  expect_match(plan.body, "`a.lua:2` - Draft 2", true)
   -- The review itself is untouched.
   eq(state.review.drafts[1].anchor.line, 1)
   eq(state.review.commit, "A")
 end
 
-T["unpushed"]["should give GitHub the review as is when nothing is unpushed"] = function()
+T["unpushed"]["should plan against the review's commit when nothing is unpushed"] = function()
   local state = state_with({ drafts = 1 })
-  eq(finish.state_github_review(state), state.review)
+  local plan = assert(finish.state_submit_plan(state, "diff --git a/a.lua b/a.lua\n--- a/a.lua\n+++ b/a.lua\n@@ -1 +1 @@\n-x\n+y\n"))
+  eq(plan.commit, "A")
+  eq(plan.threads[1].key, "d1")
   eq(finish.state_sentence(state), "Comment on GitHub")
   expect_no_match(finish.render_header(state, INFO, 84).lines[2], "unpushed", true)
+end
+
+T["unpushed"]["should say Enter resumes an interrupted submit"] = function()
+  local state = state_with({ drafts = 1 })
+  state.review.submission = { state = "submitting", commit = "A", at = 1 }
+  eq(finish.state_submit_interrupted(state), true)
+  eq(finish.state_sentence(state), "Comment on GitHub (resumes the interrupted submit)")
+  -- The decision can still change: only the last request sends it.
+  eq(finish.state_decide(state, "approve"), true)
+  state.send.github = false
+  state.send.clipboard = true
+  eq(finish.state_sentence(state), "Copy to the clipboard")
 end
 
 T["unpushed"]["should clear on nil or a zero count and ignore bad input"] = function()
