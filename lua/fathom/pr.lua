@@ -1735,7 +1735,11 @@ function M.forward(arg)
       fail(string.format("%s is not at %s, the commit this review is on; move it back first", worktree, pinned:sub(1, 7)))
     end
     if edit_count_async(worktree) > 0 then
-      fail(worktree .. " has uncommitted changes; commit or stash them before moving the review")
+      fail(string.format(
+        "%s has uncommitted changes; moving the review would carry them onto %s, a commit they were not made on. Commit or stash them first",
+        worktree,
+        new:sub(1, 7)
+      ))
     end
     local core_review = require("fathom.core.review")
     local saved, saved_err = core_review.review_load_pr(repo.slug, number)

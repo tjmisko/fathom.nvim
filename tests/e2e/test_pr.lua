@@ -1465,6 +1465,7 @@ T["forward"]["should refuse to move while the worktree has uncommitted changes"]
   edit_agent()
   child.cmd("Fathom forward")
   E.wait_for([[table.concat(_G.notes, "\n"):find("uncommitted changes", 1, true) ~= nil]], "the refusal")
+  expect_match(notes(), "has uncommitted changes; moving the review would carry them onto " .. new:sub(1, 7) .. ", a commit they were not made on. Commit or stash them first", true)
   eq(vim.trim(E.git(agent, "rev-parse", "HEAD")), pinned)
   eq(child.lua_get([[require("fathom.pr").session.pr_oid]]), pinned)
 end
