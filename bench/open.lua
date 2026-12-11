@@ -1,7 +1,9 @@
 -- make bench: time :Fathom to the diff on screen, on a local fixture
--- repository with gh stubbed to hang, for a cached PR and for a first open
--- (no worktree, no cache, PR ref never fetched). Each run is a fresh child
--- Neovim, as `review 7` from the shell would be.
+-- repository, for a cached PR and for a first open (no worktree, no cache,
+-- PR ref never fetched) with gh stubbed to hang, and for a first open with
+-- gh answering at once. Each run is a fresh child Neovim, as `review 7` from
+-- the shell would be. A first open with gh hanging includes the wait for gh
+-- (pr.first_open_wait_ms).
 --
 -- Timing is measured, not asserted: this prints the times and a SLOW warning
 -- when the cached open misses its target, and never fails.
@@ -22,17 +24,25 @@ dir=$(dirname "$0")/..
 while [ -d "$dir" ]; do sleep 0.2; done
 ]]
 
+-- Answers the PR query at once.
+local GH_ANSWERS = [[#!/usr/bin/env bash
+cat <<'JSON'
+{"data":{"rateLimit":{"cost":1,"remaining":4999},"repository":{"pullRequest":{"id":"PR_7","title":"Bench","body":"","headRefOid":"0000000000000000000000000000000000000007","baseRefOid":"0000000000000000000000000000000000000000","headRefName":"feature","baseRefName":"main","state":"OPEN","author":{"login":"a"}}}}}
+JSON
+]]
+
 local function out(line)
   io.stdout:write(line .. "\n")
   io.stdout:flush()
 end
 
 ---origin with main and feature, PR 7 on feature; repo is a clone on main.
+---@param gh string|nil the gh stub; default hangs
 ---@return { dir: string, origin: string, repo: string }
-local function fixture()
+local function fixture(gh)
   local dir = E.tempdir()
   vim.fn.mkdir(dir .. "/bin", "p")
-  vim.fn.writefile(vim.split(GH, "\n"), dir .. "/bin/gh")
+  vim.fn.writefile(vim.split(gh or GH, "\n"), dir .. "/bin/gh")
   vim.fn.setfperm(dir .. "/bin/gh", "rwxr-xr-x")
   local origin = dir .. "/origin.git"
   vim.fn.system({ "git", "init", "-q", "--bare", origin })
@@ -126,10 +136,10 @@ local function report(label, times, runs)
   end, times)
   local m = median(times)
   if not m then
-    out(string.format("  %-12s no run drew the diff (%d tried)", label, runs))
+    out(string.format("  %-15s no run drew the diff (%d tried)", label, runs))
     return nil
   end
-  out(string.format("  %-12s median %4.0fms  min %4.0fms  runs: %s%s", label, m, math.min(unpack(times)), table.concat(each, " "),
+  out(string.format("  %-15s median %4.0fms  min %4.0fms  runs: %s%s", label, m, math.min(unpack(times)), table.concat(each, " "),
     #times < runs and string.format("  (%d timed out)", runs - #times) or ""))
   return m
 end
@@ -159,10 +169,11 @@ local function bench_cached()
   return times
 end
 
-local function bench_first()
+---@param gh string|nil
+local function bench_first(gh)
   local times = {}
   for _ = 1, RUNS_FIRST do
-    local f = fixture()
+    local f = fixture(gh)
     vim.env.PATH = f.dir .. "/bin:" .. saved_path
     local ms = time_open(f.repo)
     if ms then
@@ -175,9 +186,10 @@ local function bench_first()
 end
 
 local ok, err = pcall(function()
-  out("fathom bench: :Fathom 7 to the diff on screen, gh hanging, local fixture repo")
+  out("fathom bench: :Fathom 7 to the diff on screen, local fixture repo")
   local cached = report("cached open", bench_cached(), RUNS_CACHED)
-  report("first open", bench_first(), RUNS_FIRST)
+  report("first, gh hangs", bench_first(), RUNS_FIRST)
+  report("first, gh ok", bench_first(GH_ANSWERS), RUNS_FIRST)
   if cached and cached > TARGET_CACHED_MS then
     out(string.format("SLOW: the cached open took %.0fms, over the %dms target", cached, TARGET_CACHED_MS))
   end

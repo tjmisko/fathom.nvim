@@ -248,6 +248,12 @@ pr.worktree_cmd ~
     worktree and prints its path last. When nil (default), fathom.nvim runs
     `git worktree add` next to the repository.
 
+pr.first_open_wait_ms ~
+    How long the first open of a PR, with nothing cached, waits for GitHub
+    to name its base and head branches before fetching. Without an answer
+    it fetches only the PR head and the remote's default branch, and
+    reopens the diff if GitHub later names another base. Defaults to 300.
+
 ==============================================================================
 5. KEYMAPS                                                   *fathom-keymaps*
 

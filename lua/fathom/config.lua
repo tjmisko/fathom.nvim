@@ -140,6 +140,7 @@ M.defaults = {
   pr = {
     repo_dirs = {}, -- where :Fathom owner/repo#18 looks for a checkout of owner/repo
     worktree_cmd = nil, -- function(branch, base) returning argv that creates a worktree and prints its path last
+    first_open_wait_ms = 300, -- a PR never opened before waits this long for gh to name its branches before fetching
   },
   focus = {
     enabled = false, -- Core files first, then Peripheral, each with its intent

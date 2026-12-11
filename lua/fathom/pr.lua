@@ -18,6 +18,9 @@ local cache = require("fathom.core.cache")
 -- A fetch the open waits on gives up after this; background work too.
 M.FETCH_TIMEOUT_MS = 120000
 M.PULL_TIMEOUT_MS = 60000
+-- A first open (no cache) waits this long for gh to name base and head,
+-- unless pr.first_open_wait_ms says otherwise.
+M.FIRST_OPEN_WAIT_MS = 300
 
 local function notify(msg, level)
   vim.notify(msg, level or vim.log.levels.INFO, { title = "fathom.nvim" })
@@ -400,18 +403,16 @@ local function names_of(snapshot)
 end
 
 ---Refspecs for the one fetch an open makes: the PR head, the base branch,
----and the head branch when the remote has it. The head branch is a glob, so
----a fork's branch that is not on the remote matches nothing instead of
----failing the fetch. Without names (first open, no cache): the PR head and
----every branch, so the base and head can be found among them.
+---and the head branch when it is known. The head branch is a glob, so a
+---fork's branch that is not on the remote matches nothing instead of failing
+---the fetch. Without names, the PR head alone; never every branch.
 ---@param remote string
 ---@param number integer
 ---@param names FathomPrNames|nil
 ---@return string[]
 function M.fetch_refspecs(remote, number, names)
   local refspecs = { string.format("+refs/pull/%d/head:refs/remotes/%s/pr/%d", number, remote, number) }
-  if not names then
-    table.insert(refspecs, string.format("+refs/heads/*:refs/remotes/%s/*", remote))
+  if not names or names.base == "" then
     return refspecs
   end
   table.insert(refspecs, string.format("+refs/heads/%s:refs/remotes/%s/%s", names.base, remote, names.base))
@@ -439,25 +440,36 @@ local function local_pr_oid(repo, number, names)
   return pr_oid
 end
 
----Base and head without GitHub, after a fetch of every branch: the base is
----the remote's default branch (else main or master); the head is a remote
----branch at the PR's head commit, "" when none is (a fork). In a coroutine.
+---The remote's default branch without fetching any branch: the local
+---<remote>/HEAD (set by clone), else a local <remote>/main or master, else
+---what the remote's HEAD names (ls-remote), else "main". In a coroutine.
 ---@param repo FathomPrRepo
----@param number integer
----@return FathomPrNames
-local function names_guess(repo, number)
+---@return string
+local function base_default(repo)
   local remote = repo.remote
   local _, base = await(git.remote_default_branch, repo.root, remote)
-  if not base then
-    for _, candidate in ipairs({ "main", "master" }) do
-      local _, oid = await(git.rev_parse, repo.root, remote .. "/" .. candidate)
-      if oid then
-        base = candidate
-        break
-      end
+  if base then
+    return base
+  end
+  for _, candidate in ipairs({ "main", "master" }) do
+    local _, oid = await(git.rev_parse, repo.root, remote .. "/" .. candidate)
+    if oid then
+      return candidate
     end
   end
-  base = base or "main"
+  local _, queried = await(git.remote_head_query, repo.root, remote, { timeout = M.FETCH_TIMEOUT_MS })
+  return queried or "main"
+end
+
+---Head without GitHub: a remote-tracking branch already here that points at
+---the PR's head commit, "" when none does (a fork, or never fetched). In a
+---coroutine.
+---@param repo FathomPrRepo
+---@param number integer
+---@param base string
+---@return FathomPrNames
+local function names_guess(repo, number, base)
+  local remote = repo.remote
   local _, pr_oid = await(git.rev_parse, repo.root, remote .. "/pr/" .. number)
   if not pr_oid then
     return { head = "", base = base }
@@ -469,6 +481,52 @@ local function names_guess(repo, number)
     end
   end
   return { head = "", base = base }
+end
+
+---How long a first open (no cache) waits for gh to name base and head.
+---@return integer ms
+function M.first_open_wait_ms()
+  local wait = (config.get().pr or {}).first_open_wait_ms
+  if type(wait) ~= "number" or wait ~= wait or wait < 0 then
+    return M.FIRST_OPEN_WAIT_MS
+  end
+  return math.floor(math.min(wait, M.FETCH_TIMEOUT_MS))
+end
+
+---Wait in a coroutine until the refresh lands or `ms` pass, whichever is
+---first, without blocking the main loop: the coroutine yields and a timer
+---or the refresh resumes it.
+---@param refresh FathomPrRefresh
+---@param ms integer
+---@return boolean landed
+function M._refresh_wait(refresh, ms)
+  if refresh.done then
+    return true
+  end
+  if ms <= 0 then
+    return false
+  end
+  local co = coroutine.running()
+  local timer = assert(vim.uv.new_timer())
+  local resumed = false
+  local function resume()
+    if resumed then
+      return
+    end
+    resumed = true
+    timer:stop()
+    if not timer:is_closing() then
+      timer:close()
+    end
+    refresh.on_done = nil
+    coroutine.resume(co)
+  end
+  refresh.on_done = function()
+    vim.schedule(resume)
+  end
+  timer:start(ms, 0, vim.schedule_wrap(resume))
+  coroutine.yield()
+  return refresh.done
 end
 
 ---The local branch a PR is reviewed on: its head branch, or pr-N when that
@@ -1012,6 +1070,35 @@ local function pr_moved_notify(session, oid)
   ))
 end
 
+---Fetch for a first open, with no cache to name base and head. gh gets a
+---short wait (pr.first_open_wait_ms) to name them; if it does, the fetch is
+---exactly the PR head, the base and the head branch. If not, the PR head and
+---the remote's default branch, never every branch; a different base named
+---later reopens the diff (_refresh_apply). In a coroutine.
+---@param repo FathomPrRepo
+---@param number integer
+---@param refresh FathomPrRefresh
+---@return FathomPrNames
+function M._names_first_open(repo, number, refresh)
+  local remote = repo.remote
+  M._refresh_wait(refresh, M.first_open_wait_ms())
+  local answered = names_of(refresh.snapshot)
+  local fetch_names = answered or { head = "", base = base_default(repo) }
+  local err = await(git.fetch, repo.root, remote, M.fetch_refspecs(remote, number, fetch_names), { timeout = M.FETCH_TIMEOUT_MS })
+  if err then
+    fail(err)
+  end
+  if answered then
+    return answered
+  end
+  -- gh may have answered during the fetch; its names win when their refs are here.
+  answered = names_of(refresh.snapshot)
+  if answered and local_pr_oid(repo, number, answered) then
+    return answered
+  end
+  return names_guess(repo, number, fetch_names.base)
+end
+
 ---@param repo FathomPrRepo
 ---@param number integer
 ---@param opts { prompt_buf: integer|nil, quit_after: boolean }
@@ -1027,17 +1114,21 @@ local function open_pr(repo, number, opts)
   local names = names_of(cached)
 
   -- With a cache and the refs it names, draw now and fetch behind. Else
-  -- (first open, or refs gone) wait on the one fetch, never on gh.
+  -- (first open, or refs gone) wait on the one fetch; a first open gives gh
+  -- only a short head start to name the branches (_names_first_open).
   local pr_oid = local_pr_oid(repo, number, names)
   local fetch = nil
   if not pr_oid then
     progress.set(label .. "fetching…")
-    local err = await(git.fetch, repo.root, remote, M.fetch_refspecs(remote, number, names), { timeout = M.FETCH_TIMEOUT_MS })
-    if err then
-      fail(err)
+    if names then
+      -- The cache names them but the refs are gone: fetch exactly those.
+      local err = await(git.fetch, repo.root, remote, M.fetch_refspecs(remote, number, names), { timeout = M.FETCH_TIMEOUT_MS })
+      if err then
+        fail(err)
+      end
+    else
+      names = M._names_first_open(repo, number, refresh)
     end
-    -- Use GitHub's names if the refresh already landed; never wait for it.
-    names = names or names_of(refresh.snapshot) or names_guess(repo, number)
     pr_oid = local_pr_oid(repo, number, names)
     if not pr_oid then
       fail(string.format("No %s/pr/%d and %s/%s after fetching", remote, number, remote, names.base))
@@ -1262,11 +1353,12 @@ function M.prefetch(arg, callback)
       coroutine.yield()
     end
     local names = names_of(refresh.snapshot) or names_of(cache.cache_read(repo.slug, spec.number))
-    local err = await(git.fetch, repo.root, repo.remote, M.fetch_refspecs(repo.remote, spec.number, names), { timeout = M.FETCH_TIMEOUT_MS })
+    local base = names and names.base or base_default(repo)
+    local err = await(git.fetch, repo.root, repo.remote, M.fetch_refspecs(repo.remote, spec.number, names or { head = "", base = base }), { timeout = M.FETCH_TIMEOUT_MS })
     if err then
       fail(err)
     end
-    names = names or names_guess(repo, spec.number)
+    names = names or names_guess(repo, spec.number, base)
     if not local_pr_oid(repo, spec.number, names) then
       fail(string.format("No %s/pr/%d and %s/%s after fetching", repo.remote, spec.number, repo.remote, names.base))
     end

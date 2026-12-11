@@ -293,4 +293,28 @@ function M.remote_default_branch(root, remote, callback)
   end)
 end
 
+---The branch `remote`'s HEAD names on the remote itself, read with
+---`git ls-remote --symref` (one round trip, no refs written). nil, nil when
+---the remote does not say.
+---@param root string
+---@param remote string
+---@param opts fathom.GitOpts|nil
+---@param callback fun(err: string|nil, branch: string|nil)
+function M.remote_head_query(root, remote, opts, callback)
+  M.git_run(root, { "ls-remote", "--symref", remote, "HEAD" }, opts, function(err, stdout)
+    if err then
+      callback(err)
+      return
+    end
+    for line in ((stdout or "") .. "\n"):gmatch("(.-)\r?\n") do
+      local branch = line:match("^ref: refs/heads/(%S+)%s+HEAD$")
+      if branch then
+        callback(nil, branch)
+        return
+      end
+    end
+    callback(nil, nil)
+  end)
+end
+
 return M

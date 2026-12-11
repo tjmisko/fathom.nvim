@@ -406,6 +406,42 @@ T["open fast"]["should open a pr never seen before while gh hangs, waiting only 
   eq(child.lua_get([[require("fathom.pr").session.title]]), "")
 end
 
+local function remote_ref_exists(name)
+  return vim.fn.system({ "git", "-C", repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" .. name }) ~= ""
+end
+
+T["open fast"]["should fetch only the pr head and the default branch, never every branch, when gh does not answer in time"] = function()
+  E.git(origin, "branch", "unrelated", "main")
+  gh_hang()
+  start()
+  child.lua([[require("fathom.config").get().pr.first_open_wait_ms = 50]])
+  open_review()
+  eq(remote_ref_exists("pr/7"), true)
+  eq(remote_ref_exists("unrelated"), false)
+  eq(child.lua_get([[require("fathom.pr").session.base]]), "origin/main")
+end
+
+T["open fast"]["should fetch the base gh names when it answers within the wait, without reopening"] = function()
+  E.git(origin, "branch", "develop", "main")
+  E.git(origin, "branch", "unrelated", "main")
+  write_pr("", "develop")
+  start()
+  child.lua([[require("fathom.config").get().pr.first_open_wait_ms = 5000]])
+  open_review()
+  eq(child.lua_get([[require("fathom.pr").session.base]]), "origin/develop")
+  eq(remote_ref_exists("develop"), true)
+  eq(remote_ref_exists("unrelated"), false)
+  expect_no_match(notes(), "merges into")
+end
+
+T["open fast"]["should draw the diff without waiting the full first-open wait when gh answers"] = function()
+  start()
+  child.lua([[require("fathom.config").get().pr.first_open_wait_ms = 10000]])
+  local started = vim.uv.now()
+  open_review()
+  eq(vim.uv.now() - started < 9000, true)
+end
+
 T["open fast"]["should fill the title and the cache when the refresh lands"] = function()
   start()
   open_review()

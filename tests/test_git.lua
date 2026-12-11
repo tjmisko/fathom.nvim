@@ -512,6 +512,42 @@ T["refs"]["should give the remote's default branch, or nil when it has none"] = 
   eq(branch, nil)
 end
 
+T["remote_head_query"] = MiniTest.new_set()
+
+T["remote_head_query"]["should read the branch from ls-remote --symref when the remote names one"] = function()
+  git.runner_set(runner_stub(function()
+    return ok("ref: refs/heads/trunk\tHEAD\n4b825dc642cb6eb9a060e54bf8d69288fbee4904\tHEAD\n")
+  end))
+  local err, branch = await(function(cb)
+    git.remote_head_query("/repo", "origin", nil, cb)
+  end)
+  eq({ err, branch }, { nil, "trunk" })
+  eq(args_after_root(calls[1].cmd), { "ls-remote", "--symref", "origin", "HEAD" })
+end
+
+T["remote_head_query"]["should answer nil when the remote names no branch"] = function()
+  for _, stdout in ipairs({ "", "4b825dc\tHEAD\n", "ref: refs/tags/v1\tHEAD\n", "garbage" }) do
+    git.runner_set(runner_stub(function()
+      return ok(stdout)
+    end))
+    local err, branch = await(function(cb)
+      git.remote_head_query("/repo", "origin", nil, cb)
+    end)
+    eq({ err, branch }, { nil, nil })
+  end
+end
+
+T["remote_head_query"]["should report an error when ls-remote fails"] = function()
+  git.runner_set(runner_stub(function()
+    return failed("fatal: could not read from remote", 128)
+  end))
+  local err, branch = await(function(cb)
+    git.remote_head_query("/repo", "origin", nil, cb)
+  end)
+  expect_match(err, "could not read from remote")
+  eq(branch, nil)
+end
+
 T["real git"] = MiniTest.new_set()
 
 T["real git"]["should fetch a pr ref and create its worktree in a real repository"] = function()

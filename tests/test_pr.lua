@@ -50,11 +50,12 @@ T["fetch_refspecs"]["should fetch the pr head, the base and a glob of the head b
   })
 end
 
-T["fetch_refspecs"]["should fetch the pr head and every branch when names are not known"] = function()
-  eq(pr.fetch_refspecs("upstream", 3, nil), {
-    "+refs/pull/3/head:refs/remotes/upstream/pr/3",
-    "+refs/heads/*:refs/remotes/upstream/*",
-  })
+T["fetch_refspecs"]["should fetch only the pr head, never every branch, when names are not known"] = function()
+  eq(pr.fetch_refspecs("upstream", 3, nil), { "+refs/pull/3/head:refs/remotes/upstream/pr/3" })
+  eq(pr.fetch_refspecs("origin", 3, { head = "", base = "" }), { "+refs/pull/3/head:refs/remotes/origin/pr/3" })
+  for _, refspec in ipairs(pr.fetch_refspecs("origin", 3, { head = "", base = "main" })) do
+    eq(refspec:find("*", 1, true), nil)
+  end
 end
 
 T["fetch_refspecs"]["should skip the head branch when it is unknown or the base itself"] = function()
@@ -63,6 +64,110 @@ T["fetch_refspecs"]["should skip the head branch when it is unknown or the base 
     "+refs/heads/main:refs/remotes/origin/main",
   })
   eq(#pr.fetch_refspecs("origin", 1, { head = "main", base = "main" }), 2)
+end
+
+T["first_open_wait_ms"] = MiniTest.new_set({
+  hooks = {
+    post_case = function()
+      require("fathom.config").get().pr.first_open_wait_ms = 300
+    end,
+  },
+})
+
+T["first_open_wait_ms"]["should default to 300ms"] = function()
+  eq(pr.first_open_wait_ms(), 300)
+end
+
+T["first_open_wait_ms"]["should take pr.first_open_wait_ms, including 0"] = function()
+  local cfg = require("fathom.config").get()
+  cfg.pr.first_open_wait_ms = 50
+  eq(pr.first_open_wait_ms(), 50)
+  cfg.pr.first_open_wait_ms = 0
+  eq(pr.first_open_wait_ms(), 0)
+end
+
+T["first_open_wait_ms"]["should fall back to the default for a value that is not a usable wait"] = function()
+  local cfg = require("fathom.config").get()
+  for _, value in ipairs({ -1, "300", 0 / 0, true }) do
+    cfg.pr.first_open_wait_ms = value
+    eq(pr.first_open_wait_ms(), pr.FIRST_OPEN_WAIT_MS)
+  end
+  cfg.pr.first_open_wait_ms = math.huge
+  eq(pr.first_open_wait_ms(), pr.FETCH_TIMEOUT_MS)
+end
+
+T["refresh_wait"] = MiniTest.new_set()
+
+-- Run _refresh_wait in a coroutine; returns a record filled when it returns.
+local function refresh_wait_start(refresh, ms)
+  local record = { returned = false }
+  coroutine.wrap(function()
+    record.started = vim.uv.hrtime()
+    record.landed = pr._refresh_wait(refresh, ms)
+    record.ms = (vim.uv.hrtime() - record.started) / 1e6
+    record.returned = true
+  end)()
+  return record
+end
+
+T["refresh_wait"]["should return at once when the refresh already landed"] = function()
+  local record = refresh_wait_start({ done = true }, 5000)
+  eq(record.returned, true)
+  eq(record.landed, true)
+end
+
+T["refresh_wait"]["should return as soon as the refresh lands, before the wait is up"] = function()
+  local refresh = { done = false }
+  local record = refresh_wait_start(refresh, 5000)
+  eq(record.returned, false)
+  vim.defer_fn(function()
+    refresh.done = true
+    refresh.on_done()
+  end, 20)
+  vim.wait(2000, function()
+    return record.returned
+  end, 5)
+  eq(record.landed, true)
+  eq(record.ms < 1000, true)
+  -- The open sets its own on_done afterwards.
+  eq(refresh.on_done, nil)
+end
+
+T["refresh_wait"]["should give up after the wait when gh does not answer"] = function()
+  local refresh = { done = false }
+  local record = refresh_wait_start(refresh, 40)
+  vim.wait(2000, function()
+    return record.returned
+  end, 5)
+  eq(record.landed, false)
+  eq(record.ms >= 35, true)
+  eq(refresh.on_done, nil)
+  -- A late answer after giving up resumes nothing.
+  refresh.done = true
+  eq(refresh.on_done, nil)
+end
+
+T["refresh_wait"]["should not wait at all when the wait is 0"] = function()
+  local record = refresh_wait_start({ done = false }, 0)
+  eq(record.returned, true)
+  eq(record.landed, false)
+end
+
+T["refresh_wait"]["should keep the main loop running while it waits"] = function()
+  local refresh = { done = false }
+  local record = refresh_wait_start(refresh, 200)
+  local ticked = false
+  vim.schedule(function()
+    ticked = true
+  end)
+  vim.wait(100, function()
+    return ticked
+  end, 5)
+  eq(ticked, true)
+  eq(record.returned, false)
+  vim.wait(2000, function()
+    return record.returned
+  end, 5)
 end
 
 T["state_root"] = MiniTest.new_set()

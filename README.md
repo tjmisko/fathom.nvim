@@ -268,6 +268,7 @@ To disable a keymap, set it to `false`.
 | `export.clear_on_close` | `true` | `q` archives and clears the comments after the export |
 | `pr.repo_dirs` | `{}` | Directories whose subdirectories `:Fathom owner/repo#18` searches for a checkout |
 | `pr.worktree_cmd` | `nil` | `function(branch, base)` returning a command that creates a worktree and prints its path last. With `nil`, `git worktree add` next to the repository |
+| `pr.first_open_wait_ms` | `300` | How long the first open of a PR (no cache) waits for GitHub to name its base and head before fetching. Without an answer it fetches the PR head and the default branch |
 
 An example setup:
 
