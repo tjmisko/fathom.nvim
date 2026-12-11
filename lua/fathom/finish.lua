@@ -1,302 +1,84 @@
--- The finish screen of a PR review: one key sends, submits, pauses or
--- abandons it, and settles your edits.
+-- The end of a PR review round for the existing comment store: submit to
+-- GitHub with gh, pause, or end the round. The finish screen itself is
+-- lua/fathom/ui/finish.lua; the GitHub submit here stays until the new
+-- submit (step 4 of docs/design/new-core.md) replaces it.
 local M = {}
 
 local store = require("fathom.store")
 local storage = require("fathom.storage")
-local export = require("fathom.export")
 
 local function notify(msg, level)
   vim.notify(msg, level or vim.log.levels.INFO, { title = "fathom.nvim" })
 end
 
-local EDIT_CHOICES = { "keep", "commit", "discard" }
+local VERDICT = {
+  comment = "--comment",
+  approve = "--approve",
+  changes = "--request-changes",
+}
 
----@class FathomFinishState
----@field session FathomPrSession
----@field markdown string|nil
----@field edits integer
----@field edit_choice string
----@field buf integer
----@field win integer
----@field busy boolean
-
----@type FathomFinishState|nil
-local current = nil
-
----@param state FathomFinishState
----@return string[] lines, table[] highlights { line, col_start, col_end, group }
-local function render(state)
-  local s = state.session
-  local lines, hls = {}, {}
-  local function add(text, group)
-    table.insert(lines, text)
-    if group then
-      table.insert(hls, { #lines - 1, 0, -1, group })
-    end
+---Submit a review with `gh pr review`. `callback` runs on the main loop with
+---nil on success or the reason it failed.
+---@param session FathomPrSession
+---@param decision "comment"|"changes"|"approve"
+---@param markdown string the review body
+---@param callback fun(err: string|nil)
+function M.github_submit(session, decision, markdown, callback)
+  local flag = VERDICT[decision]
+  if not flag then
+    vim.schedule(function()
+      callback("unknown decision: " .. tostring(decision))
+    end)
+    return
   end
-  local function key(k, label, note)
-    add(string.format("  %s  %-18s%s", k, label, note or ""))
-    table.insert(hls, { #lines - 1, 2, 3, "Special" })
-    if note then
-      table.insert(hls, { #lines - 1, 23, -1, "Comment" })
-    end
-  end
-
-  add(string.format(" #%d  %s", s.number, s.title), "Title")
-  add(string.format(" %d comments · %d reviewed · %d edited", store.count(), vim.tbl_count(storage.load_reviewed()), state.edits), "Comment")
-  add("")
-  if s.prompt_buf and vim.api.nvim_buf_is_valid(s.prompt_buf) then
-    key("s", "Send to Claude")
-  end
-  key("c", "Comment")
-  key("a", "Approve")
-  key("r", "Request changes")
-  key("p", "Pause", "keep everything, resume later")
-  key("x", "Abandon", "submit nothing, clear comments")
-  if state.edits > 0 then
-    add("")
-    local parts = {}
-    for _, choice in ipairs(EDIT_CHOICES) do
-      table.insert(parts, choice == state.edit_choice and ("[" .. choice .. "]") or choice)
-    end
-    key("e", "Edits", table.concat(parts, "  "))
-  end
-  add("")
-  add(" " .. string.rep("─", 60), "NonText")
-  if state.markdown then
-    vim.list_extend(lines, vim.split(state.markdown, "\n"))
-  else
-    add(" No comments.", "Comment")
-  end
-  return lines, hls
-end
-
-local ns = vim.api.nvim_create_namespace("fathom_finish")
-
----@param state FathomFinishState
-local function redraw(state)
-  local lines, hls = render(state)
-  vim.bo[state.buf].modifiable = true
-  vim.api.nvim_buf_set_lines(state.buf, 0, -1, false, lines)
-  vim.bo[state.buf].modifiable = false
-  vim.api.nvim_buf_clear_namespace(state.buf, ns, 0, -1)
-  for _, hl in ipairs(hls) do
-    vim.api.nvim_buf_set_extmark(state.buf, ns, hl[1], hl[2], {
-      end_col = hl[3] >= 0 and hl[3] or #lines[hl[1] + 1],
-      hl_group = hl[4],
-    })
+  local body = vim.fn.tempname()
+  vim.fn.writefile(vim.split(markdown or "", "\n"), body)
+  local ok, err = pcall(vim.system, {
+    "gh", "pr", "review", tostring(session.number), "-R", session.repo.slug, flag, "--body-file", body,
+  }, { text = true, cwd = session.repo.root }, function(result)
+    vim.schedule(function()
+      os.remove(body)
+      if result.code ~= 0 then
+        local stderr = vim.trim(result.stderr or "")
+        callback(stderr ~= "" and stderr or ("gh pr review exited " .. result.code))
+        return
+      end
+      callback(nil)
+    end)
+  end)
+  if not ok then
+    os.remove(body)
+    vim.schedule(function()
+      callback("could not run gh: " .. tostring(err))
+    end)
   end
 end
 
-local function close_window()
-  if current and vim.api.nvim_win_is_valid(current.win) then
-    vim.api.nvim_win_close(current.win, true)
-  end
-  current = nil
-end
-
----Commit, keep or stash the edits in the PR's checkout.
----@param state FathomFinishState
----@return boolean kept true when edits stay uncommitted
-local function settle_edits(state)
-  local s = state.session
-  if state.edits == 0 then
-    return false
-  end
-  if state.edit_choice == "commit" then
-    local dir = s.worktree
-    local add = vim.system({ "git", "-C", dir, "add", "-A" }):wait()
-    local commit = add.code == 0 and vim.system({ "git", "-C", dir, "commit", "-q", "-m", "refactor: review edits for #" .. s.number }):wait()
-    if commit and commit.code == 0 then
-      notify("Committed your edits in " .. dir)
-      return false
-    end
-    notify("Commit failed; kept your edits uncommitted in " .. dir, vim.log.levels.ERROR)
-    return true
-  end
-  if state.edit_choice == "discard" then
-    if require("fathom.pr").stash_edits(s.worktree, s.number) then
-      notify("Discarded your edits (recover with: git -C " .. s.worktree .. " stash pop)")
-      return false
-    end
-    notify("Stash failed; kept your edits in " .. s.worktree, vim.log.levels.ERROR)
-    return true
-  end
-  notify("Kept your edits uncommitted in " .. s.worktree)
-  return true
-end
-
----End the round: clear comments and marks, settle edits, close the review.
----@param state FathomFinishState
+---End the round: archive the comments, clear marks and reviewed files, close
+---the review. Edits in the PR's checkout stay uncommitted; the state dir is
+---kept when there are any, so the next open treats them as yours.
+---@param session FathomPrSession
 ---@param message string
-local function finish_round(state, message)
-  local s = state.session
-  close_window()
+function M.round_end(session, message)
   store.archive_and_clear()
   require("fathom.marks").clear_all()
   storage.clear_reviewed()
-  local kept = settle_edits(state)
-  -- Kept edits keep the state dir, so the next open treats them as yours.
-  if not kept then
-    vim.fn.delete(s.state, "rf")
+  local pr = require("fathom.pr")
+  local edits = session.worktree and vim.fn.isdirectory(session.worktree) == 1 and pr.edit_count(session.worktree) or 0
+  if edits == 0 then
+    vim.fn.delete(session.state, "rf")
+  else
+    message = message .. string.format("; kept your edits to %d file(s) uncommitted in %s", edits, session.worktree)
   end
   notify(message)
-  require("fathom.pr").close_session()
+  pr.close_session()
 end
 
----@param state FathomFinishState
----@return boolean
-local function confirm_discard(state)
-  if state.edits == 0 or state.edit_choice ~= "discard" then
-    return true
-  end
-  local answer = vim.fn.confirm(string.format("Discard your edits to %d file(s)? They are stashed.", state.edits), "&Discard\n&Cancel", 2)
-  return answer == 1
-end
-
-local VERDICT = {
-  comment = { flag = "--comment", done = "Commented on" },
-  approve = { flag = "--approve", done = "Approved" },
-  request = { flag = "--request-changes", done = "Requested changes on" },
-}
-
----@param state FathomFinishState
----@param verdict "comment"|"approve"|"request"
-local function submit(state, verdict)
-  if not state.markdown and verdict ~= "approve" then
-    notify(verdict == "comment" and "No comments to submit" or "Request changes needs a comment", vim.log.levels.WARN)
-    return
-  end
-  if state.busy or not confirm_discard(state) then
-    return
-  end
-  local s = state.session
-  local body = vim.fn.tempname()
-  vim.fn.writefile(vim.split(state.markdown or "", "\n"), body)
-  state.busy = true
-  local pr = require("fathom.pr")
-  pr._progress.set("Submitting #" .. s.number .. "…")
-  vim.system({
-    "gh", "pr", "review", tostring(s.number), "-R", s.repo.slug, VERDICT[verdict].flag, "--body-file", body,
-  }, { text = true, cwd = s.repo.root }, function(result)
-    vim.schedule(function()
-      pr._progress.stop()
-      os.remove(body)
-      state.busy = false
-      if result.code ~= 0 then
-        notify("gh pr review failed: " .. vim.trim(result.stderr or ""), vim.log.levels.ERROR)
-        return
-      end
-      finish_round(state, VERDICT[verdict].done .. " #" .. s.number)
-    end)
-  end)
-end
-
----Append the export to the buffer :Fathom was called from and save it.
----@param state FathomFinishState
-local function send(state)
-  local s = state.session
-  if not state.markdown then
-    notify("No comments to send", vim.log.levels.WARN)
-    return
-  end
-  if not (s.prompt_buf and vim.api.nvim_buf_is_valid(s.prompt_buf)) or not confirm_discard(state) then
-    return
-  end
-  local lines = vim.api.nvim_buf_get_lines(s.prompt_buf, 0, -1, false)
-  while #lines > 0 and vim.trim(lines[#lines]) == "" do
-    table.remove(lines)
-  end
-  if #lines > 0 then
-    table.insert(lines, "")
-  end
-  vim.list_extend(lines, vim.split(state.markdown, "\n"))
-  vim.api.nvim_buf_set_lines(s.prompt_buf, 0, -1, false, lines)
-  vim.api.nvim_buf_call(s.prompt_buf, function()
-    vim.cmd("silent write")
-  end)
-  finish_round(state, "Sent the review of #" .. s.number .. " to the prompt")
-end
-
----@param state FathomFinishState
-local function pause(state)
-  local s = state.session
-  close_window()
-  notify(string.format("Paused #%d. Resume with :Fathom %d", s.number, s.number))
-  require("fathom.pr").close_session()
-end
-
----@param state FathomFinishState
-local function abandon(state)
-  if not confirm_discard(state) then
-    return
-  end
-  finish_round(state, "Abandoned the review of #" .. state.session.number .. "; nothing submitted")
-end
-
+---Pause: keep the comments, reviewed files and edits; close the review.
 ---@param session FathomPrSession
-function M.open(session)
-  if current and vim.api.nvim_win_is_valid(current.win) then
-    vim.api.nvim_set_current_win(current.win)
-    return
-  end
-  local buf = vim.api.nvim_create_buf(false, true)
-  vim.bo[buf].bufhidden = "wipe"
-  vim.bo[buf].filetype = "fathom_finish"
-  local width = math.min(vim.o.columns - 4, 100)
-  local height = math.max(vim.o.lines - 6, 10)
-  local win = vim.api.nvim_open_win(buf, true, {
-    relative = "editor",
-    width = width,
-    height = height,
-    row = math.floor((vim.o.lines - height) / 2) - 1,
-    col = math.floor((vim.o.columns - width) / 2),
-    border = "rounded",
-    title = " Finish review ",
-    title_pos = "center",
-  })
-  vim.wo[win].wrap = true
-  vim.wo[win].cursorline = false
-
-  ---@type FathomFinishState
-  local state = {
-    session = session,
-    markdown = store.count() > 0 and export.generate_markdown() or nil,
-    edits = require("fathom.pr").edit_count(session.worktree),
-    edit_choice = "keep",
-    buf = buf,
-    win = win,
-    busy = false,
-  }
-  current = state
-  redraw(state)
-
-  local function map(lhs, fn)
-    vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true })
-  end
-  if session.prompt_buf and vim.api.nvim_buf_is_valid(session.prompt_buf) then
-    map("s", function() send(state) end)
-  end
-  map("c", function() submit(state, "comment") end)
-  map("a", function() submit(state, "approve") end)
-  map("r", function() submit(state, "request") end)
-  map("p", function() pause(state) end)
-  map("x", function() abandon(state) end)
-  if state.edits > 0 then
-    map("e", function()
-      local i = vim.fn.index(EDIT_CHOICES, state.edit_choice) + 1
-      state.edit_choice = EDIT_CHOICES[i % #EDIT_CHOICES + 1]
-      redraw(state)
-    end)
-  end
-  map("<Esc>", close_window)
-  map("q", close_window)
-end
-
----@return FathomFinishState|nil
-function M._current()
-  return current
+function M.round_pause(session)
+  notify(string.format("Paused #%d; drafts kept. Resume with :Fathom %d", session.number, session.number))
+  require("fathom.pr").close_session()
 end
 
 return M

@@ -1,0 +1,1098 @@
+-- The finish screen (:wq in a review): one box of two windows, a pinned
+-- header and a scrolling list. The header says what is reviewed, the
+-- decision, where it goes, and the send line that turns into the status
+-- while sending. The list has the review body, then the drafts.
+--
+-- The state functions (state_*) are plain data in, data out, and tested
+-- directly; the rest draws them and runs the destinations. Nothing here
+-- waits on the network: GitHub reports through a callback.
+local M = {}
+
+local frame = require("fathom.ui.frame")
+local agent = require("fathom.agent")
+local core_review = require("fathom.core.review")
+
+M.WIDTH = 84
+M.CLOSE_DELAY_MS = 600
+M.SNIPPET_LINES_MAX = 20
+
+local PAD = 2
+local TYPE_COL = 12 -- type column width
+local TEXT_COL = PAD + TYPE_COL -- where paths and draft text start
+local SPINNER = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
+
+local function notify(msg, level)
+  vim.notify(msg, level or vim.log.levels.INFO, { title = "fathom.nvim" })
+end
+
+-- Model -------------------------------------------------------------------------
+
+---@class fathom.FinishDecision
+---@field id "comment"|"changes"|"approve"
+---@field key string
+---@field label string
+---@field pill string
+---@field verb string
+---@field done string
+---@field needs string what the blocker says it needs
+
+---@type fathom.FinishDecision[]
+M.DECISIONS = {
+  { id = "comment", key = "c", label = "Comment", pill = "FathomPillComment", verb = "comment on GitHub", done = "commented on GitHub", needs = "Commenting" },
+  { id = "changes", key = "r", label = "Request changes", pill = "FathomPillChanges", verb = "request changes on GitHub", done = "requested changes on GitHub", needs = "Requesting changes" },
+  { id = "approve", key = "a", label = "Approve", pill = "FathomPillApprove", verb = "approve on GitHub", done = "approved on GitHub", needs = "Approving" },
+}
+
+---@class fathom.FinishDestination
+---@field id "prompt"|"github"|"clipboard"
+---@field key string
+---@field label string
+
+---@type fathom.FinishDestination[]
+M.DESTINATIONS = {
+  { id = "prompt", key = "p", label = "Agent prompt" },
+  { id = "github", key = "g", label = "GitHub" },
+  { id = "clipboard", key = "y", label = "Clipboard" },
+}
+
+---@class fathom.FinishSending
+---@field id "prompt"|"github"|"clipboard"
+---@field status "busy"|"ok"|"error"
+---@field error string|nil
+
+---@class fathom.FinishState
+---@field review fathom.Review body, decision and drafts
+---@field has_prompt boolean :Fathom was called from a file buffer
+---@field agent string|nil the agent named from the prompt path; nil when unknown
+---@field send table<string, boolean> destinations switched on
+---@field cursor integer 0 is the review body; 1.. the drafts
+---@field expanded table<integer, boolean>
+---@field sending fathom.FinishSending[]|nil while sending, and after a success
+---@field failed { verbs: string[], errors: string[] }|nil after a failed send
+---@field prompt_written boolean the export is in the prompt; quit after the round
+
+---@param id string
+---@return fathom.FinishDecision
+local function decision_of(id)
+  for _, decision in ipairs(M.DECISIONS) do
+    if decision.id == id then
+      return decision
+    end
+  end
+  return M.DECISIONS[1]
+end
+
+---@param opts { review: fathom.Review, has_prompt: boolean|nil, agent: string|nil }
+---@return fathom.FinishState
+function M.state_new(opts)
+  local has_prompt = opts.has_prompt == true
+  local drafts = #opts.review.drafts
+  return {
+    review = opts.review,
+    has_prompt = has_prompt,
+    agent = opts.agent,
+    send = { prompt = has_prompt, github = not has_prompt, clipboard = false },
+    cursor = drafts > 0 and 1 or 0,
+    expanded = drafts > 0 and { [1] = true } or {},
+    sending = nil,
+    failed = nil,
+    prompt_written = false,
+  }
+end
+
+---Destinations that are on, in header order.
+---@param state fathom.FinishState
+---@return fathom.FinishDestination[]
+function M.state_destinations(state)
+  local out = {}
+  for _, destination in ipairs(M.DESTINATIONS) do
+    if state.send[destination.id] and (destination.id ~= "prompt" or state.has_prompt) then
+      table.insert(out, destination)
+    end
+  end
+  return out
+end
+
+---What a destination does, or did when `done`.
+---@param state fathom.FinishState
+---@param id "prompt"|"github"|"clipboard"
+---@param done boolean|nil
+---@return string
+function M.state_verb(state, id, done)
+  if id == "github" then
+    local decision = decision_of(state.review.decision)
+    return done and decision.done or decision.verb
+  end
+  if id == "prompt" then
+    local name = state.agent or "the agent"
+    return (done and "sent to " or "send to ") .. name
+  end
+  return done and "copied" or "copy to the clipboard"
+end
+
+---"a", "a and b", "a, b and c", capitalized.
+---@param parts string[]
+---@return string
+function M.sentence(parts)
+  if #parts == 0 then
+    return ""
+  end
+  local text = parts[1]
+  if #parts > 1 then
+    text = table.concat(parts, ", ", 1, #parts - 1) .. " and " .. parts[#parts]
+  end
+  return text:sub(1, 1):upper() .. text:sub(2)
+end
+
+---@param state fathom.FinishState
+---@return boolean
+local function state_has_content(state)
+  return vim.trim(state.review.body or "") ~= "" or #state.review.drafts > 0
+end
+
+---Why Enter cannot send now; nil when it can.
+---@param state fathom.FinishState
+---@return string|nil
+function M.state_blocker(state)
+  local destinations = M.state_destinations(state)
+  if #destinations == 0 then
+    return state.has_prompt and "Choose where it goes: p, g or y" or "Choose where it goes: g or y"
+  end
+  if state_has_content(state) then
+    return nil
+  end
+  if state.send.github and state.review.decision ~= "approve" then
+    return decision_of(state.review.decision).needs .. " needs a review body or a comment"
+  end
+  for _, destination in ipairs(destinations) do
+    if destination.id ~= "github" then
+      return "Nothing to send yet: write a review body (e) or add comments"
+    end
+  end
+  return nil
+end
+
+---What Enter will do, as one sentence.
+---@param state fathom.FinishState
+---@return string
+function M.state_sentence(state)
+  local parts = {}
+  for _, destination in ipairs(M.state_destinations(state)) do
+    table.insert(parts, M.state_verb(state, destination.id, false))
+  end
+  return M.sentence(parts)
+end
+
+---@param state fathom.FinishState
+---@param id string
+---@return boolean changed
+function M.state_toggle(state, id)
+  if state.sending then
+    return false
+  end
+  if id == "prompt" and not state.has_prompt then
+    return false
+  end
+  if state.send[id] == nil then
+    return false
+  end
+  state.send[id] = not state.send[id]
+  state.failed = nil
+  return true
+end
+
+---@param state fathom.FinishState
+---@param id string
+---@return boolean changed
+function M.state_decide(state, id)
+  if state.sending then
+    return false
+  end
+  return core_review.review_decision_set(state.review, id) == true
+end
+
+---@param state fathom.FinishState
+---@param delta integer
+function M.state_cursor_move(state, delta)
+  state.cursor = math.max(0, math.min(#state.review.drafts, state.cursor + delta))
+end
+
+---Start a send: every destination that is on becomes busy.
+---@param state fathom.FinishState
+---@return fathom.FinishSending[]|nil
+---@return string|nil err a blocker, or "already sending"
+function M.state_send_begin(state)
+  if state.sending then
+    return nil, "already sending"
+  end
+  local blocked = M.state_blocker(state)
+  if blocked then
+    return nil, blocked
+  end
+  state.failed = nil
+  state.sending = {}
+  for _, destination in ipairs(M.state_destinations(state)) do
+    table.insert(state.sending, { id = destination.id, status = "busy" })
+  end
+  return state.sending
+end
+
+---Record one destination's result. When the last one lands: "ok" when all
+---succeeded; "failed" when any failed, with the ones that succeeded switched
+---off so Enter retries only the rest. "busy" while some are still running.
+---@param state fathom.FinishState
+---@param id string
+---@param err string|nil
+---@return "busy"|"ok"|"failed"|nil nil when no send has this destination
+function M.state_send_settle(state, id, err)
+  if not state.sending then
+    return nil
+  end
+  local entry = nil
+  for _, sending in ipairs(state.sending) do
+    if sending.id == id and sending.status == "busy" then
+      entry = sending
+    end
+  end
+  if not entry then
+    return nil
+  end
+  if err then
+    entry.status, entry.error = "error", err
+  else
+    entry.status = "ok"
+    if id == "prompt" then
+      state.prompt_written = true
+    end
+  end
+  local verbs, errors = {}, {}
+  for _, sending in ipairs(state.sending) do
+    if sending.status == "busy" then
+      return "busy"
+    end
+    if sending.status == "error" then
+      table.insert(verbs, M.state_verb(state, sending.id, false))
+      table.insert(errors, sending.error)
+    end
+  end
+  if #verbs == 0 then
+    return "ok"
+  end
+  for _, sending in ipairs(state.sending) do
+    if sending.status == "ok" then
+      state.send[sending.id] = false
+    end
+  end
+  state.sending = nil
+  state.failed = { verbs = verbs, errors = errors }
+  return "failed"
+end
+
+-- Drafts from the existing comment store --------------------------------------
+
+---A core review for a PR session, with drafts adapted from the comment
+---store. Body and decision come from `saved` (the review last saved for this
+---PR) when there is one. Comments without text are left out; a comment whose
+---lines are not usable becomes a file-level draft.
+---@param session { repo: { slug: string }, number: integer, pr_oid: string|nil, head: string|nil, base: string|nil }
+---@param comments Comment[]
+---@param saved fathom.Review|nil
+---@return fathom.Review review
+---@return boolean persistable false when the review cannot be saved (no usable repo or commit)
+function M.review_from_comments(session, comments, saved)
+  local commit = (session.pr_oid and session.pr_oid ~= "") and session.pr_oid or "unknown"
+  local persistable = true
+  local review = core_review.review_new({
+    repo = session.repo.slug,
+    pr = session.number,
+    commit = commit,
+    base = session.base,
+    head = session.head,
+  })
+  if not review then
+    persistable = false
+    review = {
+      kind = "pr",
+      repo = session.repo.slug,
+      pr = session.number,
+      commit = commit,
+      base = session.base,
+      head = session.head,
+      body = "",
+      decision = "comment",
+      drafts = {},
+      draft_id_next = 1,
+      created = os.time(),
+      updated = os.time(),
+    }
+  end
+  if type(saved) == "table" then
+    if type(saved.body) == "string" then
+      review.body = saved.body
+    end
+    if core_review.DECISIONS[saved.decision] then
+      review.decision = saved.decision
+    end
+  end
+  for _, comment in ipairs(comments or {}) do
+    local text = type(comment.text) == "string" and comment.text or ""
+    local path = type(comment.file) == "string" and comment.file or ""
+    if vim.trim(text) ~= "" and path ~= "" then
+      local draft_type = core_review.DRAFT_TYPES[comment.type] and comment.type or "note"
+      local anchor = { commit = commit, path = path }
+      local line = tonumber(comment.line)
+      if line and line >= 1 then
+        anchor.side = comment.side == "old" and "LEFT" or "RIGHT"
+        anchor.line = math.floor(line)
+        local line_end = tonumber(comment.line_end)
+        if line_end and line_end > anchor.line then
+          anchor.line_end = math.floor(line_end)
+        end
+      end
+      local draft = core_review.review_draft_add(review, { type = draft_type, anchor = anchor, body = text })
+      if not draft then
+        core_review.review_draft_add(review, { type = draft_type, anchor = { commit = commit, path = path }, body = text })
+      end
+    end
+  end
+  return review, persistable
+end
+
+-- Drawing -----------------------------------------------------------------------
+
+---@param draft fathom.Draft
+---@return string
+local function range_text(draft)
+  local anchor = draft.anchor
+  if not anchor then
+    return "reply"
+  end
+  if not anchor.line then
+    return "file"
+  end
+  local old = anchor.side == "LEFT" and "~" or ""
+  if anchor.line_end and anchor.line_end ~= anchor.line then
+    return string.format("%s%d–%d", old, anchor.line, anchor.line_end)
+  end
+  return old .. tostring(anchor.line)
+end
+
+---A path that fits `width` cells, cut from the left.
+---@param path string
+---@param width integer
+---@return string
+local function path_fit(path, width)
+  if frame.text_width(path) <= width then
+    return path
+  end
+  if width <= 1 then
+    return "…"
+  end
+  local chars = vim.fn.strchars(path)
+  local tail = path
+  while frame.text_width(tail) > width - 1 and chars > 0 do
+    chars = chars - 1
+    tail = vim.fn.strcharpart(path, vim.fn.strchars(path) - chars)
+  end
+  return "…" .. tail
+end
+
+---@param text string
+---@return string
+local function line_first(text)
+  return (vim.trim(text):match("^[^\n]*") or "")
+end
+
+---@param state fathom.FinishState
+---@param canvas fathom.Canvas
+---@param frame_count integer
+local function status_line(state, canvas, frame_count)
+  local pad = { frame.spaces(PAD), nil }
+  if state.sending then
+    local chunks = { pad }
+    for i, sending in ipairs(state.sending) do
+      if i > 1 then
+        table.insert(chunks, { "   ", nil })
+      end
+      if sending.status == "busy" then
+        table.insert(chunks, { SPINNER[frame_count % #SPINNER + 1] .. " ", "FathomBusy" })
+        table.insert(chunks, { M.state_verb(state, sending.id, false) .. "…", "FathomMuted" })
+      elseif sending.status == "ok" then
+        table.insert(chunks, { "✓ ", "FathomOk" })
+        table.insert(chunks, { M.state_verb(state, sending.id, true), nil })
+      else
+        table.insert(chunks, { "✗ ", "FathomError" })
+        table.insert(chunks, { sending.error or "failed", "FathomError" })
+      end
+    end
+    return canvas.line(chunks)
+  end
+  if state.failed then
+    local reason = table.concat(state.failed.errors, "; "):gsub("%s*\n%s*", " ")
+    return canvas.line({
+      pad,
+      { "⏎", "FathomKey" },
+      { "  Retry: " .. table.concat(state.failed.verbs, ", "), "FathomError" },
+      { "  ✗ " .. reason, "FathomMuted" },
+    })
+  end
+  local blocked = M.state_blocker(state)
+  if blocked then
+    return canvas.line({ pad, { blocked, "FathomError" } })
+  end
+  return canvas.line({ pad, { "⏎", "FathomKey" }, { "  " .. M.state_sentence(state), "FathomAction" } })
+end
+
+---@class fathom.FinishHeaderInfo
+---@field number integer
+---@field title string
+---@field repo string
+---@field commit string
+---@field branch string
+
+---The header: what is reviewed, the decision, where it goes, the send line.
+---@param state fathom.FinishState
+---@param info fathom.FinishHeaderInfo
+---@param width integer
+---@param frame_count integer|nil spinner frame
+---@return fathom.Canvas
+function M.render_header(state, info, width, frame_count)
+  local canvas = frame.canvas_new()
+  local pad = { frame.spaces(PAD), nil }
+  local inner = width - PAD * 2
+
+  local number = "#" .. info.number
+  local title = frame.text_truncate(info.title or "", inner - #number - 1)
+  canvas.line({ pad, { number, "FathomMuted" }, { title ~= "" and " " or "", nil }, { title, "FathomTitle" } })
+
+  local drafts = #state.review.drafts
+  local count = drafts == 1 and "1 comment" or (drafts .. " comments")
+  local commit = (info.commit or ""):sub(1, 7)
+  local branch = frame.text_truncate(info.branch or "", math.max(8, inner - frame.text_width(info.repo) - #commit - #count - 8))
+  local left = info.repo .. "  " .. commit .. " ← " .. branch
+  canvas.line({
+    pad,
+    { info.repo, "FathomMuted" },
+    { "  ", nil },
+    { commit, "FathomKey" },
+    { " ← ", "FathomFaint" },
+    { branch, "FathomMuted" },
+    { frame.spaces(inner - frame.text_width(left) - #count), nil },
+    { count, "FathomMuted" },
+  })
+
+  local chunks = { pad, { "Decision  ", "FathomMuted" } }
+  for _, decision in ipairs(M.DECISIONS) do
+    -- The key sits inside the label's box, so a chosen decision is one block.
+    if decision.id == state.review.decision then
+      table.insert(chunks, { " " .. decision.key .. " " .. decision.label .. " ", decision.pill })
+    else
+      table.insert(chunks, { " ", nil })
+      table.insert(chunks, { decision.key, "FathomKey" })
+      table.insert(chunks, { " " .. decision.label .. " ", "FathomFaint" })
+    end
+    table.insert(chunks, { " ", nil })
+  end
+  canvas.line(chunks)
+
+  chunks = { pad, { "Send to  ", "FathomMuted" }, { " ", nil } }
+  for _, destination in ipairs(M.DESTINATIONS) do
+    if destination.id ~= "prompt" or state.has_prompt then
+      local on = state.send[destination.id]
+      table.insert(chunks, { destination.key, "FathomKey" })
+      table.insert(chunks, { " ", nil })
+      table.insert(chunks, { on and "●" or "○", on and "FathomOn" or "FathomFaint" })
+      table.insert(chunks, { " " .. destination.label, on and "Normal" or "FathomFaint" })
+      table.insert(chunks, { "   ", nil })
+    end
+  end
+  canvas.line(chunks)
+
+  status_line(state, canvas, frame_count or 0)
+  return canvas
+end
+
+---@param canvas fathom.Canvas
+---@param draft fathom.Draft
+---@param code { lines: string[], lang: string|nil }
+---@param bar { [1]: string, [2]: string }
+---@param width integer
+local function render_snippet(canvas, draft, code, bar, width)
+  local first = draft.anchor and draft.anchor.line or 1
+  local number_width = #tostring(first + #code.lines - 1)
+  local rows = {}
+  local lines = {}
+  for i, raw in ipairs(code.lines) do
+    local text = raw:gsub("\t", "  ")
+    local number = string.format("%" .. number_width .. "d", first + i - 1)
+    local shown = frame.text_truncate(text, width - TEXT_COL - number_width - 2 - PAD)
+    local row = canvas.line({ bar, { frame.spaces(TEXT_COL - 1), nil }, { number, "FathomFaint" }, { "  ", nil }, { shown, nil } })
+    local col = #bar[1] + (TEXT_COL - 1) + #number + 2
+    table.insert(rows, { row = row, col = col, limit = col + #shown })
+    table.insert(lines, text)
+  end
+  if #rows > 0 and code.lang then
+    table.insert(canvas.snippets, { rows = rows, code = lines, lang = code.lang })
+  end
+end
+
+---The list: the review body first, then the drafts.
+---@param state fathom.FinishState
+---@param width integer
+---@param code_read (fun(draft: fathom.Draft): { lines: string[], lang: string|nil })|nil the code at a draft's lines
+---@return fathom.Canvas canvas with `items[i]`, the 0-based row of item i
+function M.render_list(state, width, code_read)
+  local canvas = frame.canvas_new()
+  ---@diagnostic disable-next-line: inject-field
+  canvas.items = {}
+  local inner = width - PAD * 2
+  local text_width = width - TEXT_COL - PAD
+  local body = state.review.body or ""
+
+  local body_selected = state.cursor == 0
+  local bar = { body_selected and "▌" or " ", "FathomBar" }
+  canvas.items[0] = canvas.line({
+    bar,
+    { frame.spaces(PAD - 1), nil },
+    { "review", "FathomMuted" },
+    { frame.spaces(TYPE_COL - 6), nil },
+    { "Review body", body_selected and "FathomTitle" or nil },
+    { frame.spaces(inner - TYPE_COL - 11 - 6), nil },
+    { "e", "FathomKey" },
+    { " edit", "FathomMuted" },
+  })
+  local body_empty = vim.trim(body) == ""
+  local body_lines = body_empty and { "No review body." } or frame.text_wrap(body, text_width)
+  for _, text in ipairs(body_lines) do
+    canvas.line({ bar, { frame.spaces(TEXT_COL - 1), nil }, { text, body_empty and "FathomFaint" or nil } })
+  end
+
+  for i, draft in ipairs(state.review.drafts) do
+    canvas.line()
+    local selected = i == state.cursor
+    bar = { selected and "▌" or " ", "FathomBar" }
+    local range = range_text(draft)
+    local path = draft.anchor and draft.anchor.path or ""
+    path = path_fit(path, math.max(1, width - PAD - TEXT_COL - frame.text_width(range) - 2))
+    local dir, base = path:match("^(.-)([^/]*)$")
+    local gap = width - PAD - TEXT_COL - frame.text_width(path) - frame.text_width(range)
+    local type_group = "FathomType" .. draft.type:sub(1, 1):upper() .. draft.type:sub(2)
+    canvas.items[i] = canvas.line({
+      bar,
+      { frame.spaces(PAD - 1), nil },
+      { draft.type, type_group },
+      { frame.spaces(TYPE_COL - #draft.type), nil },
+      { dir, "FathomMuted" },
+      { base, selected and "FathomTitle" or nil },
+      { frame.spaces(gap), nil },
+      { range, "FathomMuted" },
+    })
+
+    if state.expanded[i] then
+      local code = code_read and code_read(draft) or { lines = {} }
+      if #code.lines > 0 then
+        render_snippet(canvas, draft, code, bar, width)
+        canvas.line({ bar })
+      end
+      for _, text in ipairs(frame.text_wrap(draft.body, text_width)) do
+        canvas.line({ bar, { frame.spaces(TEXT_COL - 1), nil }, { text, nil } })
+      end
+    else
+      local first = frame.text_truncate(line_first(draft.body), text_width)
+      canvas.line({ bar, { frame.spaces(TEXT_COL - 1), nil }, { first, selected and nil or "FathomMuted" } })
+    end
+  end
+  return canvas
+end
+
+-- The screen ----------------------------------------------------------------------
+
+---@class fathom.FinishScreen
+---@field state fathom.FinishState
+---@field session FathomPrSession
+---@field frame fathom.Frame
+---@field info fathom.FinishHeaderInfo
+---@field items table<integer, integer>
+---@field persistable boolean
+---@field prompt fathom.PromptTarget|nil
+---@field timer uv.uv_timer_t|nil
+---@field frame_count integer
+---@field code_cache table<string, { lines: string[], lang: string|nil }>
+---@field merge_base string|false|nil
+
+---@type fathom.FinishScreen|nil
+local current = nil
+
+---@return fathom.FinishScreen|nil
+function M._current()
+  return current
+end
+
+---@param screen fathom.FinishScreen
+local function timer_stop(screen)
+  if screen.timer then
+    screen.timer:stop()
+    if not screen.timer:is_closing() then
+      screen.timer:close()
+    end
+    screen.timer = nil
+  end
+end
+
+---Body and decision, saved so a pause keeps them. Drafts stay in the comment
+---store until step 7, so they are not saved here.
+---@param screen fathom.FinishScreen
+local function review_save(screen)
+  if not screen.persistable then
+    return
+  end
+  local copy = vim.deepcopy(screen.state.review)
+  copy.drafts = {}
+  local ok, err = core_review.review_save(copy)
+  if not ok then
+    notify("Could not save the review body: " .. tostring(err), vim.log.levels.WARN)
+  end
+end
+
+---@param screen fathom.FinishScreen
+local function review_archive(screen)
+  if not screen.persistable then
+    return
+  end
+  local ok, err = core_review.review_archive(screen.state.review)
+  if not ok then
+    notify("Could not archive the review: " .. tostring(err), vim.log.levels.WARN)
+  end
+end
+
+---@param screen fathom.FinishScreen
+---@param args string[]
+---@return string|nil stdout
+local function git_out(screen, args)
+  local cmd = { "git", "-C", screen.session.worktree }
+  vim.list_extend(cmd, args)
+  local ok, result = pcall(function()
+    return vim.system(cmd, { text = true }):wait(2000)
+  end)
+  if not ok or not result or result.code ~= 0 then
+    return nil
+  end
+  return result.stdout
+end
+
+---The code a draft is anchored to: the working tree for the new side, the
+---merge base for the old side. Local only; cached per draft.
+---@param screen fathom.FinishScreen
+---@param draft fathom.Draft
+---@return { lines: string[], lang: string|nil }
+local function code_read(screen, draft)
+  local anchor = draft.anchor
+  if not anchor or not anchor.line then
+    return { lines = {} }
+  end
+  local key = draft.id
+  if screen.code_cache[key] then
+    return screen.code_cache[key]
+  end
+  local lines = nil
+  if anchor.side == "LEFT" then
+    if screen.merge_base == nil then
+      local out = git_out(screen, { "merge-base", screen.session.base or "HEAD", "HEAD" })
+      screen.merge_base = out and vim.trim(out) or false
+    end
+    local out = screen.merge_base and git_out(screen, { "show", screen.merge_base .. ":" .. anchor.path })
+    lines = out and vim.split(out, "\n", { plain = true }) or nil
+  else
+    local path = screen.session.worktree .. "/" .. anchor.path
+    local ok, read = pcall(vim.fn.readfile, path, "", anchor.line + M.SNIPPET_LINES_MAX)
+    lines = ok and read or nil
+  end
+  local code = { lines = {} }
+  if lines then
+    local last = math.min(anchor.line_end or anchor.line, anchor.line + M.SNIPPET_LINES_MAX - 1, #lines)
+    for i = anchor.line, last do
+      table.insert(code.lines, lines[i])
+    end
+    local filetype = vim.filetype.match({ filename = anchor.path })
+    code.lang = filetype and vim.treesitter.language.get_lang(filetype) or nil
+  end
+  screen.code_cache[key] = code
+  return code
+end
+
+---@param screen fathom.FinishScreen
+local function draw(screen)
+  if not frame.frame_is_open(screen.frame) then
+    return
+  end
+  local width = frame.width_for(screen.frame.opts)
+  local header = M.render_header(screen.state, screen.info, width, screen.frame_count)
+  local list = M.render_list(screen.state, width, function(draft)
+    return code_read(screen, draft)
+  end)
+  screen.items = list.items
+  frame.canvas_paint(screen.frame.header_buf, header)
+  frame.canvas_paint(screen.frame.list_buf, list)
+  frame.frame_resize(screen.frame, #header.lines, #list.lines)
+
+  local row = screen.items[screen.state.cursor]
+  if row and vim.api.nvim_get_current_win() == screen.frame.list_win then
+    local line = list.lines[row + 1] or ""
+    local col = vim.fn.byteidx(line, TEXT_COL)
+    pcall(vim.api.nvim_win_set_cursor, screen.frame.list_win, { row + 1, col >= 0 and col or 0 })
+  end
+end
+
+---@param screen fathom.FinishScreen
+local function close(screen)
+  frame.frame_close(screen.frame)
+end
+
+---@param screen fathom.FinishScreen
+---@param message string
+local function round_end(screen, message)
+  local quit = screen.state.prompt_written
+  review_archive(screen)
+  close(screen)
+  require("fathom.finish").round_end(screen.session, message)
+  if quit then
+    agent.agent_session_end()
+  end
+end
+
+---@param screen fathom.FinishScreen
+---@param id string
+---@param err string|nil
+local function settle(screen, id, err)
+  local result = M.state_send_settle(screen.state, id, err)
+  if result == "busy" or result == nil then
+    draw(screen)
+    return
+  end
+  timer_stop(screen)
+  draw(screen)
+  if result == "failed" then
+    return
+  end
+  local done = {}
+  for _, sending in ipairs(screen.state.sending) do
+    table.insert(done, M.state_verb(screen.state, sending.id, true))
+  end
+  local message = M.sentence(done) .. " (#" .. screen.session.number .. ")"
+  vim.defer_fn(function()
+    round_end(screen, message)
+  end, M.CLOSE_DELAY_MS)
+end
+
+---@param screen fathom.FinishScreen
+local function send(screen)
+  local state = screen.state
+  local entries = M.state_send_begin(state)
+  if not entries then
+    draw(screen)
+    return
+  end
+  local markdown = agent.agent_export(state.review)
+  screen.frame_count = 0
+  screen.timer = vim.uv.new_timer()
+  screen.timer:start(80, 80, vim.schedule_wrap(function()
+    if not state.sending then
+      return
+    end
+    screen.frame_count = screen.frame_count + 1
+    draw(screen)
+  end))
+  draw(screen)
+  -- Copy first entries: the loop below may settle and end the round.
+  local ids = vim.tbl_map(function(entry)
+    return entry.id
+  end, entries)
+  for _, id in ipairs(ids) do
+    if id == "github" then
+      require("fathom.finish").github_submit(screen.session, state.review.decision, markdown, function(err)
+        settle(screen, "github", err)
+      end)
+    elseif id == "prompt" then
+      local _, err = agent.agent_prompt_write(screen.prompt or {}, markdown)
+      settle(screen, "prompt", err)
+    elseif id == "clipboard" then
+      local ok, err = pcall(vim.fn.setreg, "+", markdown)
+      settle(screen, "clipboard", not ok and ("could not copy: " .. tostring(err)) or nil)
+    end
+  end
+end
+
+---Edit the review body in a float; :w saves it.
+---@param screen fathom.FinishScreen
+local function body_edit(screen)
+  if screen.state.sending then
+    return
+  end
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(screen.state.review.body or "", "\n", { plain = true }))
+  pcall(vim.api.nvim_buf_set_name, buf, "fathom://review-body/" .. screen.session.number)
+  vim.bo[buf].buftype = "acwrite"
+  vim.bo[buf].bufhidden = "wipe"
+  vim.bo[buf].filetype = "markdown"
+  vim.bo[buf].modified = false
+  local config = vim.api.nvim_win_get_config(screen.frame.list_win)
+  local width = math.max(20, config.width - 4)
+  local win = vim.api.nvim_open_win(buf, true, {
+    relative = "editor",
+    row = config.row,
+    col = config.col + 2,
+    width = width,
+    height = 6,
+    border = "rounded",
+    title = { { " Review body ", "FloatTitle" } },
+    footer = { { " :w ", "FathomKey" }, { "saves  ", "FathomMuted" }, { ":q ", "FathomKey" }, { "cancels ", "FathomMuted" } },
+    footer_pos = "right",
+    zindex = 60,
+  })
+  vim.wo[win].wrap = true
+  vim.wo[win].linebreak = true
+  local function back()
+    if vim.api.nvim_win_is_valid(win) then
+      vim.api.nvim_win_close(win, true)
+    end
+    if frame.frame_is_open(screen.frame) then
+      vim.api.nvim_set_current_win(screen.frame.list_win)
+      draw(screen)
+    end
+  end
+  vim.api.nvim_create_autocmd("BufWriteCmd", {
+    buffer = buf,
+    callback = function()
+      local text = vim.trim(table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n"))
+      vim.bo[buf].modified = false
+      core_review.review_body_set(screen.state.review, text)
+      review_save(screen)
+      -- After :wq's quit, or at once for :w.
+      vim.schedule(back)
+    end,
+  })
+  vim.api.nvim_create_autocmd("WinClosed", {
+    pattern = tostring(win),
+    once = true,
+    callback = function()
+      vim.schedule(back)
+    end,
+  })
+end
+
+---Close the screen and show a draft in the diff.
+---@param screen fathom.FinishScreen
+local function draft_open(screen)
+  local draft = screen.state.review.drafts[screen.state.cursor]
+  if not draft or not draft.anchor then
+    return
+  end
+  close(screen)
+  local session = screen.session
+  if not vim.api.nvim_tabpage_is_valid(session.tab) then
+    return
+  end
+  vim.api.nvim_set_current_tabpage(session.tab)
+  local anchor = draft.anchor
+  local hooks = require("fathom.hooks")
+  local explorer = hooks.get_explorer(session.tab)
+  if explorer then
+    local ok, tree = pcall(require, "codediff.ui.explorer.tree")
+    local file_data = nil
+    for _, node in ipairs(ok and tree.get_all_files(explorer.tree) or {}) do
+      if node.data.path == anchor.path then
+        file_data = node.data
+        break
+      end
+    end
+    if not file_data then
+      notify("Not in this review's file list: " .. anchor.path, vim.log.levels.WARN)
+      return
+    end
+    explorer.on_file_select(file_data)
+  end
+  vim.defer_fn(function()
+    local lifecycle_ok, lifecycle = pcall(require, "codediff.ui.lifecycle")
+    if lifecycle_ok then
+      local original_win, modified_win = lifecycle.get_windows(session.tab)
+      local win = anchor.side == "LEFT" and original_win or modified_win
+      if win and vim.api.nvim_win_is_valid(win) then
+        vim.api.nvim_set_current_win(win)
+      end
+    end
+    pcall(vim.api.nvim_win_set_cursor, 0, { anchor.line or 1, 0 })
+  end, 100)
+end
+
+---@param screen fathom.FinishScreen
+local function keys_setup(screen)
+  local buf = screen.frame.list_buf
+  local state = screen.state
+  local function map(lhs, fn)
+    vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true })
+  end
+  for _, decision in ipairs(M.DECISIONS) do
+    map(decision.key, function()
+      if M.state_decide(state, decision.id) then
+        review_save(screen)
+      end
+      draw(screen)
+    end)
+  end
+  for _, destination in ipairs(M.DESTINATIONS) do
+    map(destination.key, function()
+      M.state_toggle(state, destination.id)
+      draw(screen)
+    end)
+  end
+  local function move(delta)
+    return function()
+      M.state_cursor_move(state, delta * math.max(1, vim.v.count1))
+      draw(screen)
+    end
+  end
+  map("j", move(1))
+  map("k", move(-1))
+  map("<Down>", move(1))
+  map("<Up>", move(-1))
+  map("G", function()
+    state.cursor = #state.review.drafts
+    draw(screen)
+  end)
+  map("<Space>", function()
+    if state.cursor > 0 then
+      state.expanded[state.cursor] = not state.expanded[state.cursor]
+    end
+    draw(screen)
+  end)
+  map("e", function()
+    body_edit(screen)
+  end)
+  map("o", function()
+    draft_open(screen)
+  end)
+  map("<CR>", function()
+    send(screen)
+  end)
+  map("q", function()
+    if state.sending then
+      return
+    end
+    close(screen)
+    require("fathom.finish").round_pause(screen.session)
+  end)
+  map("x", function()
+    if state.sending then
+      return
+    end
+    local count = #state.review.drafts
+    local message = string.format("Archived %d draft%s of #%d", count, count == 1 and "" or "s", screen.session.number)
+    round_end(screen, message)
+  end)
+  -- Back to the review without ending it.
+  map("<Esc>", function()
+    if state.sending then
+      return
+    end
+    close(screen)
+  end)
+
+  -- Keep the cursor off the labels: never left of the text column.
+  vim.api.nvim_create_autocmd("CursorMoved", {
+    buffer = buf,
+    callback = function()
+      local cursor = vim.api.nvim_win_get_cursor(0)
+      local line = vim.api.nvim_get_current_line()
+      local min = vim.fn.byteidx(line, TEXT_COL)
+      if min < 0 then
+        min = math.max(#line - 1, 0)
+      end
+      if cursor[2] < min then
+        vim.api.nvim_win_set_cursor(0, { cursor[1], min })
+      end
+    end,
+  })
+end
+
+---The file buffer :Fathom was called from, as a prompt target; nil when
+---there is none.
+---@param session FathomPrSession
+---@return fathom.PromptTarget|nil
+local function prompt_target(session)
+  local buf = session.prompt_buf
+  if not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return nil
+  end
+  local name = vim.api.nvim_buf_get_name(buf)
+  if vim.bo[buf].buftype ~= "" or name == "" then
+    return nil
+  end
+  return { buf = buf, path = name }
+end
+
+---Open the finish screen for a PR review session.
+---@param session FathomPrSession
+function M.open(session)
+  if current and frame.frame_is_open(current.frame) then
+    vim.api.nvim_set_current_win(current.frame.list_win)
+    return
+  end
+  local store = require("fathom.store")
+  store.load()
+  local saved, saved_err = core_review.review_load_pr(session.repo.slug, session.number)
+  if saved_err then
+    notify("Starting a new review body: " .. saved_err, vim.log.levels.WARN)
+  end
+  local review, persistable = M.review_from_comments(session, store.get_all(), saved)
+  local prompt = prompt_target(session)
+  local state = M.state_new({
+    review = review,
+    has_prompt = prompt ~= nil,
+    agent = prompt and agent.agent_detect(prompt.path) or nil,
+  })
+
+  frame.highlights_setup()
+  ---@type fathom.FinishScreen
+  local screen = {
+    state = state,
+    session = session,
+    info = {
+      number = session.number,
+      title = session.title or "",
+      repo = session.repo.slug,
+      commit = session.pr_oid or "",
+      branch = session.head or "",
+    },
+    items = {},
+    persistable = persistable,
+    prompt = prompt,
+    frame_count = 0,
+    code_cache = {},
+  }
+  screen.frame = frame.frame_open({
+    title = "Finish review",
+    width = M.WIDTH,
+    footer = {
+      { " j/k ", "FathomKey" }, { "move  ", "FathomMuted" },
+      { "space ", "FathomKey" }, { "expand  ", "FathomMuted" },
+      { "o ", "FathomKey" }, { "open in diff  ", "FathomMuted" },
+      { "q ", "FathomKey" }, { "pause  ", "FathomMuted" },
+      { "x ", "FathomKey" }, { "archive ", "FathomMuted" },
+    },
+    on_resize = function()
+      draw(screen)
+    end,
+    on_close = function()
+      timer_stop(screen)
+      if current == screen then
+        current = nil
+      end
+    end,
+  })
+  vim.bo[screen.frame.list_buf].filetype = "fathom_finish"
+  current = screen
+  keys_setup(screen)
+  draw(screen)
+end
+
+return M

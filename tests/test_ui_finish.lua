@@ -1,0 +1,395 @@
+local H = dofile("tests/helpers.lua")
+local eq, expect_match, expect_no_match = H.eq, H.expect_match, H.expect_no_match
+
+local finish = require("fathom.ui.finish")
+local core_review = require("fathom.core.review")
+
+local function review_with(drafts, body)
+  local r = assert(core_review.review_new({ repo = "o/r", pr = 18, commit = "A", head = "feat" }))
+  for i = 1, drafts or 0 do
+    assert(core_review.review_draft_add(r, { type = "issue", anchor = { path = "a.lua", side = "RIGHT", line = i }, body = "Draft " .. i }))
+  end
+  r.body = body or ""
+  return r
+end
+
+local function state_with(opts)
+  opts = opts or {}
+  return finish.state_new({ review = review_with(opts.drafts, opts.body), has_prompt = opts.has_prompt, agent = opts.agent })
+end
+
+local T = MiniTest.new_set()
+
+T["defaults"] = MiniTest.new_set()
+
+T["defaults"]["should send to the agent prompt only when opened from a file buffer"] = function()
+  local state = state_with({ has_prompt = true, drafts = 1 })
+  eq(state.send, { prompt = true, github = false, clipboard = false })
+  eq(vim.tbl_map(function(d) return d.id end, finish.state_destinations(state)), { "prompt" })
+end
+
+T["defaults"]["should send to GitHub and hide the agent prompt when opened from the shell"] = function()
+  local state = state_with({ has_prompt = false, drafts = 1 })
+  eq(state.send, { prompt = false, github = true, clipboard = false })
+  eq(vim.tbl_map(function(d) return d.id end, finish.state_destinations(state)), { "github" })
+end
+
+T["defaults"]["should start on the first draft, expanded, when there are drafts"] = function()
+  local state = state_with({ drafts = 2 })
+  eq(state.cursor, 1)
+  eq(state.expanded, { [1] = true })
+end
+
+T["defaults"]["should start on the review body when there are no drafts"] = function()
+  local state = state_with({ drafts = 0 })
+  eq(state.cursor, 0)
+  eq(state.expanded, {})
+end
+
+T["toggle"] = MiniTest.new_set()
+
+T["toggle"]["should never turn on the agent prompt when it is not offered"] = function()
+  local state = state_with({ has_prompt = false })
+  eq(finish.state_toggle(state, "prompt"), false)
+  state.send.prompt = true -- even if set by hand, it is not a destination
+  eq(vim.tbl_map(function(d) return d.id end, finish.state_destinations(state)), { "github" })
+end
+
+T["toggle"]["should flip a destination and ignore unknown ones"] = function()
+  local state = state_with({ has_prompt = true })
+  eq(finish.state_toggle(state, "clipboard"), true)
+  eq(state.send.clipboard, true)
+  eq(finish.state_toggle(state, "clipboard"), true)
+  eq(state.send.clipboard, false)
+  eq(finish.state_toggle(state, "email"), false)
+  eq(state.send.email, nil)
+end
+
+T["toggle"]["should not change destinations or the decision while sending"] = function()
+  local state = state_with({ drafts = 1 })
+  assert(finish.state_send_begin(state))
+  eq(finish.state_toggle(state, "clipboard"), false)
+  eq(finish.state_decide(state, "approve"), false)
+  eq(state.review.decision, "comment")
+end
+
+T["toggle"]["should refuse an unknown decision"] = function()
+  local state = state_with({})
+  eq(finish.state_decide(state, "merge"), false)
+  eq(finish.state_decide(state, "changes"), true)
+  eq(state.review.decision, "changes")
+end
+
+T["sentence"] = MiniTest.new_set()
+
+T["sentence"]["should join parts with commas and a final and, capitalized"] = function()
+  eq(finish.sentence({}), "")
+  eq(finish.sentence({ "copy" }), "Copy")
+  eq(finish.sentence({ "a", "b" }), "A and b")
+  eq(finish.sentence({ "a", "b", "c" }), "A, b and c")
+end
+
+T["sentence"]["should say what Enter does for every destination that is on"] = function()
+  local state = state_with({ has_prompt = true, agent = "pi", drafts = 1 })
+  state.send.github = true
+  state.send.clipboard = true
+  finish.state_decide(state, "changes")
+  eq(finish.state_sentence(state), "Send to pi, request changes on GitHub and copy to the clipboard")
+end
+
+T["sentence"]["should call an unnamed agent the agent"] = function()
+  local state = state_with({ has_prompt = true, drafts = 1 })
+  eq(finish.state_sentence(state), "Send to the agent")
+  eq(finish.state_verb(state, "prompt", true), "sent to the agent")
+end
+
+T["sentence"]["should follow the decision for GitHub"] = function()
+  local state = state_with({ drafts = 1 })
+  eq(finish.state_sentence(state), "Comment on GitHub")
+  finish.state_decide(state, "approve")
+  eq(finish.state_sentence(state), "Approve on GitHub")
+  eq(finish.state_verb(state, "github", true), "approved on GitHub")
+end
+
+T["blocker"] = MiniTest.new_set()
+
+T["blocker"]["should ask where it goes when no destination is on"] = function()
+  local state = state_with({ has_prompt = true, drafts = 1 })
+  state.send.prompt = false
+  eq(finish.state_blocker(state), "Choose where it goes: p, g or y")
+  state = state_with({ has_prompt = false, drafts = 1 })
+  state.send.github = false
+  eq(finish.state_blocker(state), "Choose where it goes: g or y")
+end
+
+T["blocker"]["should need a body or a comment to comment or request changes on GitHub"] = function()
+  local state = state_with({ drafts = 0 })
+  eq(finish.state_blocker(state), "Commenting needs a review body or a comment")
+  finish.state_decide(state, "changes")
+  eq(finish.state_blocker(state), "Requesting changes needs a review body or a comment")
+end
+
+T["blocker"]["should let an empty approve through to GitHub"] = function()
+  local state = state_with({ drafts = 0 })
+  finish.state_decide(state, "approve")
+  eq(finish.state_blocker(state), nil)
+end
+
+T["blocker"]["should treat a whitespace-only body as empty"] = function()
+  local state = state_with({ drafts = 0, body = "  \n\t" })
+  eq(finish.state_blocker(state), "Commenting needs a review body or a comment")
+end
+
+T["blocker"]["should not send nothing to the agent or the clipboard"] = function()
+  local state = state_with({ has_prompt = true, drafts = 0 })
+  expect_match(finish.state_blocker(state), "Nothing to send")
+  state.send.prompt, state.send.clipboard = false, true
+  expect_match(finish.state_blocker(state), "Nothing to send")
+end
+
+T["blocker"]["should let a body alone through when there are no drafts"] = function()
+  local state = state_with({ has_prompt = true, drafts = 0, body = "Looks right." })
+  state.send.github = true
+  eq(finish.state_blocker(state), nil)
+end
+
+T["send"] = MiniTest.new_set()
+
+T["send"]["should refuse to begin while blocked or already sending"] = function()
+  local state = state_with({ drafts = 0 })
+  local entries, err = finish.state_send_begin(state)
+  eq(entries, nil)
+  expect_match(err, "needs a review body")
+  eq(state.sending, nil)
+  state = state_with({ drafts = 1 })
+  assert(finish.state_send_begin(state))
+  entries, err = finish.state_send_begin(state)
+  eq(entries, nil)
+  eq(err, "already sending")
+end
+
+T["send"]["should mark every destination busy and finish ok when all succeed"] = function()
+  local state = state_with({ has_prompt = true, drafts = 1 })
+  state.send.clipboard = true
+  local entries = assert(finish.state_send_begin(state))
+  eq(vim.tbl_map(function(e) return e.id .. ":" .. e.status end, entries), { "prompt:busy", "clipboard:busy" })
+  eq(finish.state_send_settle(state, "clipboard", nil), "busy")
+  eq(finish.state_send_settle(state, "prompt", nil), "ok")
+  eq(state.prompt_written, true)
+  eq(state.failed, nil)
+  -- Statuses stay for the header until the screen closes.
+  eq(vim.tbl_map(function(e) return e.status end, state.sending), { "ok", "ok" })
+end
+
+T["send"]["should switch off what succeeded and keep what failed for a retry"] = function()
+  local state = state_with({ has_prompt = true, drafts = 1 })
+  state.send.github, state.send.clipboard = true, true
+  assert(finish.state_send_begin(state))
+  eq(finish.state_send_settle(state, "prompt", nil), "busy")
+  eq(finish.state_send_settle(state, "clipboard", nil), "busy")
+  eq(finish.state_send_settle(state, "github", "secondary rate limit"), "failed")
+  eq(state.send, { prompt = false, github = true, clipboard = false })
+  eq(state.sending, nil)
+  eq(state.failed, { verbs = { "comment on GitHub" }, errors = { "secondary rate limit" } })
+  eq(state.prompt_written, true)
+
+  -- Enter again: only GitHub is sent.
+  local entries = assert(finish.state_send_begin(state))
+  eq(vim.tbl_map(function(e) return e.id end, entries), { "github" })
+  eq(state.failed, nil)
+  eq(finish.state_send_settle(state, "github", nil), "ok")
+  eq(state.prompt_written, true)
+end
+
+T["send"]["should keep every failure and reason when several fail"] = function()
+  local state = state_with({ has_prompt = true, drafts = 1 })
+  state.send.github = true
+  assert(finish.state_send_begin(state))
+  finish.state_send_settle(state, "prompt", "could not save the prompt")
+  eq(finish.state_send_settle(state, "github", "offline"), "failed")
+  eq(state.failed.verbs, { "send to the agent", "comment on GitHub" })
+  eq(state.failed.errors, { "could not save the prompt", "offline" })
+  eq(state.prompt_written, false)
+  eq(state.send, { prompt = true, github = true, clipboard = false })
+end
+
+T["send"]["should ignore results for destinations not being sent, or sent twice"] = function()
+  local state = state_with({ drafts = 1 })
+  eq(finish.state_send_settle(state, "github", nil), nil)
+  assert(finish.state_send_begin(state))
+  eq(finish.state_send_settle(state, "clipboard", nil), nil)
+  eq(finish.state_send_settle(state, "github", nil), "ok")
+  eq(finish.state_send_settle(state, "github", "late failure"), nil)
+  eq(state.sending[1].status, "ok")
+end
+
+T["send"]["should clear a failure when a destination is toggled"] = function()
+  local state = state_with({ drafts = 1 })
+  assert(finish.state_send_begin(state))
+  finish.state_send_settle(state, "github", "offline")
+  finish.state_toggle(state, "clipboard")
+  eq(state.failed, nil)
+end
+
+T["cursor"] = MiniTest.new_set()
+
+T["cursor"]["should move by item and stay between the body and the last draft"] = function()
+  local state = state_with({ drafts = 2 })
+  finish.state_cursor_move(state, 1)
+  eq(state.cursor, 2)
+  finish.state_cursor_move(state, 5)
+  eq(state.cursor, 2)
+  finish.state_cursor_move(state, -10)
+  eq(state.cursor, 0)
+end
+
+T["review_from_comments"] = MiniTest.new_set()
+
+local SESSION = { repo = { slug = "o/r" }, number = 7, pr_oid = "abc123", head = "feature", base = "origin/main" }
+
+T["review_from_comments"]["should adapt store comments into drafts pinned to the session commit"] = function()
+  local review = finish.review_from_comments(SESSION, {
+    { id = "c1", file = "a.lua", line = 3, line_end = 5, side = "new", type = "issue", text = "x" },
+    { id = "c2", file = "b.lua", line = 2, side = "old", type = "question", text = "y" },
+    { id = "c3", file = "c.lua", line = 0, type = "praise", text = "z" },
+  })
+  eq(review.commit, "abc123")
+  eq(review.pr, 7)
+  eq(#review.drafts, 3)
+  eq(review.drafts[1].anchor, { commit = "abc123", path = "a.lua", side = "RIGHT", line = 3, line_end = 5 })
+  eq(review.drafts[2].anchor, { commit = "abc123", path = "b.lua", side = "LEFT", line = 2 })
+  eq(review.drafts[3].anchor, { commit = "abc123", path = "c.lua" })
+  eq(vim.tbl_map(function(d) return d.type end, review.drafts), { "issue", "question", "praise" })
+  eq(core_review.review_validate(review), true)
+end
+
+T["review_from_comments"]["should leave out comments without text or a file and fix unknown types"] = function()
+  local review = finish.review_from_comments(SESSION, {
+    { file = "a.lua", line = 1, type = "issue", text = "" },
+    { file = "a.lua", line = 1, type = "issue", text = "   " },
+    { file = "", line = 1, type = "issue", text = "no file" },
+    { line = 1, type = "issue", text = "no file at all" },
+    { file = "a.lua", line = 1, type = "rant", text = "odd type" },
+  })
+  eq(#review.drafts, 1)
+  eq(review.drafts[1].type, "note")
+end
+
+T["review_from_comments"]["should make a file draft when the lines are not usable"] = function()
+  local review = finish.review_from_comments(SESSION, {
+    { file = "a.lua", line = -3, type = "note", text = "negative" },
+    { file = "a.lua", line = "x", type = "note", text = "not a number" },
+    { file = "a.lua", line = 4, line_end = 2, type = "note", text = "end before start" },
+  })
+  eq(review.drafts[1].anchor, { commit = "abc123", path = "a.lua" })
+  eq(review.drafts[2].anchor, { commit = "abc123", path = "a.lua" })
+  eq(review.drafts[3].anchor, { commit = "abc123", path = "a.lua", side = "RIGHT", line = 4 })
+end
+
+T["review_from_comments"]["should take the body and decision from the saved review"] = function()
+  local saved = review_with(0, "Saved body")
+  saved.decision = "changes"
+  local review = finish.review_from_comments(SESSION, {}, saved)
+  eq(review.body, "Saved body")
+  eq(review.decision, "changes")
+end
+
+T["review_from_comments"]["should ignore a saved decision it does not know"] = function()
+  local review = finish.review_from_comments(SESSION, {}, { body = 3, decision = "merge" })
+  eq(review.body, "")
+  eq(review.decision, "comment")
+end
+
+T["review_from_comments"]["should still build an unsaveable review when the repo is not owner/name"] = function()
+  local review, persistable = finish.review_from_comments({ repo = { slug = "weird" }, number = 7, pr_oid = "" }, {
+    { file = "a.lua", line = 1, type = "note", text = "kept" },
+  })
+  eq(persistable, false)
+  eq(review.commit, "unknown")
+  eq(#review.drafts, 1)
+end
+
+T["render"] = MiniTest.new_set()
+
+local INFO = { number = 18, title = "Run the fetch in the background", repo = "o/r", commit = "a1b2c3d4e5", branch = "feat/bg" }
+
+T["render"]["should show the decision key inside the chosen label and the send line"] = function()
+  local state = state_with({ has_prompt = true, agent = "pi", drafts = 2 })
+  finish.state_decide(state, "changes")
+  local header = finish.render_header(state, INFO, 84)
+  eq(#header.lines, 5)
+  expect_match(header.lines[1], "#18 Run the fetch in the background", true)
+  expect_match(header.lines[2], "o/r  a1b2c3d ← feat/bg", true)
+  expect_match(header.lines[2], "2 comments$")
+  expect_match(header.lines[3], " r Request changes ", true)
+  expect_match(header.lines[4], "p ● Agent prompt", true)
+  expect_match(header.lines[4], "g ○ GitHub", true)
+  expect_match(header.lines[5], "⏎  Send to pi", true)
+end
+
+T["render"]["should hide the agent prompt when it is not offered"] = function()
+  local header = finish.render_header(state_with({ drafts = 1 }), INFO, 84)
+  expect_no_match(header.lines[4], "Agent prompt", true)
+  expect_match(header.lines[4], "g ● GitHub", true)
+end
+
+T["render"]["should turn the send line into statuses while sending and a retry after a failure"] = function()
+  local state = state_with({ drafts = 1 })
+  state.send.clipboard = true
+  finish.state_send_begin(state)
+  finish.state_send_settle(state, "clipboard", nil)
+  local line = finish.render_header(state, INFO, 84).lines[5]
+  expect_match(line, "comment on GitHub…", true)
+  expect_match(line, "✓ copied", true)
+  finish.state_send_settle(state, "github", "gh: offline")
+  line = finish.render_header(state, INFO, 84).lines[5]
+  expect_match(line, "Retry: comment on GitHub", true)
+  expect_match(line, "gh: offline", true)
+end
+
+T["render"]["should list the body first, then each draft with type, path, range and first line"] = function()
+  local state = state_with({ drafts = 2, body = "The body." })
+  state.review.drafts[2].body = "First line\nsecond line"
+  state.review.drafts[2].anchor.line_end = 9
+  state.expanded = {}
+  local list = finish.render_list(state, 84)
+  expect_match(list.lines[1], "review%s+Review body%s+e edit$")
+  expect_match(list.lines[2], "The body.", true)
+  expect_match(list.lines[list.items[1] + 1], "issue%s+a.lua%s+1$")
+  expect_match(list.lines[list.items[2] + 1], "a.lua%s+2–9$")
+  expect_match(list.lines[list.items[2] + 2], "First line$")
+  expect_no_match(table.concat(list.lines, "\n"), "second line", true)
+end
+
+T["render"]["should show the code and the full text of an expanded draft"] = function()
+  local state = state_with({ drafts = 1 })
+  state.review.drafts[1].body = "Line one\n\nLine two"
+  local list = finish.render_list(state, 84, function()
+    return { lines = { "local x = 1" }, lang = "lua" }
+  end)
+  local text = table.concat(list.lines, "\n")
+  expect_match(text, "1  local x = 1", true)
+  expect_match(text, "Line one", true)
+  expect_match(text, "Line two", true)
+  eq(#list.snippets, 1)
+  eq(list.snippets[1].lang, "lua")
+end
+
+T["render"]["should say there is no review body when it is empty"] = function()
+  local list = finish.render_list(state_with({}), 84)
+  expect_match(list.lines[2], "No review body.", true)
+end
+
+T["render"]["should keep every line within the width when paths and titles are long"] = function()
+  local state = state_with({ drafts = 1 })
+  state.review.drafts[1].anchor.path = string.rep("very/long/directory/", 8) .. "file.lua"
+  state.review.drafts[1].body = string.rep("word ", 60)
+  local info = vim.tbl_extend("force", INFO, { title = string.rep("Title ", 30), branch = string.rep("b", 120) })
+  for _, canvas in ipairs({ finish.render_header(state, info, 84), finish.render_list(state, 84) }) do
+    for _, line in ipairs(canvas.lines) do
+      eq(vim.fn.strdisplaywidth(line) <= 84, true)
+    end
+  end
+end
+
+return T

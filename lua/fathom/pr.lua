@@ -563,15 +563,6 @@ local function refresh_start(repo, number)
   return refresh
 end
 
----Stash a checkout's uncommitted changes.
----@param dir string
----@param number integer
----@return boolean
-function M.stash_edits(dir, number)
-  local result = vim.system({ "git", "-C", dir, "stash", "push", "-q", "-u", "-m", "review #" .. number .. ": discarded edits" }):wait()
-  return result.code == 0
-end
-
 -- PR list: shown at once from the last run, refreshed from gh.
 
 ---@class FathomPrItem
@@ -1287,8 +1278,8 @@ function M.prefetch(arg, callback)
   end)
 end
 
----The buffer :Fathom was called from, when it is a file: "Send to Claude"
----writes there.
+---The buffer :Fathom was called from, when it is a file: the finish screen
+---offers it as the agent prompt and writes the export there.
 ---@return integer|nil
 local function prompt_buffer()
   local buf = vim.api.nvim_get_current_buf()
@@ -1393,7 +1384,7 @@ function M.exit(write)
     notify("Unsaved changes in " .. table.concat(unsaved, ", ") .. " (:wq saves, :qa! drops them)", vim.log.levels.ERROR)
     return
   end
-  require("fathom.finish").open(M.session)
+  require("fathom.ui.finish").open(M.session)
 end
 
 local resetting = false
