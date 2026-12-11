@@ -1,110 +1,117 @@
+-- The key list window (ui/help.lua): how keys read, how sections line up,
+-- and that it lists exactly the enabled actions.
 local H = dofile("tests/helpers.lua")
 local eq, expect_match = H.eq, H.expect_match
 
-local keymaps = require("fathom.keymaps")
-local t = keymaps._test
+local config = require("fathom.config")
+local help = require("fathom.ui.help")
 
-local T = MiniTest.new_set()
+local T = MiniTest.new_set({
+  hooks = {
+    post_case = function()
+      help.close()
+      config.setup({})
+    end,
+  },
+})
 
-T["format_key"] = MiniTest.new_set()
+T["key_label"] = MiniTest.new_set()
 
-T["format_key"]["passes through plain keys"] = function()
-  eq("i", t.format_key("i"))
-  eq("q", t.format_key("q"))
-  eq("]n", t.format_key("]n"))
-  eq("[n", t.format_key("[n"))
+T["key_label"]["should pass a key through when it is plain"] = function()
+  eq(help.key_label("i"), "i")
+  eq(help.key_label("q"), "q")
+  eq(help.key_label("]n"), "]n")
+  eq(help.key_label("[n"), "[n")
 end
 
-T["format_key"]["strips angle brackets from special keys"] = function()
-  eq("Tab", t.format_key("<Tab>"))
-  eq("S-Tab", t.format_key("<S-Tab>"))
-  eq("Esc", t.format_key("<Esc>"))
+T["key_label"]["should drop the angle brackets when the key is special"] = function()
+  eq(help.key_label("<Tab>"), "Tab")
+  eq(help.key_label("<S-Tab>"), "S-Tab")
+  eq(help.key_label("<Esc>"), "Esc")
 end
 
-T["format_key"]["converts C- to Ctrl-"] = function()
-  eq("Ctrl-r", t.format_key("<C-r>"))
-  eq("Ctrl-s", t.format_key("<C-s>"))
+T["key_label"]["should spell out Ctrl when the key has the C- modifier"] = function()
+  eq(help.key_label("<C-r>"), "Ctrl-r")
+  eq(help.key_label("<C-s>"), "Ctrl-s")
 end
 
-T["format_key"]["leaves <leader> as-is"] = function()
-  eq("<leader>", t.format_key("<leader>"))
+T["key_label"]["should keep <leader> as written when the key is the leader alone"] = function()
+  eq(help.key_label("<leader>"), "<leader>")
+  eq(help.key_label("<LocalLeader>"), "<LocalLeader>")
 end
 
-T["format_key"]["leaves leader-prefixed combos as-is"] = function()
-  eq("<localleader>cn", t.format_key("<localleader>cn"))
+T["key_label"]["should keep a leader sequence as written when keys follow the leader"] = function()
+  eq(help.key_label("<localleader>cn"), "<localleader>cn")
+  eq(help.key_label("<leader>va"), "<leader>va")
 end
 
-T["keys_of"] = MiniTest.new_set()
-
-T["keys_of"]["should give one key when the option is a string"] = function()
-  eq(t.keys_of("]f"), { "]f" })
+T["key_label"]["should give an empty label when the key is empty"] = function()
+  eq(help.key_label(""), "")
 end
 
-T["keys_of"]["should give every key when the option is a list"] = function()
-  eq(t.keys_of({ "]f", "<C-Down>" }), { "]f", "<C-Down>" })
-end
+T["section_append"] = MiniTest.new_set()
 
-T["keys_of"]["should give no keys when the option is off or empty"] = function()
-  eq(t.keys_of(false), {})
-  eq(t.keys_of(nil), {})
-  eq(t.keys_of(""), {})
-  eq(t.keys_of({}), {})
-end
-
-T["keys_of"]["should skip empty and false entries when a list has them"] = function()
-  eq(t.keys_of({ "", "]f", false }), { "]f" })
-end
-
-T["add_section"] = MiniTest.new_set()
-
-T["add_section"]["adds title and formatted entries"] = function()
-  local entries = {
-    { key = "i", desc = "Add comment" },
-    { key = "e", desc = "Edit comment" },
-  }
+T["section_append"]["should add a blank line, the title and one line per entry when given entries"] = function()
   local lines = {}
-  t.add_section(entries, "Comments", lines, 5)
-
-  eq(4, #lines)
-  eq("", lines[1])
-  eq("  Comments", lines[2])
-  expect_match(lines[3], "i")
-  expect_match(lines[3], "Add comment")
-  expect_match(lines[4], "e")
-  expect_match(lines[4], "Edit comment")
+  help.section_append(lines, "Comments", { { key = "i", desc = "Add comment" }, { key = "e", desc = "Edit comment" } }, 5)
+  eq(#lines, 4)
+  eq(lines[1], "")
+  eq(lines[2], "  Comments")
+  expect_match(lines[3], "^   i +Add comment$")
+  expect_match(lines[4], "^   e +Edit comment$")
 end
 
-T["add_section"]["skips empty sections"] = function()
+T["section_append"]["should add nothing when the section is empty"] = function()
+  local lines = { "kept" }
+  help.section_append(lines, "Empty", {}, 5)
+  eq(lines, { "kept" })
+end
+
+T["section_append"]["should line up the descriptions when keys differ in width"] = function()
   local lines = {}
-  t.add_section({}, "Empty", lines, 5)
-  eq(0, #lines)
+  help.section_append(lines, "Test", { { key = "i", desc = "Short" }, { key = "Ctrl-r", desc = "Long key" } }, 6)
+  eq(lines[3]:find("Short"), lines[4]:find("Long key"))
 end
 
-T["add_section"]["aligns columns based on max key width"] = function()
-  local entries = {
-    { key = "i", desc = "Short" },
-    { key = "Ctrl-r", desc = "Long key" },
-  }
-  local lines = {}
-  t.add_section(entries, "Test", lines, 6)
+T["lines"] = MiniTest.new_set()
 
-  -- Both descriptions should start at the same column
-  local desc_col_1 = lines[3]:find("Short")
-  local desc_col_2 = lines[4]:find("Long key")
-  eq(desc_col_1, desc_col_2)
+T["lines"]["should list the enabled review actions by section when not configured"] = function()
+  config.setup({})
+  local text = table.concat(help.lines(), "\n")
+  expect_match(text, "<leader>va", true)
+  expect_match(text, "]n", true)
+  expect_match(text, "  Comments", true)
+  expect_match(text, "  Navigation", true)
+  expect_match(text, "  Actions", true)
 end
 
-T["is_enabled"] = MiniTest.new_set()
-
-T["is_enabled"]["returns true for string keys"] = function()
-  eq(t.is_enabled("i"), true)
-  eq(t.is_enabled("<C-r>"), true)
+T["lines"]["should leave an action out when its key is false"] = function()
+  config.setup({ keymaps = { thread_open = false } })
+  eq(table.concat(help.lines(), "\n"):find("Thread or draft on this line", 1, true), nil)
 end
 
-T["is_enabled"]["returns false for disabled keys"] = function()
-  eq(t.is_enabled(false), false)
-  eq(t.is_enabled(nil), false)
-  eq(t.is_enabled(""), false)
+T["lines"]["should show every key of an action when it is given a list"] = function()
+  config.setup({ keymaps = { next_file = { "]F", "<C-Down>" } } })
+  expect_match(table.concat(help.lines(), "\n"), "]F Ctrl-Down", true)
+end
+
+T["toggle"] = MiniTest.new_set()
+
+T["toggle"]["should open a float the first time and close it the second time when toggled"] = function()
+  local win_before = vim.api.nvim_get_current_win()
+  help.toggle()
+  local win_help = vim.api.nvim_get_current_win()
+  eq(win_help ~= win_before, true)
+  eq(vim.api.nvim_win_get_config(win_help).relative, "editor")
+  help.toggle()
+  eq(vim.api.nvim_win_is_valid(win_help), false)
+end
+
+T["toggle"]["should open again when the float was closed another way"] = function()
+  help.toggle()
+  vim.cmd("close")
+  help.toggle()
+  eq(vim.api.nvim_win_get_config(0).relative, "editor")
 end
 
 return T

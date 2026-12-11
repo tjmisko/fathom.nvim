@@ -6,7 +6,7 @@ local reviewed = require("fathom.reviewed")
 local T = MiniTest.new_set()
 
 local function sides(data, file)
-  return { reviewed.sides(data, file) }
+  return { reviewed.file_sides(data, file) }
 end
 
 T["sides"] = MiniTest.new_set()
@@ -59,6 +59,44 @@ T["marks"]["should keep a review's marks next to its review file"] = function()
   storage.roots_set(nil, nil)
   vim.fn.delete(root, "rf")
   eq(path, root .. "/data/o%2Fr/pr-7.reviewed.json")
+end
+
+T["sides"]["should use the old path on the old side when the file was renamed"] = function()
+  eq(sides({ base_revision = "abc", target_revision = "def" }, { path = "b.lua", old_path = "a.lua", group = "unstaged" }), { "abc:a.lua", "def:b.lua" })
+end
+
+T["unreviewed_neighbor"] = MiniTest.new_set()
+
+---@param reviewed_flags boolean[]
+local function reviewed_of(reviewed_flags)
+  return function(index)
+    return reviewed_flags[index] == true
+  end
+end
+
+T["unreviewed_neighbor"]["should give the next file not reviewed, skipping reviewed ones"] = function()
+  eq(reviewed.unreviewed_neighbor(4, 1, 1, reviewed_of({ false, true, false, false })), 3)
+end
+
+T["unreviewed_neighbor"]["should wrap around when the end is reached"] = function()
+  eq(reviewed.unreviewed_neighbor(3, 3, 1, reviewed_of({ false, true, false })), 1)
+  eq(reviewed.unreviewed_neighbor(3, 1, -1, reviewed_of({ false, true, false })), 3)
+end
+
+T["unreviewed_neighbor"]["should never land on the file it starts from"] = function()
+  eq(reviewed.unreviewed_neighbor(3, 2, 1, reviewed_of({ true, false, true })), nil)
+  eq(reviewed.unreviewed_neighbor(1, 1, 1, reviewed_of({ false })), nil)
+end
+
+T["unreviewed_neighbor"]["should start at the first file going forward, the last going back, when there is no open file"] = function()
+  eq(reviewed.unreviewed_neighbor(3, nil, 1, reviewed_of({})), 1)
+  eq(reviewed.unreviewed_neighbor(3, nil, -1, reviewed_of({})), 3)
+  eq(reviewed.unreviewed_neighbor(3, nil, 1, reviewed_of({ true, true, false })), 3)
+end
+
+T["unreviewed_neighbor"]["should give nil when every file is reviewed or there are none"] = function()
+  eq(reviewed.unreviewed_neighbor(2, nil, 1, reviewed_of({ true, true })), nil)
+  eq(reviewed.unreviewed_neighbor(0, nil, 1, reviewed_of({})), nil)
 end
 
 return T

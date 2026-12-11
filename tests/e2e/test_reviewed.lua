@@ -46,7 +46,7 @@ end
 ---The explorer row under the explorer window's cursor.
 local function explorer_cursor_row()
   return child.lua_get([[(function()
-    local e = require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
+    local e = require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage())
     local line = vim.api.nvim_win_get_cursor(e.winid)[1]
     return vim.api.nvim_buf_get_lines(e.bufnr, line - 1, line, false)[1]
   end)()]])
@@ -114,7 +114,7 @@ T["a mark drops when the file changes"] = function()
 
   vim.fn.writefile({ "local M = {}", "", "M.changed = 2", "", "return M" }, repo .. "/a.lua")
   -- codediff only re-renders when the file list changes; any render picks up the new blobs
-  child.lua([[require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).tree:render()]])
+  child.lua([[require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage()).tree:render()]])
   E.wait_for(string.format([[(%s):find("✓", 1, true) == nil]], E.EXPLORER_TEXT), "check mark gone")
 
   -- The next save drops the stale mark of a.lua
@@ -126,24 +126,24 @@ end
 ---The explorer window's winbar, evaluated.
 local function winbar_text()
   return child.lua_get([[(function()
-    local e = require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
+    local e = require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage())
     return vim.api.nvim_eval_statusline(vim.wo[e.winid].winbar, { winid = e.winid, use_winbar = true }).str
   end)()]])
 end
 
 T["should pin the reviewed count in the panel's winbar when a file is marked"] = function()
   open_review()
-  E.wait_for(string.format([[(%s):find("0/3", 1, true) ~= nil]], "vim.wo[require('fathom.hooks').get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar"), "0/3")
+  E.wait_for(string.format([[(%s):find("0/3", 1, true) ~= nil]], "vim.wo[require('fathom.diff_tab').explorer(vim.api.nvim_get_current_tabpage()).winid].winbar"), "0/3")
   child.type_keys("\\vr")
   E.wait_ready("b.lua")
-  E.wait_for(string.format([[(%s):find("1/3", 1, true) ~= nil]], "vim.wo[require('fathom.hooks').get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar"), "1/3")
+  E.wait_for(string.format([[(%s):find("1/3", 1, true) ~= nil]], "vim.wo[require('fathom.diff_tab').explorer(vim.api.nvim_get_current_tabpage()).winid].winbar"), "1/3")
   expect_match(winbar_text(), "^ Changes .*1/3   $")
 end
 
 T["should keep the winbar header visible when the panel scrolls"] = function()
   open_review()
   child.lua([[(function()
-    local e = require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
+    local e = require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage())
     vim.api.nvim_win_call(e.winid, function() vim.fn.winrestview({ topline = 3 }) end)
   end)()]])
   expect_match(winbar_text(), "0/3")
@@ -165,22 +165,22 @@ T["should open the first unreviewed file when a review with marks is resumed"] =
   child.type_keys("\\vr") -- marks a.lua
   E.wait_ready("b.lua")
   child.cmd("tabclose")
-  child.lua([[require("fathom.hooks").on_session_closed()]])
+  child.lua([[require("fathom.diff_tab").session_detach()]])
   child.cmd("Fathom open")
   E.wait_ready("b.lua")
-  eq(child.lua_get([[require("fathom.hooks").get_cursor_position()]]), "b.lua")
+  eq(child.lua_get([[require("fathom.diff_tab").cursor_position()]]), "b.lua")
 end
 
 T["should open the first file when a resumed review has no marks"] = function()
   open_review()
   child.cmd("tabclose")
-  child.lua([[require("fathom.hooks").on_session_closed()]])
+  child.lua([[require("fathom.diff_tab").session_detach()]])
   child.cmd("Fathom open")
   E.wait_ready("a.lua")
 end
 
 local EXPLORER_VIEW = [[(function()
-  local e = require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
+  local e = require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage())
   return vim.api.nvim_win_call(e.winid, function()
     local view = vim.fn.winsaveview()
     return { view.topline, view.lnum }
@@ -192,7 +192,7 @@ T["should keep the group row out of view when the panel has a pinned header"] = 
   E.wait_for(EXPLORER_VIEW .. "[1] == 2", "group row scrolled out")
   -- Moving onto it in the panel scrolls it out again
   child.lua([[(function()
-    local e = require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
+    local e = require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage())
     vim.api.nvim_set_current_win(e.winid)
   end)()]])
   child.type_keys("gg")
@@ -223,13 +223,13 @@ T["should say all files are reviewed when <leader>vr marks the last, and :Fathom
   child.type_keys("\\vr")
   E.wait_ready("c.lua")
   child.type_keys("\\vr")
-  E.wait_for([[vim.fn.execute("messages"):find("All files reviewed (3/3)", 1, true) ~= nil]], "all reviewed message")
-  eq(child.lua_get([[require("fathom.hooks").get_cursor_position()]]), "c.lua")
+  E.wait_for([[vim.fn.execute("messages"):find("Reviewed every file (3/3)", 1, true) ~= nil]], "all reviewed message")
+  eq(child.lua_get([[require("fathom.diff_tab").cursor_position()]]), "c.lua")
   eq(reviewed_rows(), "a.lua,b.lua,c.lua")
 
   child.cmd("Fathom clear")
   E.wait_for(string.format([[(%s):find("✓", 1, true) == nil]], E.EXPLORER_TEXT), "marks cleared")
-  E.wait_for([[vim.fn.execute("messages"):find("Reviewed marks cleared", 1, true) ~= nil]], "clear message")
+  E.wait_for([[vim.fn.execute("messages"):find("Reviewed marks dropped", 1, true) ~= nil]], "clear message")
 end
 
 T["x on the finish screen clears the marks even with no comments"] = function()
@@ -268,7 +268,7 @@ end
 ---Focus the file panel with its cursor on the row for `name`.
 local function focus_explorer_row(name)
   child.lua(string.format([[
-    local e = require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
+    local e = require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage())
     vim.api.nvim_set_current_win(e.winid)
     for line, text in ipairs(vim.api.nvim_buf_get_lines(e.bufnr, 0, -1, false)) do
       if text:find(%q, 1, true) then
@@ -280,7 +280,7 @@ local function focus_explorer_row(name)
   ]], name, name))
 end
 
-local OPEN_FILE = [[require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).data.current_file_path]]
+local OPEN_FILE = [[require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage()).data.current_file_path]]
 
 local function open_file()
   return child.lua_get(OPEN_FILE)
@@ -378,7 +378,7 @@ end
 
 local function open_editable_review()
   child.cmd("Fathom open")
-  E.wait_for([[require("fathom.hooks").get_cursor_position() == "a.lua"]], "a.lua open", 15000)
+  E.wait_for([[require("fathom.diff_tab").cursor_position() == "a.lua"]], "a.lua open", 15000)
   E.wait_for([[vim.bo.modifiable and vim.fn.maparg("<Space><Space>", "n") ~= ""]], "editable right pane", 15000)
 end
 
@@ -394,7 +394,7 @@ T["should keep the mark when a reviewed file is edited and written in the review
 
   child.type_keys("ggI-- tidy ", "<Esc>", ":w<CR>")
   E.wait_for([[vim.fn.readfile("a.lua")[1]:find("tidy", 1, true) ~= nil]], "file written")
-  child.lua([[require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).tree:render()]])
+  child.lua([[require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage()).tree:render()]])
   eq(reviewed_rows(), "a.lua")
   eq(mark_count(), 1)
 end
@@ -425,14 +425,14 @@ T["should keep the mark on own edits when reviewing the checked-out branch again
   E.restart(repo)
   map_toggles()
   child.cmd("Fathom branch feature main")
-  E.wait_for([[require("fathom.hooks").get_cursor_position() == "a.lua"]], "a.lua open", 15000)
+  E.wait_for([[require("fathom.diff_tab").cursor_position() == "a.lua"]], "a.lua open", 15000)
   E.wait_for([[vim.bo.modifiable]], "editable right pane", 15000)
 
   child.type_keys("<Space><Space>")
   E.wait_for(string.format([[(%s):find("✓", 1, true) ~= nil]], E.EXPLORER_TEXT), "check mark")
   child.type_keys("ggI-- tidy ", "<Esc>", ":w<CR>")
   E.wait_for([[vim.fn.readfile("a.lua")[1]:find("tidy", 1, true) ~= nil]], "file written")
-  child.lua([[require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).tree:render()]])
+  child.lua([[require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage()).tree:render()]])
   eq(reviewed_rows(), "a.lua")
   eq(mark_count(), 1)
 end
@@ -470,8 +470,8 @@ for _, case in ipairs({
     expect_match(row("api.lua"), "✓")
 
     child.type_keys("]F") -- api.lua is reviewed, so there is nowhere else to go
-    E.wait_for([[vim.fn.execute("messages"):find("No other unreviewed files", 1, true) ~= nil]], "nowhere to go")
-    eq(child.lua_get([[require("fathom.hooks").get_cursor_position()]]), "utils.lua")
+    E.wait_for([[vim.fn.execute("messages"):find("Every other file is reviewed", 1, true) ~= nil]], "nowhere to go")
+    eq(child.lua_get([[require("fathom.diff_tab").cursor_position()]]), "utils.lua")
   end
 end
 

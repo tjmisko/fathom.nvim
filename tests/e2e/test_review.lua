@@ -1,5 +1,5 @@
 -- End-to-end tests: drive fathom.nvim inside a child Neovim with real
--- codediff.nvim and nui.nvim, using keystrokes the way a user would.
+-- codediff.nvim, using keystrokes the way a user would.
 local H = dofile("tests/helpers.lua")
 local eq, expect_match = H.eq, H.expect_match
 local expect = MiniTest.expect
@@ -114,7 +114,7 @@ local function screenshot()
 end
 
 local function current_file()
-  return child.lua_get([[(require("fathom.hooks").get_cursor_position())]])
+  return child.lua_get([[(require("fathom.diff_tab").cursor_position())]])
 end
 
 
@@ -212,16 +212,17 @@ T["switches files with ]F and deletes with confirmation"] = function()
   expect.reference_screenshot(screenshot(), nil, SCREENSHOT_OPTS)
 end
 
-T["checkhealth passes with codediff and nui installed"] = function()
+T["should pass checkhealth when codediff is installed"] = function()
   child.cmd("checkhealth fathom")
   -- rendering is async on newer Neovim
   wait_for([[#vim.api.nvim_buf_get_lines(0, 0, -1, false) > 5]], "checkhealth report")
   local report = table.concat(child.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
   expect_match(report, "OK codediff.nvim %d")
   expect_match(report, "OK codediff.ui.lifecycle API")
-  expect_match(report, "OK codediff explorer accessor")
-  expect_match(report, "OK codediff.ui.explorer navigation API")
-  expect_match(report, "OK nui.nvim")
+  expect_match(report, "OK codediff file panel accessor")
+  expect_match(report, "OK codediff.ui.explorer API")
+  expect_match(report, "OK codediff.ui.explorer.tree API")
+  expect_match(report, "OK codediff file panel formatters")
   expect_match(report, "OK git repository")
   eq(report:find("ERROR", 1, true), nil)
 end
@@ -260,7 +261,7 @@ T["exports to clipboard and closes"] = function()
   child.type_keys("<CR>")
   wait_for([[vim.fn.tabpagenr("$") == 1]], "review tab closed")
   expect_match(child.fn.getreg("+"), "%*%*%[ISSUE%]%*%* `api%.lua:5`")
-  eq(child.lua_get([[require("fathom.hooks").get_current_tabpage()]]), vim.NIL)
+  eq(child.lua_get([[require("fathom.diff_tab").current()]]), vim.NIL)
   eq(count(), 0)
   -- The review file went to the archive, whole.
   local archived = child.lua_get([[require("fathom.core.review").review_archive_list(require("fathom.drafts").target_current().repo)]])

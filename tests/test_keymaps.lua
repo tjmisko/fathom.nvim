@@ -5,7 +5,6 @@ local eq = H.eq
 
 local config = require("fathom.config")
 local keymaps = require("fathom.keymaps")
-local t = keymaps._test
 
 ---Vim's notation in index.txt ("CTRL-W CTRL-B", "d{motion}", "[ CTRL-D") as
 ---the bytes Neovim matches typed keys against.
@@ -108,8 +107,8 @@ local function default_review_maps()
   config.setup({})
   local buf = vim.api.nvim_create_buf(false, true)
   local panel = vim.api.nvim_create_buf(false, true)
-  t.set_buffer_keymaps(buf)
-  t.set_explorer_keymaps({ bufnr = panel })
+  keymaps.buffer_map(buf)
+  keymaps.panel_map({ bufnr = panel })
   local maps = {}
   for _, bufnr in ipairs({ buf, panel }) do
     for _, mode in ipairs({ "n", "x" }) do
@@ -118,7 +117,7 @@ local function default_review_maps()
       end
     end
   end
-  keymaps.clear_keymaps()
+  keymaps.buffers_clear()
   vim.api.nvim_buf_delete(buf, { force = true })
   vim.api.nvim_buf_delete(panel, { force = true })
   vim.g.mapleader = leader
@@ -218,36 +217,36 @@ T["config"] = MiniTest.new_set()
 T["config"]["should map every key of a list when an action is given several"] = function()
   config.setup({ keymaps = { add_comment = { "<leader>xa", "<F5>" } } })
   local buf = vim.api.nvim_create_buf(false, true)
-  t.set_buffer_keymaps(buf)
+  keymaps.buffer_map(buf)
   local lhs = vim.tbl_map(function(map)
     return map.lhs
   end, vim.api.nvim_buf_get_keymap(buf, "x"))
   eq(vim.tbl_contains(lhs, "\\xa"), true)
   eq(vim.tbl_contains(lhs, "<F5>"), true)
-  keymaps.clear_keymaps()
+  keymaps.buffers_clear()
   vim.api.nvim_buf_delete(buf, { force = true })
 end
 
 T["config"]["should map nothing for an action when it is set to false"] = function()
   config.setup({ keymaps = { add_comment = false, thread_open = false } })
   local buf = vim.api.nvim_create_buf(false, true)
-  t.set_buffer_keymaps(buf)
+  keymaps.buffer_map(buf)
   local lhs = vim.tbl_map(function(map)
     return map.lhs
   end, vim.api.nvim_buf_get_keymap(buf, "n"))
   eq(vim.tbl_contains(lhs, "\\va"), false)
   eq(vim.tbl_contains(lhs, "\\vt"), false)
   eq(vim.tbl_contains(lhs, "\\vo"), true)
-  keymaps.clear_keymaps()
+  keymaps.buffers_clear()
   vim.api.nvim_buf_delete(buf, { force = true })
 end
 
 T["config"]["should remove the review keys when the review's keymaps are cleaned up"] = function()
   config.setup({})
   local buf = vim.api.nvim_create_buf(false, true)
-  t.set_buffer_keymaps(buf)
+  keymaps.buffer_map(buf)
   eq(#vim.api.nvim_buf_get_keymap(buf, "n") > 0, true)
-  keymaps.cleanup()
+  keymaps.teardown()
   eq(vim.api.nvim_buf_get_keymap(buf, "n"), {})
   eq(vim.api.nvim_buf_get_keymap(buf, "x"), {})
   vim.api.nvim_buf_delete(buf, { force = true })

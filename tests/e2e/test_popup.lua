@@ -58,7 +58,7 @@ local function stored_type()
   return child.lua_get(E.DRAFTS .. "[1].type")
 end
 
----The type and comment windows (not nui's border windows), top first: { row, col, width, height }.
+---The type and comment windows (each float carries its own border), top first: { row, col, width, height }.
 local POPUP_WINS = [[(function()
   local ns = vim.api.nvim_create_namespace("fathom_popup")
   local out = {}

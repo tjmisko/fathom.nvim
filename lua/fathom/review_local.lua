@@ -255,7 +255,7 @@ local worktree_cached = nil
 ---@return FathomLocalTarget|nil
 ---@return string|nil err
 function M.target_worktree_cached()
-  local root = require("fathom.utils").git_root()
+  local root = require("fathom.repo").root()
   if not root then
     return nil, "Not in a git repository"
   end
@@ -418,7 +418,7 @@ function M.session_close()
     vim.api.nvim_set_current_tabpage(session.tab)
     vim.cmd("tabclose")
   end
-  require("fathom.hooks").on_session_closed()
+  require("fathom.diff_tab").session_detach()
   if session.quit_after then
     vim.cmd("silent! wall")
     vim.cmd("qa")

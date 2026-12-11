@@ -618,8 +618,8 @@ function M.render_plain_buffer(buf)
   if not vim.api.nvim_buf_is_valid(buf) then
     return
   end
-  local hooks = require("fathom.hooks")
-  local file = hooks.plain_buffer_file(buf)
+  local diff_tab = require("fathom.diff_tab")
+  local file = diff_tab.file_plain(buf)
   vim.api.nvim_buf_clear_namespace(buf, ns_track, 0, -1)
   tracked[buf] = nil
   if not file then
@@ -695,16 +695,16 @@ end
 ---snapshot. Pads the panes so their virtual lines stay aligned.
 function M.refresh()
   local drafts = require("fathom.drafts")
-  local hooks = require("fathom.hooks")
+  local diff_tab = require("fathom.diff_tab")
   local session = drafts.session_active()
-  local orig_buf, mod_buf = hooks.get_buffers()
+  local orig_buf, mod_buf = diff_tab.buffers()
   require("fathom.ui.frame").highlights_setup()
   local ok, items, viewer = pcall(M.session_items, session)
   if not ok then
     items, viewer = {}, nil
   end
   drawn = { items = items, viewer = viewer, heights = {} }
-  local orig_path, mod_path = hooks.get_paths()
+  local orig_path, mod_path = diff_tab.paths()
   local virtual_text = M.virtual_text_enabled()
   local now = os.time()
   local label = M.draft_label()
@@ -728,7 +728,7 @@ function M.refresh()
   M.pad(orig_buf, mod_buf, heights_by_side.LEFT, heights_by_side.RIGHT)
   for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
     local buf = vim.api.nvim_win_get_buf(win)
-    if buf ~= orig_buf and buf ~= mod_buf and hooks.plain_buffer_file(buf) then
+    if buf ~= orig_buf and buf ~= mod_buf and diff_tab.file_plain(buf) then
       M.render_plain_buffer(buf)
     end
   end
@@ -758,7 +758,7 @@ end
 ---@param tab integer
 ---@return string[]|nil
 function M.file_order(tab)
-  local explorer = require("fathom.hooks").get_explorer(tab)
+  local explorer = require("fathom.diff_tab").explorer(tab)
   if not explorer or not explorer.tree then
     return nil
   end
@@ -782,7 +782,7 @@ end
 ---Where the cursor is in the review: path, side, line.
 ---@return { path: string|nil, side: "LEFT"|"RIGHT", line: integer }
 function M.cursor_position()
-  local file, line, side = require("fathom.hooks").get_cursor_position()
+  local file, line, side = require("fathom.diff_tab").cursor_position()
   return { path = file, side = side == "old" and "LEFT" or "RIGHT", line = line or 1 }
 end
 
@@ -793,7 +793,7 @@ end
 ---@param on_done fun(ok: boolean)|nil
 function M.item_show(session, item, on_done)
   on_done = on_done or function() end
-  local hooks = require("fathom.hooks")
+  local diff_tab = require("fathom.diff_tab")
   local tab = session.tab
   if not vim.api.nvim_tabpage_is_valid(tab) then
     on_done(false)
@@ -816,12 +816,12 @@ function M.item_show(session, item, on_done)
     pcall(vim.api.nvim_win_set_cursor, win, { math.min(item.line, count), 0 })
     on_done(true)
   end
-  local orig_path, mod_path = hooks.get_paths()
+  local orig_path, mod_path = diff_tab.paths()
   if orig_path == item.path or mod_path == item.path then
     land()
     return
   end
-  local explorer = hooks.get_explorer(tab)
+  local explorer = diff_tab.explorer(tab)
   local tree_ok, tree = pcall(require, "codediff.ui.explorer.tree")
   local file_data = nil
   for _, node in ipairs(explorer and tree_ok and tree.get_all_files(explorer.tree) or {}) do
@@ -839,7 +839,7 @@ function M.item_show(session, item, on_done)
   -- codediff swaps the file's buffers in once its diff is computed.
   local deadline = vim.uv.now() + 5000
   local function poll()
-    local orig, mod = hooks.get_paths()
+    local orig, mod = diff_tab.paths()
     if orig == item.path or mod == item.path then
       land()
       return

@@ -2,7 +2,6 @@
 -- Run from the repo root after `make deps`. REVIEW_DEMO_DIR is the repo to review.
 local root = vim.fn.getcwd()
 vim.opt.rtp:prepend(root .. "/deps/tokyonight.nvim")
-vim.opt.rtp:prepend(root .. "/deps/nui.nvim")
 vim.opt.rtp:prepend(root .. "/deps/codediff.nvim")
 vim.opt.rtp:prepend(root)
 

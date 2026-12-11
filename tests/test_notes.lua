@@ -3,8 +3,8 @@
 local H = dofile("tests/helpers.lua")
 local eq = H.eq
 
-local utils = require("fathom.utils")
-local hooks = require("fathom.hooks")
+local repo = require("fathom.repo")
+local diff_tab = require("fathom.diff_tab")
 local config = require("fathom.config")
 local drafts = require("fathom.drafts")
 local signs = require("fathom.ui.signs")
@@ -32,18 +32,18 @@ local T = MiniTest.new_set({
   },
 })
 
-T["relative_to_root"] = MiniTest.new_set()
+T["path_relative"] = MiniTest.new_set()
 
-T["relative_to_root"]["should make paths inside the repo root-relative"] = function()
-  eq(utils.relative_to_root("lua/fathom/init.lua"), "lua/fathom/init.lua")
-  eq(utils.relative_to_root(vim.fn.getcwd() .. "/lua/fathom/init.lua"), "lua/fathom/init.lua")
-  eq(utils.relative_to_root("./lua/fathom/init.lua"), "lua/fathom/init.lua")
+T["path_relative"]["should make paths inside the repo root-relative"] = function()
+  eq(repo.path_relative("lua/fathom/init.lua"), "lua/fathom/init.lua")
+  eq(repo.path_relative(vim.fn.getcwd() .. "/lua/fathom/init.lua"), "lua/fathom/init.lua")
+  eq(repo.path_relative("./lua/fathom/init.lua"), "lua/fathom/init.lua")
 end
 
-T["relative_to_root"]["should return nil when the path is outside the repo"] = function()
-  eq(utils.relative_to_root(vim.fn.tempname() .. "/x.lua"), nil)
-  eq(utils.relative_to_root(vim.fn.getcwd()), nil)
-  eq(utils.relative_to_root(""), nil)
+T["path_relative"]["should return nil when the path is outside the repo"] = function()
+  eq(repo.path_relative(vim.fn.tempname() .. "/x.lua"), nil)
+  eq(repo.path_relative(vim.fn.getcwd()), nil)
+  eq(repo.path_relative(""), nil)
 end
 
 T["get_cursor_position"] = MiniTest.new_set()
@@ -55,7 +55,7 @@ T["get_cursor_position"]["should fall back to the current file buffer when no re
   vim.api.nvim_set_current_buf(bufnr)
   vim.api.nvim_win_set_cursor(0, { 2, 0 })
 
-  local file, line, side = hooks.get_cursor_position()
+  local file, line, side = diff_tab.cursor_position()
   eq(file, "tests/notes_target.lua")
   eq(line, 2)
   eq(side, "new")
@@ -65,7 +65,7 @@ T["get_cursor_position"]["should refuse scratch buffers"] = function()
   bufnr = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_name(bufnr, "tests/scratch.lua")
   vim.api.nvim_set_current_buf(bufnr)
-  eq(hooks.get_cursor_position(), nil)
+  eq(diff_tab.cursor_position(), nil)
 end
 
 local function open_target(lines)

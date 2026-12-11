@@ -30,7 +30,6 @@ fathom never takes over Vim's own keys. In the diff, `i` inserts and `d` deletes
 - Neovim >= 0.10
 - git
 - [codediff.nvim](https://github.com/esmuellert/codediff.nvim)
-- [nui.nvim](https://github.com/MunifTanjim/nui.nvim)
 - [gh](https://cli.github.com/), logged in, for pull requests
 - Optional: [telescope.nvim](https://github.com/nvim-telescope/telescope.nvim) for the pull request picker
 
@@ -43,7 +42,6 @@ With lazy.nvim:
   "tjmisko/fathom.nvim",
   dependencies = {
     "esmuellert/codediff.nvim",
-    "MunifTanjim/nui.nvim",
   },
   event = "VeryLazy",
   keys = {
@@ -328,7 +326,7 @@ A `~` before a line number is the old (left) side; ranges use `start-end`; a dra
 
 ## Health check
 
-`:checkhealth fathom` checks Neovim, git, codediff.nvim (and the functions fathom.nvim calls in it), nui.nvim and the clipboard.
+`:checkhealth fathom` checks Neovim, git, codediff.nvim (and the functions fathom.nvim calls in it) and the clipboard.
 
 ## Tests
 
@@ -336,7 +334,7 @@ The tests use [mini.test](https://github.com/nvim-mini/mini.test). On the first 
 
 ```bash
 make test        # unit tests (tests/test_*.lua): core/ on plain data, git and gh with stubbed processes
-make test-e2e    # end-to-end tests: :Fathom in a child Neovim with codediff.nvim and nui.nvim
+make test-e2e    # end-to-end tests: :Fathom in a child Neovim with codediff.nvim
 make test-all    # both
 make test-file FILE=tests/test_core_review.lua
 make test-live   # live GitHub tests (tests/live/), opt-in

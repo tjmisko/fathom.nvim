@@ -126,7 +126,7 @@ end
 
 -- The thread signs on the modified pane: { row (0-based), glyph }, by row.
 local SIGNS = [[(function()
-  local _, mod = require("fathom.hooks").get_buffers()
+  local _, mod = require("fathom.diff_tab").buffers()
   local ns = require("fathom.ui.signs").namespace
   local out = {}
   for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(mod, ns, 0, -1, { details = true })) do
@@ -145,7 +145,7 @@ end
 local function at(file, line)
   E.wait_for(string.format(
     [[(function()
-      local f, l = require("fathom.hooks").get_cursor_position()
+      local f, l = require("fathom.diff_tab").cursor_position()
       -- The file's buffer has fathom's keys once codediff has registered it.
       return f == %q and l == %d and vim.api.nvim_win_get_config(0).relative == ""
         and vim.fn.maparg("]n", "n", false, true).buffer == 1
@@ -280,7 +280,7 @@ T["should edit a reply draft with e in the float and show threads as virtual lin
   child.type_keys("]n")
   at("b.txt", 2)
   local VIRT = [[(function()
-    local _, mod = require("fathom.hooks").get_buffers()
+    local _, mod = require("fathom.diff_tab").buffers()
     local ns = require("fathom.ui.signs").namespace
     local out = {}
     for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(mod, ns, 0, -1, { details = true })) do

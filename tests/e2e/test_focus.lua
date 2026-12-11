@@ -94,7 +94,7 @@ end
 
 local function winbar_text()
   return child.lua_get([[(function()
-    local e = require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage())
+    local e = require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage())
     return vim.api.nvim_eval_statusline(vim.wo[e.winid].winbar, { winid = e.winid, use_winbar = true }).str
   end)()]])
 end
@@ -159,16 +159,16 @@ T["should pin the open file's intent in the panel winbar when it has one"] = fun
   enable_focus()
   child.cmd("Fathom open")
   E.wait_ready("src/session.rs")
-  E.wait_for([[vim.wo[require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Core", 1, true) ~= nil]], "intent in winbar")
+  E.wait_for([[vim.wo[require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Core", 1, true) ~= nil]], "intent in winbar")
   expect_match(winbar_text(), "│ Core Make a session survive its agent restarting%. +0/5   $")
 
   child.type_keys("]f")
   E.wait_ready("src/agent.rs")
-  E.wait_for([[vim.wo[require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Core", 1, true) == nil]], "no intent for agent.rs")
+  E.wait_for([[vim.wo[require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Core", 1, true) == nil]], "no intent for agent.rs")
 
   child.type_keys("]f")
   E.wait_ready("docs/x.md")
-  E.wait_for([[vim.wo[require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Peripheral", 1, true) ~= nil]], "peripheral intent")
+  E.wait_for([[vim.wo[require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Peripheral", 1, true) ~= nil]], "peripheral intent")
   expect_match(winbar_text(), "│ Peripheral Explain the new restart behaviour%.")
 end
 
@@ -178,7 +178,7 @@ T["should cut the intents with an ellipsis when the panel is narrow"] = function
   enable_focus()
   child.cmd("Fathom open")
   E.wait_ready("src/session.rs")
-  E.wait_for([[vim.wo[require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Core", 1, true) ~= nil]], "intent in winbar")
+  E.wait_for([[vim.wo[require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Core", 1, true) ~= nil]], "intent in winbar")
   expect_match(row("session.rs"), "^▎ .*session%.rs src/  Make a ses…")
   expect_match(winbar_text(), "│ Core Make a %a+… 0/5   $")
 end
@@ -201,7 +201,7 @@ T["should not rebuild the panel when a refresh finds the same files"] = function
   enable_focus()
   child.cmd("Fathom open")
   E.wait_ready("src/session.rs")
-  local FIRST_NODE = [[require("codediff.ui.explorer.tree").get_all_files(require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).tree)[1].node:get_id()]]
+  local FIRST_NODE = [[require("codediff.ui.explorer.tree").get_all_files(require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage()).tree)[1].node:get_id()]]
   local before = child.lua_get(FIRST_NODE)
   child.lua([[_G.refreshed = false
     require("codediff.ui.refresh").request(vim.api.nvim_get_current_tabpage(), { full = true }, function() _G.refreshed = true end)]])
@@ -214,7 +214,7 @@ T["should show the focus in the panel when a review opens"] = function()
   enable_focus()
   child.cmd("Fathom open")
   E.wait_ready("src/session.rs")
-  E.wait_for([[vim.wo[require("fathom.hooks").get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Core", 1, true) ~= nil]], "intent in winbar")
+  E.wait_for([[vim.wo[require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Core", 1, true) ~= nil]], "intent in winbar")
   expect.reference_screenshot(child.get_screenshot(), nil, {
     directory = "tests/e2e/screenshots",
     ignore_text = { 1, LINES },

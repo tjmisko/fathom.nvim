@@ -1,8 +1,7 @@
 -- Init for the child Neovim driven by tests/e2e/test_*.lua. Loads fathom.nvim
--- with real codediff.nvim and nui.nvim from deps/ and keeps the UI stable so
+-- with real codediff.nvim from deps/ and keeps the UI stable so
 -- reference screenshots stay deterministic.
 local root = vim.fn.getcwd()
-vim.opt.rtp:prepend(root .. "/deps/nui.nvim")
 vim.opt.rtp:prepend(root .. "/deps/codediff.nvim")
 vim.opt.rtp:prepend(root)
 

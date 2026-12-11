@@ -163,7 +163,7 @@ T["refuses files outside the repository"] = function()
   child.cmd("Fathom note")
   vim.uv.sleep(200)
   eq(child.lua_get([[require("fathom.drafts").count()]]), 0)
-  expect_match(child.lua_get([[vim.fn.execute("messages")]]), "Could not determine cursor position", true)
+  expect_match(child.lua_get([[vim.fn.execute("messages")]]), "No file line under the cursor to comment on", true)
   vim.fn.delete(outside)
 end
 

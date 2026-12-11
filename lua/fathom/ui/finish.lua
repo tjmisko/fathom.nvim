@@ -1685,8 +1685,8 @@ local function draft_open(screen)
   end
   vim.api.nvim_set_current_tabpage(session.tab)
   local anchor = draft.anchor
-  local hooks = require("fathom.hooks")
-  local explorer = hooks.get_explorer(session.tab)
+  local diff_tab = require("fathom.diff_tab")
+  local explorer = diff_tab.explorer(session.tab)
   if explorer then
     local ok, tree = pcall(require, "codediff.ui.explorer.tree")
     local file_data = nil

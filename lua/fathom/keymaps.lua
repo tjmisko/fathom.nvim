@@ -1,484 +1,475 @@
+-- The review's keys: buffer-local maps on the two diff buffers (every
+-- action) and on the file panel (reviewed marks and file navigation),
+-- removed when the review closes. Each action is a config.keymaps option.
 local M = {}
 
-local hooks = require("fathom.hooks")
-
 local config = require("fathom.config")
-local drafts = require("fathom.drafts")
-local reviewed = require("fathom.reviewed")
+local diff_tab = require("fathom.diff_tab")
 
--- Track which buffers have keymaps set and what keys were mapped
-local keymapped_buffers = {}
+---@class fathom.KeyAction
+---@field name string its option in config.keymaps
+---@field section "Comments"|"Navigation"|"Actions" where the help lists it
+---@field desc string
+---@field run fun() Normal mode
+---@field run_lines fun(line_first: integer, line_last: integer)|nil Visual mode, on the selected lines
 
----A keymap option as a list of keys: a key, or several for one action.
----@param key FathomKey|nil
----@return string[]
-local function keys_of(key)
-  return config.keys(key)
-end
+---@type table<integer, { mode: string, lhs: string }[]> the maps fathom set, by buffer
+local maps_by_buffer = {}
+---@type integer|nil autocmds that map buffers entering the diff windows
+local maps_augroup = nil
 
----@param key FathomKey|nil
----@return boolean
-local function is_enabled(key)
-  return #keys_of(key) > 0
-end
-
---- Delete a keymap from a buffer if it exists
----@param bufnr number
----@param mode string
----@param lhs string|nil
-local function del_keymap(bufnr, mode, lhs)
-  if lhs and vim.api.nvim_buf_is_valid(bufnr) then
-    pcall(vim.keymap.del, mode, lhs, { buffer = bufnr })
-  end
-end
-
---- Delete all tracked keymaps from a buffer
----@param bufnr number
-local function clear_buffer_keymaps(bufnr)
-  local tracked = keymapped_buffers[bufnr]
-  if tracked then
-    for _, entry in ipairs(tracked) do
-      del_keymap(bufnr, entry[1], entry[2])
-    end
-  end
-end
-
---- Format a keymap string for display
----@param key string
----@return string
-local function format_key(key)
-  local inner = key:match("^<(.+)>$")
-  if not inner then return key end
-  if inner:lower() == "leader" or inner:lower() == "localleader" then return key end
-
-  -- Handle modifiers: C- -> Ctrl-, S- stays as S-
-  inner = inner:gsub("^C%-", "Ctrl-")
-  return inner
-end
-
---- Build help lines for a section
----@param entries {key: string, desc: string}[]
----@param title string
----@param lines string[]
----@param max_key_width number
-local function add_section(entries, title, lines, max_key_width)
-  if #entries == 0 then return end
-  table.insert(lines, "")
-  table.insert(lines, "  " .. title)
-  for _, entry in ipairs(entries) do
-    local padding = string.rep(" ", max_key_width - #entry.key + 3)
-    table.insert(lines, "   " .. entry.key .. padding .. entry.desc)
-  end
-end
-
-local help_popup = nil
-
-local function close_help()
-  if help_popup then
-    help_popup:unmount()
-    help_popup = nil
-  end
-end
-
-local function show_help()
-  if help_popup then
-    close_help()
+---@param direction "next"|"prev"
+local function file_step(direction)
+  local explorer = diff_tab.explorer(vim.api.nvim_get_current_tabpage())
+  if not explorer then
     return
   end
-
-  local km = config.get().keymaps
-
-  local comment_entries = {}
-  local nav_entries = {}
-  local action_entries = {}
-
-  local function entry(key_name, desc, tbl)
-    local key = km[key_name]
-    if not is_enabled(key) then return end
-    table.insert(tbl, { key = table.concat(vim.tbl_map(format_key, keys_of(key)), " "), desc = desc })
+  local handled, moved = require("fathom.reviewed").unreviewed_step(explorer, direction)
+  if not handled then
+    -- No file is marked: codediff's own step (it honours cycle_next_file).
+    require("codediff.ui.explorer")["navigate_" .. direction](explorer)
+    moved = true
   end
-
-  entry("add_comment", "Add comment (pick type)", comment_entries)
-  entry("add_note", "Add note", comment_entries)
-  entry("add_suggestion", "Add suggestion", comment_entries)
-  entry("add_issue", "Add issue", comment_entries)
-  entry("add_praise", "Add praise", comment_entries)
-  entry("add_file_comment", "File comment", comment_entries)
-  entry("edit_comment", "Edit comment", comment_entries)
-  entry("delete_comment", "Delete comment", comment_entries)
-
-  entry("next_comment", "Next comment", nav_entries)
-  entry("prev_comment", "Previous comment", nav_entries)
-  entry("toggle_reviewed", "Mark file reviewed, go to next", nav_entries)
-  entry("toggle_reviewed_stay", "Toggle file reviewed", nav_entries)
-  entry("mark_reviewed_next", "Mark file reviewed, go to next unreviewed", nav_entries)
-  entry("next_hunk", "Next hunk", nav_entries)
-  entry("prev_hunk", "Previous hunk", nav_entries)
-  entry("next_file", "Next unreviewed file", nav_entries)
-  entry("prev_file", "Previous unreviewed file", nav_entries)
-  local ok_cd, cd_config = pcall(require, "codediff.config")
-  local view_keys = ok_cd and cd_config.options.keymaps and cd_config.options.keymaps.view or {}
-  if is_enabled(view_keys.next_file) and is_enabled(view_keys.prev_file) then
-    table.insert(nav_entries, { key = view_keys.next_file .. " " .. view_keys.prev_file, desc = "Next/previous file (all files, codediff)" })
+  if moved then
+    vim.defer_fn(diff_tab.hunk_first_jump, 100)
   end
-  entry("toggle_file_panel", "Toggle file panel", nav_entries)
-  entry("list_comments", "List comments", nav_entries)
-
-  entry("overview", "PR overview: description and conversation", action_entries)
-  entry("thread_open", "Thread or draft on this line", action_entries)
-  entry("pull", "Pull the PR from GitHub", action_entries)
-  entry("forward", "Move a PR review to the PR's new head", action_entries)
-  entry("move_draft", "Put the draft picked on the finish screen here", action_entries)
-  entry("export_clipboard", "Export to clipboard", action_entries)
-  entry("clear_comments", "Clear all", action_entries)
-  entry("close", "Finish the review (or :q, :wq)", action_entries)
-  entry("show_help", "This help", action_entries)
-  if is_enabled(view_keys.toggle_layout) then
-    table.insert(action_entries, { key = view_keys.toggle_layout, desc = "Toggle layout (codediff)" })
-  end
-  if is_enabled(view_keys.show_help) then
-    table.insert(action_entries, { key = view_keys.show_help, desc = "Codediff help" })
-  end
-
-  local all_entries = {}
-  vim.list_extend(all_entries, comment_entries)
-  vim.list_extend(all_entries, nav_entries)
-  vim.list_extend(all_entries, action_entries)
-
-  local max_key_width = 0
-  for _, e in ipairs(all_entries) do
-    max_key_width = math.max(max_key_width, #e.key)
-  end
-
-  local lines = {}
-  add_section(comment_entries, "Comments", lines, max_key_width)
-  add_section(nav_entries, "Navigation", lines, max_key_width)
-  add_section(action_entries, "Actions", lines, max_key_width)
-  table.insert(lines, "")
-
-  local max_line_width = 0
-  for _, line in ipairs(lines) do
-    max_line_width = math.max(max_line_width, #line)
-  end
-
-  local width = math.max(max_line_width + 2, 30)
-  local height = #lines
-
-  local Popup = require("nui.popup")
-  help_popup = Popup({
-    position = "50%",
-    size = { width = width, height = height },
-    border = {
-      style = "rounded",
-      text = {
-        top = " Fathom Keymaps ",
-        top_align = "center",
-      },
-    },
-    buf_options = {
-      modifiable = false,
-      buftype = "nofile",
-    },
-  })
-
-  help_popup:mount()
-
-  local buf = help_popup.bufnr
-  vim.api.nvim_set_option_value("modifiable", true, { buf = buf })
-  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-  vim.api.nvim_set_option_value("modifiable", false, { buf = buf })
-
-  vim.api.nvim_set_current_win(help_popup.winid)
-
-  local map_opts = { noremap = true, nowait = true }
-  help_popup:map("n", "?", close_help, map_opts)
-  help_popup:map("n", "q", close_help, map_opts)
-  help_popup:map("n", "<Esc>", close_help, map_opts)
 end
 
--- Jump to the first hunk of the file in the current diff pane
-local function jump_to_first_hunk()
-  local ok, lifecycle = pcall(require, "codediff.ui.lifecycle")
-  if not ok then return end
-  local tabpage = vim.api.nvim_get_current_tabpage()
-  local session = lifecycle.get_session(tabpage)
-  if not session or not session.stored_diff_result then return end
-  local diff_result = session.stored_diff_result
-  if #diff_result.changes == 0 then return end
-
-  local orig_buf, mod_buf = lifecycle.get_buffers(tabpage)
-  local current_buf = vim.api.nvim_get_current_buf()
-  if current_buf ~= orig_buf and current_buf ~= mod_buf then return end -- e.g. the file panel
-  local is_original = current_buf == orig_buf
-
-  local first_hunk = diff_result.changes[1]
-  local target_line = is_original and first_hunk.original.start_line or first_hunk.modified.start_line
-  pcall(vim.api.nvim_win_set_cursor, 0, { target_line, 0 })
+---@param opts { stay: boolean|nil, mark_only: boolean|nil }|nil
+local function reviewed_toggle(opts)
+  local explorer = diff_tab.explorer(vim.api.nvim_get_current_tabpage())
+  if not explorer then
+    return
+  end
+  if require("fathom.reviewed").mark_toggle(explorer, opts) then
+    vim.defer_fn(diff_tab.hunk_first_jump, 100)
+  end
 end
 
--- File navigation: skip files marked as reviewed. With no marks, use
--- codediff's own navigation (it honours cycle_next_file).
----@param direction "next"|"prev"
+---@param delta integer 1 next, -1 previous
+local function comment_step(delta)
+  -- In a review: drafts and threads across files; else this file's drafts.
+  if require("fathom.ui.thread").navigate(delta) then
+    return
+  end
+  local drafts = require("fathom.drafts")
+  if delta > 0 then
+    drafts.goto_next()
+    return
+  end
+  drafts.goto_prev()
+end
+
+---An add action for one comment type (nil: the popup picks it).
+---@param name string
+---@param comment_type string|nil
+---@param desc string
+---@return fathom.KeyAction
+local function comment_add_action(name, comment_type, desc)
+  return {
+    name = name,
+    section = "Comments",
+    desc = desc,
+    run = function()
+      require("fathom.drafts").add_at_cursor(comment_type)
+    end,
+    run_lines = function(line_first, line_last)
+      require("fathom.drafts").add_for_range(comment_type, line_first, line_last)
+    end,
+  }
+end
+
+---Every review action, in the order the help lists them.
+---@type fathom.KeyAction[]
+M.ACTIONS = {
+  comment_add_action("add_comment", nil, "Comment on the line or selection (pick the type)"),
+  comment_add_action("add_note", "note", "Note on the line or selection"),
+  comment_add_action("add_suggestion", "suggestion", "Suggestion on the line or selection"),
+  comment_add_action("add_issue", "issue", "Issue on the line or selection"),
+  comment_add_action("add_praise", "praise", "Praise on the line or selection"),
+  {
+    name = "add_file_comment",
+    section = "Comments",
+    desc = "Comment on the file",
+    run = function()
+      require("fathom.drafts").file_comment()
+    end,
+  },
+  {
+    name = "edit_comment",
+    section = "Comments",
+    desc = "Edit the draft here",
+    run = function()
+      require("fathom.ui.thread").edit_at_cursor()
+    end,
+  },
+  {
+    name = "delete_comment",
+    section = "Comments",
+    desc = "Delete the draft here (:Fathom restore undoes)",
+    run = function()
+      require("fathom.drafts").delete_at_cursor()
+    end,
+  },
+  {
+    name = "next_comment",
+    section = "Navigation",
+    desc = "Next draft or thread",
+    run = function()
+      comment_step(1)
+    end,
+  },
+  {
+    name = "prev_comment",
+    section = "Navigation",
+    desc = "Previous draft or thread",
+    run = function()
+      comment_step(-1)
+    end,
+  },
+  {
+    name = "toggle_reviewed",
+    section = "Navigation",
+    desc = "Mark the file reviewed and go to the next unreviewed one",
+    run = function()
+      reviewed_toggle(nil)
+    end,
+  },
+  {
+    name = "toggle_reviewed_stay",
+    section = "Navigation",
+    desc = "Toggle the file's reviewed mark",
+    run = function()
+      reviewed_toggle({ stay = true })
+    end,
+  },
+  {
+    name = "mark_reviewed_next",
+    section = "Navigation",
+    desc = "Mark the file reviewed, go to the next unreviewed one",
+    run = function()
+      reviewed_toggle({ mark_only = true })
+    end,
+  },
+  {
+    name = "next_hunk",
+    section = "Navigation",
+    desc = "Next hunk",
+    run = function()
+      require("codediff").next_hunk()
+    end,
+  },
+  {
+    name = "prev_hunk",
+    section = "Navigation",
+    desc = "Previous hunk",
+    run = function()
+      require("codediff").prev_hunk()
+    end,
+  },
+  {
+    name = "next_file",
+    section = "Navigation",
+    desc = "Next unreviewed file",
+    run = function()
+      file_step("next")
+    end,
+  },
+  {
+    name = "prev_file",
+    section = "Navigation",
+    desc = "Previous unreviewed file",
+    run = function()
+      file_step("prev")
+    end,
+  },
+  {
+    name = "toggle_file_panel",
+    section = "Navigation",
+    desc = "Show or hide the file panel",
+    run = function()
+      local explorer = diff_tab.explorer(vim.api.nvim_get_current_tabpage())
+      if explorer then
+        require("codediff.ui.explorer").toggle_visibility(explorer)
+      end
+    end,
+  },
+  {
+    name = "list_comments",
+    section = "Navigation",
+    desc = "List the drafts",
+    run = function()
+      require("fathom.drafts").list()
+    end,
+  },
+  {
+    name = "overview",
+    section = "Actions",
+    desc = "PR overview: description and conversation",
+    run = function()
+      require("fathom.ui.overview").open()
+    end,
+  },
+  {
+    name = "thread_open",
+    section = "Actions",
+    desc = "Thread or draft on this line",
+    run = function()
+      require("fathom.ui.thread").open()
+    end,
+  },
+  {
+    name = "pull",
+    section = "Actions",
+    desc = "Pull the PR from GitHub",
+    run = function()
+      require("fathom.pr").pull()
+    end,
+  },
+  {
+    name = "forward",
+    section = "Actions",
+    desc = "Move the PR review to the PR's new head",
+    run = function()
+      require("fathom.pr").forward()
+    end,
+  },
+  {
+    name = "move_draft",
+    section = "Actions",
+    desc = "Put the draft picked on the finish screen here",
+    run = function()
+      require("fathom.pr").draft_move()
+    end,
+    run_lines = function(line_first, line_last)
+      require("fathom.pr").draft_move({ line_first, line_last })
+    end,
+  },
+  {
+    name = "export_clipboard",
+    section = "Actions",
+    desc = "Copy the drafts to the clipboard",
+    run = function()
+      require("fathom.drafts").export_clipboard()
+    end,
+  },
+  {
+    name = "clear_comments",
+    section = "Actions",
+    desc = "Archive every draft",
+    run = function()
+      require("fathom.drafts").review_clear()
+    end,
+  },
+  {
+    name = "close",
+    section = "Actions",
+    desc = "Finish the review (or :q, :wq)",
+    run = function()
+      require("fathom.drafts").review_finish()
+    end,
+  },
+  {
+    name = "show_help",
+    section = "Actions",
+    desc = "This list",
+    run = function()
+      require("fathom.ui.help").toggle()
+    end,
+  },
+}
+
+---Leave Visual mode and call `fn` with the selected lines, in order.
+---@param fn fun(line_first: integer, line_last: integer)
 ---@return fun()
-local function navigate(direction)
+local function on_selected_lines(fn)
   return function()
-    local explorer_obj = hooks.get_explorer(vim.api.nvim_get_current_tabpage())
-    if not explorer_obj then return end
-    local handled, moved = reviewed.skip_to_unreviewed(explorer_obj, direction)
-    if not handled then
-      require("codediff.ui.explorer")["navigate_" .. direction](explorer_obj)
-      moved = true
+    local line_first, line_last = vim.fn.line("v"), vim.fn.line(".")
+    if line_first > line_last then
+      line_first, line_last = line_last, line_first
     end
-    if moved then
-      vim.defer_fn(jump_to_first_hunk, 100)
-    end
+    vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "nx", false)
+    fn(line_first, line_last)
   end
 end
 
----@param bufnr number
-local function set_buffer_keymaps(bufnr)
-  -- Clear existing keymaps first
-  clear_buffer_keymaps(bufnr)
-
-  local km = config.get().keymaps
-  local mapped = {}
-
-  local function set(keys, rhs, desc)
-    for _, lhs in ipairs(keys_of(keys)) do
-      vim.keymap.set("n", lhs, rhs, { buffer = bufnr, noremap = true, silent = true, nowait = true, desc = desc })
-      table.insert(mapped, { "n", lhs })
-    end
-  end
-
-  local function set_visual(keys, rhs, desc)
-    for _, lhs in ipairs(keys_of(keys)) do
-      vim.keymap.set("x", lhs, rhs, { buffer = bufnr, noremap = true, silent = true, nowait = true, desc = desc })
-      table.insert(mapped, { "x", lhs })
-    end
-  end
-
-  local function toggle_reviewed()
-    local explorer_obj = hooks.get_explorer(vim.api.nvim_get_current_tabpage())
-    if explorer_obj and reviewed.toggle_current(explorer_obj) then
-      vim.defer_fn(jump_to_first_hunk, 100)
-    end
-  end
-
-  set(km.toggle_reviewed_stay, function()
-    local explorer_obj = hooks.get_explorer(vim.api.nvim_get_current_tabpage())
-    if explorer_obj then
-      reviewed.toggle_current(explorer_obj, { stay = true })
-    end
-  end, "Toggle file reviewed")
-  set(km.mark_reviewed_next, function()
-    local explorer_obj = hooks.get_explorer(vim.api.nvim_get_current_tabpage())
-    if explorer_obj and reviewed.toggle_current(explorer_obj, { mark_only = true }) then
-      vim.defer_fn(jump_to_first_hunk, 100)
-    end
-  end, "Mark file reviewed, go to next unreviewed")
-
-  set(km.add_comment, function() drafts.add_with_menu() end, "Add comment (pick type)")
-  set_visual(km.add_comment, ":<C-u>lua require('fathom.drafts').add_for_range()<CR>", "Add comment for selection")
-  set(km.add_note, function() drafts.add_at_cursor("note") end, "Add note")
-  set_visual(km.add_note, ":<C-u>lua require('fathom.drafts').add_for_range('note')<CR>", "Add note for selection")
-  set(km.add_suggestion, function() drafts.add_at_cursor("suggestion") end, "Add suggestion")
-  set_visual(km.add_suggestion, ":<C-u>lua require('fathom.drafts').add_for_range('suggestion')<CR>", "Add suggestion for selection")
-  set(km.add_issue, function() drafts.add_at_cursor("issue") end, "Add issue")
-  set_visual(km.add_issue, ":<C-u>lua require('fathom.drafts').add_for_range('issue')<CR>", "Add issue for selection")
-  set(km.add_praise, function() drafts.add_at_cursor("praise") end, "Add praise")
-  set_visual(km.add_praise, ":<C-u>lua require('fathom.drafts').add_for_range('praise')<CR>", "Add praise for selection")
-  set(km.add_file_comment, function() drafts.file_comment() end, "File comment")
-  set(km.delete_comment, function() drafts.delete_at_cursor() end, "Delete comment")
-  set(km.edit_comment, function() require("fathom.ui.thread").edit_at_cursor() end, "Edit comment")
-  set(km.toggle_reviewed, toggle_reviewed, "Toggle file reviewed")
-  set(km.list_comments, function() drafts.list() end, "List all comments")
-  set(km.export_clipboard, function() drafts.export_clipboard() end, "Export to clipboard")
-  set(km.clear_comments, function() require("fathom").clear() end, "Clear all comments")
-  -- In a review, drafts and threads across files; else this file's comments.
-  set(km.next_comment, function()
-    if not require("fathom.ui.thread").navigate(1) then drafts.goto_next() end
-  end, "Next comment")
-  set(km.prev_comment, function()
-    if not require("fathom.ui.thread").navigate(-1) then drafts.goto_prev() end
-  end, "Previous comment")
-
-  set(km.next_hunk, function() require("codediff").next_hunk() end, "Next hunk")
-  set(km.prev_hunk, function() require("codediff").prev_hunk() end, "Previous hunk")
-  set(km.next_file, navigate("next"), "Next file")
-  set(km.prev_file, navigate("prev"), "Previous file")
-  set(km.toggle_file_panel, function()
-    local tabpage = vim.api.nvim_get_current_tabpage()
-    local explorer_obj = hooks.get_explorer(tabpage)
-    if explorer_obj then
-      require("codediff.ui.explorer").toggle_visibility(explorer_obj)
-    end
-  end, "Toggle file panel")
-  set(km.forward, function() require("fathom.pr").forward() end, "Move the review to the PR's new head")
-  set(km.pull, function() require("fathom.pr").pull() end, "Pull the PR from GitHub")
-  set(km.move_draft, function() require("fathom.pr").draft_move() end, "Put the picked draft on this line")
-  set_visual(km.move_draft, function()
-    local first, last = vim.fn.line("v"), vim.fn.line(".")
-    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "nx", false)
-    require("fathom.pr").draft_move({ first, last })
-  end, "Put the picked draft on these lines")
-  set(km.overview, function() require("fathom.ui.overview").open() end, "Open the PR overview")
-  set(km.thread_open, function() require("fathom.ui.thread").open() end, "Open the thread on this line")
-  set(km.close, function() require("fathom").close() end, "Close")
-  set(km.show_help, show_help, "Show help")
-
-  keymapped_buffers[bufnr] = mapped
+---@param buf integer
+---@param mode string
+---@param lhs string
+---@param rhs fun()
+---@param desc string
+local function map_set(buf, mode, lhs, rhs, desc)
+  vim.keymap.set(mode, lhs, rhs, { buffer = buf, silent = true, nowait = true, desc = "fathom: " .. desc })
+  maps_by_buffer[buf] = maps_by_buffer[buf] or {}
+  table.insert(maps_by_buffer[buf], { mode = mode, lhs = lhs })
 end
 
----The file on the explorer row under the cursor, or nil on a group or directory row.
----@param explorer table
----@return table|nil
-local function explorer_cursor_file(explorer)
-  local node = explorer.tree:get_node()
-  if not node or not node.data or not node.data.path or node.data.type == "group" or node.data.type == "directory" then
-    return nil
+---Remove the maps fathom set on `buf`.
+---@param buf integer
+local function buffer_unmap(buf)
+  local maps = maps_by_buffer[buf]
+  maps_by_buffer[buf] = nil
+  if not maps or not vim.api.nvim_buf_is_valid(buf) then
+    return
   end
-  return node.data
+  for _, map in ipairs(maps) do
+    pcall(vim.keymap.del, map.mode, map.lhs, { buffer = buf })
+  end
 end
 
----Reviewed marks on the file panel act on the row under the cursor.
----@param explorer table
-local function set_explorer_keymaps(explorer)
-  local bufnr = explorer.bufnr
-  if not (bufnr and vim.api.nvim_buf_is_valid(bufnr)) then return end
-  clear_buffer_keymaps(bufnr)
-
-  local km = config.get().keymaps
-  local mapped = {}
-  local function set(keys, opts, desc)
-    for _, lhs in ipairs(keys_of(keys)) do
-      vim.keymap.set("n", lhs, function()
-        local file = explorer_cursor_file(explorer)
-        if file then
-          reviewed.toggle_current(explorer, vim.tbl_extend("force", opts, { file = file }))
-        end
-      end, { buffer = bufnr, noremap = true, silent = true, nowait = true, desc = desc })
-      table.insert(mapped, { "n", lhs })
-    end
-  end
-
-  set(km.toggle_reviewed_stay, { stay = true }, "Toggle file reviewed")
-  set(km.mark_reviewed_next, { mark_only = true }, "Mark file reviewed, go to next unreviewed")
-
-  -- File navigation works from the panel too, unless codediff uses the key there.
-  local function set_navigation(keys, direction, desc)
-    for _, lhs in ipairs(keys_of(keys)) do
-      local existing = vim.api.nvim_buf_call(bufnr, function()
-        return vim.fn.maparg(lhs, "n", false, true)
-      end)
-      if existing.buffer ~= 1 then
-        vim.keymap.set("n", lhs, navigate(direction), { buffer = bufnr, noremap = true, silent = true, nowait = true, desc = desc })
-        table.insert(mapped, { "n", lhs })
+---Map every enabled action on a diff buffer, replacing what fathom mapped
+---there before.
+---@param buf integer
+function M.buffer_map(buf)
+  buffer_unmap(buf)
+  local keymaps = config.get().keymaps
+  for _, action in ipairs(M.ACTIONS) do
+    for _, lhs in ipairs(config.keys(keymaps[action.name])) do
+      map_set(buf, "n", lhs, action.run, action.desc)
+      if action.run_lines then
+        map_set(buf, "x", lhs, on_selected_lines(action.run_lines), action.desc)
       end
     end
   end
-  set_navigation(km.next_file, "next", "Next file")
-  set_navigation(km.prev_file, "prev", "Previous file")
-
-  keymapped_buffers[bufnr] = mapped
 end
 
--- Autocmd group for keymaps
-local augroup = nil
-
----Put the review keymaps on a diff buffer, once codediff has registered it
----(see hooks.when_diff_buffer). Ends when the keymaps are set up again or
----torn down meanwhile.
----@param tabpage number
----@param bufnr number
-local function attach(tabpage, bufnr)
-  local group = augroup
-  hooks.when_diff_buffer(tabpage, bufnr, function()
-    set_buffer_keymaps(bufnr)
-  end, function()
-    return augroup == group
-  end)
+---The file on the panel row under the cursor; nil on a group or directory row.
+---@param explorer table
+---@return table|nil
+local function panel_row_file(explorer)
+  local node = explorer.tree:get_node()
+  local data = node and node.data
+  if not data or not data.path or data.type == "group" or data.type == "directory" then
+    return nil
+  end
+  return data
 end
 
----@param tabpage number
-function M.setup_keymaps(tabpage)
-  local ok, lifecycle = pcall(require, "codediff.ui.lifecycle")
-  if not ok then
-    vim.notify("codediff.ui.lifecycle not available", vim.log.levels.WARN, { title = "fathom.nvim" })
+---Map the reviewed marks (on the row under the cursor) and file navigation
+---on the file panel. A navigation key codediff already maps there is left
+---to codediff.
+---@param explorer table
+function M.panel_map(explorer)
+  local buf = explorer.bufnr
+  if not buf or not vim.api.nvim_buf_is_valid(buf) then
     return
   end
+  buffer_unmap(buf)
+  local keymaps = config.get().keymaps
 
-  -- Clear old autocmds
-  if augroup then
-    vim.api.nvim_del_augroup_by_id(augroup)
-  end
-  augroup = vim.api.nvim_create_augroup("fathom_keymaps", { clear = true })
-
-  -- Clear keymaps from all tracked buffers
-  for bufnr in pairs(keymapped_buffers) do
-    clear_buffer_keymaps(bufnr)
-  end
-  keymapped_buffers = {}
-
-  -- Set keymaps on both diff buffers, and on whatever the diff windows show
-  -- (a file switch in flight). The current buffer may be the explorer
-  -- (session setup runs before focus lands on the diff), so don't use that.
-  local orig_buf, mod_buf = lifecycle.get_buffers(tabpage)
-  local buffers = { orig_buf, mod_buf }
-  for _, win in ipairs(hooks.diff_windows(tabpage)) do
-    table.insert(buffers, vim.api.nvim_win_get_buf(win))
-  end
-  local seen = {}
-  for _, bufnr in pairs(buffers) do
-    if bufnr and not seen[bufnr] then
-      seen[bufnr] = true
-      attach(tabpage, bufnr)
+  local marks = {
+    { name = "toggle_reviewed_stay", opts = { stay = true }, desc = "Toggle the row's reviewed mark" },
+    { name = "mark_reviewed_next", opts = { mark_only = true }, desc = "Mark the row reviewed, go to the next unreviewed file" },
+  }
+  for _, mark in ipairs(marks) do
+    for _, lhs in ipairs(config.keys(keymaps[mark.name])) do
+      map_set(buf, "n", lhs, function()
+        local file = panel_row_file(explorer)
+        if not file then
+          return
+        end
+        require("fathom.reviewed").mark_toggle(explorer, vim.tbl_extend("force", mark.opts, { file = file }))
+      end, mark.desc)
     end
   end
 
-  local explorer_obj = hooks.get_explorer(tabpage)
-  if explorer_obj then
-    set_explorer_keymaps(explorer_obj)
+  for _, step in ipairs({ { name = "next_file", direction = "next" }, { name = "prev_file", direction = "prev" } }) do
+    for _, lhs in ipairs(config.keys(keymaps[step.name])) do
+      local taken = vim.api.nvim_buf_call(buf, function()
+        return vim.fn.maparg(lhs, "n", false, true).buffer == 1
+      end)
+      if not taken then
+        map_set(buf, "n", lhs, function()
+          file_step(step.direction)
+        end, step.direction == "next" and "Next unreviewed file" or "Previous unreviewed file")
+      end
+    end
+  end
+end
+
+---Map `buf` once codediff registers it as a diff buffer of `tabpage`; not
+---when the keys were set up again or torn down meanwhile. codediff
+---registers a file's two buffers together, so the other pane's buffer is
+---mapped then as well, rather than on its own poll a moment later.
+---@param tabpage integer
+---@param buf integer
+local function buffer_map_when_registered(tabpage, buf)
+  local augroup = maps_augroup
+  diff_tab.when_diff_buffer(tabpage, buf, function()
+    M.buffer_map(buf)
+    local lifecycle = diff_tab.lifecycle()
+    local buf_old, buf_new = lifecycle.get_buffers(tabpage)
+    for _, buf_pane in ipairs({ buf_old or -1, buf_new or -1 }) do
+      if buf_pane ~= buf and not maps_by_buffer[buf_pane] and vim.api.nvim_buf_is_valid(buf_pane) then
+        M.buffer_map(buf_pane)
+      end
+    end
+  end, function()
+    return maps_augroup == augroup
+  end)
+end
+
+---Remove every map fathom set, on every buffer.
+function M.buffers_clear()
+  for buf in pairs(maps_by_buffer) do
+    buffer_unmap(buf)
+  end
+  maps_by_buffer = {}
+end
+
+---Put the review's keys on `tabpage`: its diff buffers, whatever its diff
+---windows show (a file switch in flight), each buffer entering them later,
+---and its file panel. Floats and the panel are never diff buffers.
+---@param tabpage integer
+function M.setup(tabpage)
+  local lifecycle = diff_tab.lifecycle()
+  if not lifecycle then
+    vim.notify("codediff.nvim is not available", vim.log.levels.WARN, { title = "fathom.nvim" })
+    return
+  end
+  if maps_augroup then
+    pcall(vim.api.nvim_del_augroup_by_id, maps_augroup)
+  end
+  maps_augroup = vim.api.nvim_create_augroup("fathom_keymaps", { clear = true })
+  M.buffers_clear()
+
+  local buf_old, buf_new = lifecycle.get_buffers(tabpage)
+  local candidates = { buf_old, buf_new }
+  for _, win in ipairs(diff_tab.diff_windows(tabpage)) do
+    table.insert(candidates, vim.api.nvim_win_get_buf(win))
+  end
+  local seen = {}
+  for _, buf in pairs(candidates) do
+    if not seen[buf] then
+      seen[buf] = true
+      buffer_map_when_registered(tabpage, buf)
+    end
   end
 
-  -- Apply keymaps to diff buffers as they are entered or swapped into a diff
-  -- window. BufWinEnter covers the pane the cursor isn't in. Floating
-  -- windows (popups) and the explorer are never diff windows.
+  local explorer = diff_tab.explorer(tabpage)
+  if explorer then
+    M.panel_map(explorer)
+  end
+
   vim.api.nvim_create_autocmd({ "BufEnter", "BufWinEnter" }, {
-    group = augroup,
-    callback = function(ev)
-      if vim.api.nvim_get_current_tabpage() ~= tabpage then return end
-      attach(tabpage, ev.buf)
+    group = maps_augroup,
+    callback = function(event)
+      if vim.api.nvim_get_current_tabpage() ~= tabpage then
+        return
+      end
+      buffer_map_when_registered(tabpage, event.buf)
     end,
   })
 end
 
--- Clear keymaps from all tracked buffers
-function M.clear_keymaps()
-  for bufnr in pairs(keymapped_buffers) do
-    clear_buffer_keymaps(bufnr)
+---The review closed: stop mapping, close the help, remove every map.
+function M.teardown()
+  if maps_augroup then
+    pcall(vim.api.nvim_del_augroup_by_id, maps_augroup)
+    maps_augroup = nil
   end
-  keymapped_buffers = {}
+  require("fathom.ui.help").close()
+  M.buffers_clear()
 end
-
--- Cleanup augroup when session closes
-function M.cleanup()
-  if augroup then
-    vim.api.nvim_del_augroup_by_id(augroup)
-    augroup = nil
-  end
-  close_help()
-  M.clear_keymaps()
-end
-
-M.jump_to_first_hunk = jump_to_first_hunk
-
-M._test = {
-  set_buffer_keymaps = set_buffer_keymaps,
-  set_explorer_keymaps = set_explorer_keymaps,
-  format_key = format_key,
-  keys_of = keys_of,
-  add_section = add_section,
-  is_enabled = is_enabled,
-}
 
 return M

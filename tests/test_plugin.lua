@@ -52,15 +52,15 @@ T["should not offer sidekick when completing subcommands"] = function()
   eq(vim.fn.getcompletion("Fathom sid", "cmdline"), {})
 end
 
-T["should report an unknown subcommand when :Fathom sidekick runs"] = function()
+T["should say there is no such subcommand when :Fathom sidekick runs"] = function()
   local messages = run_capturing("sidekick")
   eq(#messages, 1)
-  eq(messages[1]:find("Unknown subcommand: sidekick", 1, true), 1)
+  eq(messages[1]:find("No :Fathom subcommand sidekick", 1, true), 1)
 end
 
-T["should report an unknown subcommand when the word is punctuation"] = function()
+T["should say there is no such subcommand when the word is punctuation"] = function()
   local messages = run_capturing("--")
-  eq(messages[1]:find("Unknown subcommand: --", 1, true), 1)
+  eq(messages[1]:find("No :Fathom subcommand --", 1, true), 1)
 end
 
 T["should define :Fathom when review.nvim's guard is already set"] = function()

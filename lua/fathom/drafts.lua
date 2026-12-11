@@ -422,8 +422,20 @@ end
 
 -- Comment entry at the cursor ---------------------------------------------------------
 
----Redraw signs after a change: the review's panes and ordinary buffers.
-local function refresh()
+---Messages of comment entry, as the user sees them.
+local SAY = {
+  no_position = "No file line under the cursor to comment on",
+  no_file = "No file under the cursor to comment on",
+  no_selection = "No file lines selected to comment on",
+  line_taken = "A draft is on this line already: edit it instead",
+  range_taken = "A draft is on these lines already: edit it instead",
+  no_draft = "No draft on this line",
+  deleted = "Comment deleted; :Fathom restore brings it back",
+}
+
+---Draw the signs again once the change has landed: in the review's panes
+---and on ordinary file buffers.
+local function signs_redraw()
   vim.schedule(function()
     pcall(function()
       require("fathom.ui.signs").refresh()
@@ -431,397 +443,411 @@ local function refresh()
   end)
 end
 
----The target and its review for an action at the cursor, or nil after
----saying why not.
+---The target a comment at the cursor goes to, and its review; nil after
+---saying why there is none.
 ---@return fathom.ReviewTarget|nil
 ---@return fathom.Review|nil
-local function target_and_review()
-  local target, err = M.target_current()
+local function entry_review()
+  local target, target_err = M.target_current()
   if not target then
-    notify(tostring(err or "No review to add to"), vim.log.levels.WARN)
+    notify(tostring(target_err or "No review to add to"), vim.log.levels.WARN)
     return nil
   end
-  local review, load_err = M.review_load(target)
-  if load_err then
-    notify("Could not read the review: " .. load_err, vim.log.levels.ERROR)
+  local review, read_err = M.review_load(target)
+  if read_err then
+    notify("Could not read the review: " .. read_err, vim.log.levels.ERROR)
     return nil
   end
   return target, review
 end
 
----@param initial_type string|nil
----@param anchor_fields { path: string, line: integer|nil, line_end: integer|nil, side: string|nil }
----@param target fathom.ReviewTarget
----@param what string "comment" or "file comment"
-local function popup_add(initial_type, anchor_fields, target, what)
-  require("fathom.popup").open(initial_type, nil, function(comment_type, text)
-    if not (comment_type and text) then
-      return
-    end
-    local fields = vim.tbl_extend("force", anchor_fields, { type = comment_type, body = text })
-    local draft, err = M.draft_add(fields, target)
-    if not draft then
-      notify("Could not save the comment: " .. tostring(err), vim.log.levels.WARN)
-      return
-    end
-    refresh()
-    notify(string.format("Added %s %s", comment_type, what))
-  end)
-end
-
----Add a comment on the cursor line.
----@param initial_type string|nil
-function M.add_at_cursor(initial_type)
-  local file, line, side = require("fathom.hooks").get_cursor_position()
-  if not file or not line then
-    notify("Could not determine cursor position", vim.log.levels.WARN)
-    return
-  end
-  local target, review = target_and_review()
-  if not target then
-    return
-  end
-  if M.draft_at_line(review, file, side, line) then
-    notify("Comment already exists at this line. Use edit instead.", vim.log.levels.WARN)
-    return
-  end
-  popup_add(initial_type, { path = file, line = line, side = side }, target, "comment")
-end
-
--- The add key without a type: the popup picks one.
-function M.add_with_menu()
-  M.add_at_cursor()
-end
-
----A comment on the whole file; edits the file's comment when there is one.
----@param initial_type string|nil
-function M.file_comment(initial_type)
-  local file = require("fathom.hooks").get_cursor_position()
-  if not file then
-    notify("Could not determine file", vim.log.levels.WARN)
-    return
-  end
-  local target, review = target_and_review()
-  if not target then
-    return
-  end
-  local existing = M.draft_file(review, file)
-  if not existing then
-    popup_add(initial_type, { path = file }, target, "file comment")
-    return
-  end
-  require("fathom.popup").open(existing.type, existing.body, function(new_type, text)
-    if not (new_type and text) then
-      return
-    end
-    local edited, err = M.draft_edit(existing.id, { type = new_type, body = text }, target)
-    if not edited then
-      notify("Could not save the comment: " .. tostring(err), vim.log.levels.WARN)
-      return
-    end
-    refresh()
-    notify("File comment updated")
-  end)
-end
-
----A comment on lines `first`..`last`, by default the visual selection.
----@param initial_type string|nil
----@param first integer|nil
----@param last integer|nil
-function M.add_for_range(initial_type, first, last)
-  local hooks = require("fathom.hooks")
-  local file, side
-  if first and last then
-    file, _, side = hooks.get_cursor_position()
-  else
-    file, first, last, side = hooks.get_visual_range()
-  end
-  if not file or not first or not last then
-    notify("Could not determine visual selection", vim.log.levels.WARN)
-    return
-  end
-  if first > last then
-    first, last = last, first
-  end
-  local target, review = target_and_review()
-  if not target then
-    return
-  end
-  if M.draft_overlapping(review, file, side, first, last) then
-    notify("Comment already exists in this range. Use edit instead.", vim.log.levels.WARN)
-    return
-  end
-  popup_add(initial_type, { path = file, line = first, line_end = last, side = side }, target, "comment")
-end
-
----Edit a draft's type and text in the comment popup.
----@param draft fathom.Draft
----@param target fathom.ReviewTarget
+---Open the compose float; what is written there goes to `save`, which
+---returns the stored draft or why it could not be stored.
+---@param type_initial string|nil
+---@param text_initial string|nil
+---@param save fun(comment_type: string, text: string): fathom.Draft|nil, string|nil
+---@param saved_message fun(comment_type: string): string
 ---@param on_saved fun()|nil
-function M.draft_edit_open(draft, target, on_saved)
-  require("fathom.popup").open(draft.type, draft.body, function(new_type, text)
-    if not (new_type and text) then
+local function compose_then_save(type_initial, text_initial, save, saved_message, on_saved)
+  require("fathom.ui.compose").open(type_initial, text_initial, function(comment_type, text)
+    if not comment_type or not text then
       return
     end
-    local edited, err = M.draft_edit(draft.id, { type = new_type, body = text }, target)
-    if not edited then
-      notify("Could not save the comment: " .. tostring(err), vim.log.levels.WARN)
+    local draft, save_err = save(comment_type, text)
+    if not draft then
+      notify("Could not save the draft: " .. tostring(save_err), vim.log.levels.WARN)
       return
     end
-    refresh()
-    notify("Comment updated")
+    signs_redraw()
+    notify(saved_message(comment_type))
     if on_saved then
       on_saved()
     end
   end)
 end
 
----The draft under the cursor, its target, and why there is none.
+---Compose a new draft at `anchor_fields`.
+---@param type_initial string|nil
+---@param anchor_fields { path: string, line: integer|nil, line_end: integer|nil, side: string|nil }
+---@param target fathom.ReviewTarget
+---@param noun string "comment" or "file comment"
+local function compose_new(type_initial, anchor_fields, target, noun)
+  compose_then_save(type_initial, nil, function(comment_type, text)
+    return M.draft_add(vim.tbl_extend("force", anchor_fields, { type = comment_type, body = text }), target)
+  end, function(comment_type)
+    return "Added " .. comment_type .. " " .. noun
+  end)
+end
+
+---Edit a draft's type and text in the compose float.
+---@param draft fathom.Draft
+---@param target fathom.ReviewTarget
+---@param on_saved fun()|nil
+---@param saved_text string|nil the message once saved
+function M.draft_edit_open(draft, target, on_saved, saved_text)
+  compose_then_save(draft.type, draft.body, function(comment_type, text)
+    return M.draft_edit(draft.id, { type = comment_type, body = text }, target)
+  end, function()
+    return saved_text or "Draft updated"
+  end, on_saved)
+end
+
+---Comment on the cursor line, unless a draft is on it already.
+---@param type_initial string|nil nil: the compose float's first type
+function M.add_at_cursor(type_initial)
+  local diff_tab = require("fathom.diff_tab")
+  local path, line, side = diff_tab.cursor_position()
+  if not path or not line then
+    notify(SAY.no_position, vim.log.levels.WARN)
+    return
+  end
+  local target, review = entry_review()
+  if not target then
+    return
+  end
+  if M.draft_at_line(review, path, side, line) then
+    notify(SAY.line_taken, vim.log.levels.WARN)
+    return
+  end
+  compose_new(type_initial, { path = path, line = line, side = side }, target, "comment")
+end
+
+---Comment on the whole file the cursor is in; with a file draft there
+---already, edit that one.
+---@param type_initial string|nil
+function M.file_comment(type_initial)
+  local path = require("fathom.diff_tab").cursor_position()
+  if not path then
+    notify(SAY.no_file, vim.log.levels.WARN)
+    return
+  end
+  local target, review = entry_review()
+  if not target then
+    return
+  end
+  local draft_existing = M.draft_file(review, path)
+  if draft_existing then
+    M.draft_edit_open(draft_existing, target, nil, "File draft updated")
+    return
+  end
+  compose_new(type_initial, { path = path }, target, "file comment")
+end
+
+---Comment on lines `line_first`..`line_last` of the cursor's file; without
+---them, on the last visual selection. Refused when a draft shares a line.
+---@param type_initial string|nil
+---@param line_first integer|nil
+---@param line_last integer|nil
+function M.add_for_range(type_initial, line_first, line_last)
+  local diff_tab = require("fathom.diff_tab")
+  local path, side
+  if line_first and line_last then
+    path, _, side = diff_tab.cursor_position()
+  else
+    path, line_first, line_last, side = diff_tab.visual_range()
+  end
+  if not path or not line_first or not line_last then
+    notify(SAY.no_selection, vim.log.levels.WARN)
+    return
+  end
+  line_first, line_last = math.min(line_first, line_last), math.max(line_first, line_last)
+  local target, review = entry_review()
+  if not target then
+    return
+  end
+  if M.draft_overlapping(review, path, side, line_first, line_last) then
+    notify(SAY.range_taken, vim.log.levels.WARN)
+    return
+  end
+  compose_new(type_initial, { path = path, line = line_first, line_end = line_last, side = side }, target, "comment")
+end
+
+---The draft the cursor is on, with its target; nil when there is none.
 ---@return fathom.Draft|nil
 ---@return fathom.ReviewTarget|nil
 function M.draft_under_cursor()
-  local file, line, side = require("fathom.hooks").get_cursor_position()
-  if not file or not line then
+  local path, line, side = require("fathom.diff_tab").cursor_position()
+  if not path or not line then
     return nil
   end
   local target = M.target_current()
   if not target then
     return nil
   end
-  local review = M.review_load(target)
-  return M.draft_at_cursor(review, file, side, line), target
+  return M.draft_at_cursor(M.review_load(target), path, side, line), target
 end
 
-function M.edit_at_cursor()
-  local file, line = require("fathom.hooks").get_cursor_position()
-  if not file or not line then
-    notify("Could not determine cursor position", vim.log.levels.WARN)
-    return
+---The draft at the cursor for an edit or delete, nil after saying why not.
+---@return fathom.Draft|nil
+---@return fathom.ReviewTarget|nil
+local function draft_for_change()
+  local path, line = require("fathom.diff_tab").cursor_position()
+  if not path or not line then
+    notify(SAY.no_position, vim.log.levels.WARN)
+    return nil
   end
   local draft, target = M.draft_under_cursor()
   if not draft or not target then
-    notify("No comment at cursor position", vim.log.levels.WARN)
+    notify(SAY.no_draft, vim.log.levels.WARN)
+    return nil
+  end
+  return draft, target
+end
+
+---Edit the draft at the cursor.
+function M.edit_at_cursor()
+  local draft, target = draft_for_change()
+  if not draft or not target then
     return
   end
   M.draft_edit_open(draft, target)
 end
 
+---Delete the draft at the cursor, after asking; it goes to the archive.
 function M.delete_at_cursor()
-  local file, line = require("fathom.hooks").get_cursor_position()
-  if not file or not line then
-    notify("Could not determine cursor position", vim.log.levels.WARN)
-    return
-  end
-  local draft, target = M.draft_under_cursor()
+  local draft, target = draft_for_change()
   if not draft or not target then
-    notify("No comment at cursor position", vim.log.levels.WARN)
     return
   end
-  vim.ui.select({ "Yes", "No" }, { prompt = "Delete this comment?" }, function(choice)
-    if choice ~= "Yes" then
+  vim.ui.select({ "Yes", "No" }, { prompt = "Delete this draft?" }, function(answer)
+    if answer ~= "Yes" then
       return
     end
-    local deleted, err = M.draft_delete(draft.id, target)
+    local deleted, delete_err = M.draft_delete(draft.id, target)
     if not deleted then
-      notify("Could not delete the comment: " .. tostring(err), vim.log.levels.WARN)
+      notify("Could not delete the draft: " .. tostring(delete_err), vim.log.levels.WARN)
       return
     end
-    refresh()
-    notify("Comment deleted; :Fathom restore brings it back")
+    signs_redraw()
+    notify(SAY.deleted)
   end)
 end
 
----The next (delta 1) or previous (-1) draft in this file, on the cursor's side.
+---Move the cursor to the nearest draft line after (`delta` 1) or before
+---(-1) it, in this file and on the cursor's side.
 ---@param delta integer
-local function goto_draft(delta)
-  local file, line, side = require("fathom.hooks").get_cursor_position()
-  if not file or not line then
+local function draft_line_step(delta)
+  local path, line, side = require("fathom.diff_tab").cursor_position()
+  if not path or not line then
     return
   end
-  local review = M.review_current()
-  local want = M.side_of(side)
-  local lines = {}
-  for _, draft in ipairs(M.drafts_sorted(review)) do
-    if draft.anchor.path == file and draft.anchor.line and (draft.anchor.side or "RIGHT") == want then
-      table.insert(lines, draft.anchor.line)
+  local side_wanted = M.side_of(side)
+  local line_best = nil
+  for _, draft in ipairs(M.drafts_sorted(M.review_current())) do
+    local anchor = draft.anchor
+    local on_side = anchor.path == path and anchor.line and (anchor.side or "RIGHT") == side_wanted
+    if on_side and (anchor.line - line) * delta > 0 then
+      if not line_best or (anchor.line - line_best) * delta < 0 then
+        line_best = anchor.line
+      end
     end
   end
-  local first, last, step = 1, #lines, 1
-  if delta < 0 then
-    first, last, step = #lines, 1, -1
+  if not line_best then
+    notify(delta > 0 and "No draft below in this file" or "No draft above in this file")
+    return
   end
-  for index = first, last, step do
-    local target = lines[index]
-    if (delta > 0 and target > line) or (delta < 0 and target < line) then
-      vim.api.nvim_win_set_cursor(0, { target, 0 })
-      return
-    end
-  end
-  notify(delta > 0 and "No more comments in this file" or "No previous comments in this file")
+  vim.api.nvim_win_set_cursor(0, { line_best, 0 })
 end
 
+---The next draft line in this file.
 function M.goto_next()
-  goto_draft(1)
+  draft_line_step(1)
 end
 
+---The previous draft line in this file.
 function M.goto_prev()
-  goto_draft(-1)
+  draft_line_step(-1)
 end
 
 ---Show a draft: through the review's file panel when one is open, else by
----editing its file.
+---editing its file; then the cursor goes to its line, in the pane of its side.
 ---@param draft fathom.Draft
 function M.draft_show(draft)
   local anchor = draft.anchor
   if not anchor then
     return
   end
-  local hooks = require("fathom.hooks")
-  local explorer = hooks.get_explorer(vim.api.nvim_get_current_tabpage())
-  if explorer then
-    local file_data
-    for _, node in ipairs(require("codediff.ui.explorer.tree").get_all_files(explorer.tree)) do
-      if node.data.path == anchor.path then
-        file_data = node.data
-        break
-      end
-    end
-    if not file_data then
-      notify("Not in this review's file list: " .. anchor.path, vim.log.levels.WARN)
-      return
-    end
-    explorer.on_file_select(file_data)
-  else
-    local root = require("fathom.utils").git_root()
+  local diff_tab = require("fathom.diff_tab")
+  local tabpage = vim.api.nvim_get_current_tabpage()
+  local explorer = diff_tab.explorer(tabpage)
+  if not explorer then
+    local root = require("fathom.repo").root()
     if not root then
       notify("Not in a git repository", vim.log.levels.WARN)
       return
     end
     vim.cmd.edit(vim.fn.fnameescape(root .. "/" .. anchor.path))
+    vim.defer_fn(function()
+      pcall(vim.api.nvim_win_set_cursor, 0, { anchor.line or 1, 0 })
+    end, 100)
+    return
   end
-  -- In a review, the pane of the draft's side once codediff shows the file.
+
+  local file_in_panel = nil
+  for _, file in ipairs(require("fathom.reviewed").files_visible(explorer)) do
+    if file.path == anchor.path then
+      file_in_panel = file
+      break
+    end
+  end
+  if not file_in_panel then
+    notify("Not among this review's files: " .. anchor.path, vim.log.levels.WARN)
+    return
+  end
+  explorer.on_file_select(file_in_panel)
+  -- Once codediff shows the file.
   vim.defer_fn(function()
-    if explorer then
-      local original_win, modified_win = require("codediff.ui.lifecycle").get_windows(vim.api.nvim_get_current_tabpage())
-      local win = anchor.side == "LEFT" and original_win or modified_win
-      if win and vim.api.nvim_win_is_valid(win) then
-        vim.api.nvim_set_current_win(win)
-      end
+    local win_old, win_new = diff_tab.windows(vim.api.nvim_get_current_tabpage())
+    local win = anchor.side == "LEFT" and win_old or win_new
+    if win and vim.api.nvim_win_is_valid(win) then
+      vim.api.nvim_set_current_win(win)
     end
     pcall(vim.api.nvim_win_set_cursor, 0, { anchor.line or 1, 0 })
   end, 100)
 end
 
----Pick a draft of the current review and show it.
+---Pick one of the review's drafts and show it.
 function M.list()
-  local config = require("fathom.config").get()
-  local all = M.drafts_sorted(M.review_current())
-  if #all == 0 then
-    notify("No comments yet")
+  local comment_types = require("fathom.config").get().comment_types
+  local drafts = M.drafts_sorted(M.review_current())
+  if #drafts == 0 then
+    notify("No drafts in this review yet")
     return
   end
-  local items = {}
-  for _, draft in ipairs(all) do
-    local type_info = config.comment_types[draft.type]
-    local icon = type_info and type_info.icon or "●"
-    local name = type_info and type_info.name or draft.type
-    local first = vim.trim(draft.body):match("^[^\n]*") or ""
-    table.insert(items, { display = string.format("%s %s [%s] %s", icon, M.draft_location(draft), name, first), draft = draft })
+  local function label(draft)
+    local info = comment_types[draft.type]
+    local first_line = vim.trim(draft.body):match("^[^\n]*") or ""
+    return table.concat({ info and info.icon or "●", M.draft_location(draft), "[" .. (info and info.name or draft.type) .. "]", first_line }, " ")
   end
-  vim.ui.select(items, {
-    prompt = "Comments:",
-    format_item = function(item)
-      return item.display
-    end,
-  }, function(choice)
-    if choice then
-      M.draft_show(choice.draft)
+  vim.ui.select(drafts, { prompt = "Drafts:", format_item = label }, function(draft)
+    if draft then
+      M.draft_show(draft)
     end
   end)
 end
 
 -- Export ------------------------------------------------------------------------------
 
----The current review as markdown for an agent or the clipboard; nil when it
----has nothing to say.
+---The review open now as markdown for an agent or the clipboard; nil when
+---it says nothing (no drafts, no body).
 ---@return string|nil markdown
 ---@return fathom.Review|nil review
 function M.export_markdown()
   local review = M.review_current()
-  if not review or (#review.drafts == 0 and vim.trim(review.body or "") == "") then
+  if not review then
+    return nil
+  end
+  if #review.drafts == 0 and vim.trim(review.body or "") == "" then
     return nil
   end
   return require("fathom.agent").agent_export(review), review
 end
 
----Copy the export (export.clipboard) and hand it to export.on_export.
----@return string|nil markdown nil when there is nothing to export
----@return integer count drafts exported
+---Where an export goes, by export options: "clipboard", "on_export", both,
+---or neither.
+---@param export_options FathomExportConfig
+---@return string[]
+local function export_destinations(export_options)
+  local destinations = {}
+  if export_options.clipboard ~= false then
+    table.insert(destinations, "clipboard")
+  end
+  if type(export_options.on_export) == "function" then
+    table.insert(destinations, "on_export")
+  end
+  return destinations
+end
+
+---Hand the export to its destinations: the + and * registers
+---(export.clipboard) and export.on_export.
+---@return string|nil markdown nil when the review has nothing to say
+---@return integer count how many drafts went
 function M.export_deliver()
   local markdown, review = M.export_markdown()
   if not markdown or not review then
     return nil, 0
   end
-  local cfg = require("fathom.config").get().export or {}
-  if cfg.clipboard ~= false then
-    vim.fn.setreg("+", markdown)
-    vim.fn.setreg("*", markdown)
-  end
-  if type(cfg.on_export) == "function" then
-    local ok, err = pcall(cfg.on_export, markdown, review.drafts)
-    if not ok then
-      notify("export.on_export failed: " .. tostring(err), vim.log.levels.ERROR)
+  local export_options = require("fathom.config").get().export or {}
+  for _, destination in ipairs(export_destinations(export_options)) do
+    if destination == "clipboard" then
+      for _, register in ipairs({ "+", "*" }) do
+        vim.fn.setreg(register, markdown)
+      end
+    else
+      local ok, callback_err = pcall(export_options.on_export, markdown, review.drafts)
+      if not ok then
+        notify("export.on_export failed: " .. tostring(callback_err), vim.log.levels.ERROR)
+      end
     end
   end
   return markdown, #review.drafts
 end
 
+---Show `markdown` read-only in a new window made by `split_cmd`.
 ---@param markdown string
----@param split string the split command
----@return integer buf
-local function preview_open(markdown, split)
-  local buf = vim.api.nvim_create_buf(false, true)
-  vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(markdown, "\n"))
-  vim.api.nvim_set_option_value("filetype", "markdown", { buf = buf })
-  vim.api.nvim_set_option_value("modifiable", false, { buf = buf })
-  vim.api.nvim_set_option_value("bufhidden", "wipe", { buf = buf })
-  vim.cmd(split)
-  vim.api.nvim_win_set_buf(0, buf)
-  return buf
+---@param split_cmd string
+---@return integer buf_export
+---@return integer win_export
+local function export_show(markdown, split_cmd)
+  local buf_export = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(buf_export, 0, -1, false, vim.split(markdown, "\n", { plain = true }))
+  vim.bo[buf_export].filetype = "markdown"
+  vim.bo[buf_export].modifiable = false
+  vim.bo[buf_export].bufhidden = "wipe"
+  vim.cmd(split_cmd)
+  local win_export = vim.api.nvim_get_current_win()
+  vim.api.nvim_win_set_buf(win_export, buf_export)
+  return buf_export, win_export
 end
 
----Copy the export to the clipboard and show it in a split (C); the drafts stay.
+---Export the drafts (clipboard, on_export) and show the export in a split;
+---q closes it. The drafts stay.
 function M.export_clipboard()
   local markdown, count = M.export_deliver()
   if not markdown then
-    notify("No comments to export", vim.log.levels.WARN)
+    notify("Nothing to export: no drafts and no review body", vim.log.levels.WARN)
     return
   end
-  local cfg = require("fathom.config").get().export or {}
-  local previous = vim.api.nvim_get_current_win()
-  local height = math.min(#vim.split(markdown, "\n") + 1, 15)
-  local buf = preview_open(markdown, "botright " .. height .. "split")
-  vim.keymap.set("n", "q", function()
-    vim.api.nvim_win_close(0, true)
-    if vim.api.nvim_win_is_valid(previous) then
-      vim.api.nvim_set_current_win(previous)
+  local win_back = vim.api.nvim_get_current_win()
+  local rows = math.min(#vim.split(markdown, "\n") + 1, 15)
+  local buf_export, win_export = export_show(markdown, "botright " .. rows .. "split")
+  local function export_close()
+    if vim.api.nvim_win_is_valid(win_export) then
+      vim.api.nvim_win_close(win_export, true)
     end
-  end, { buffer = buf, nowait = true })
-  local targets = {}
-  if cfg.clipboard ~= false then
-    table.insert(targets, "clipboard")
+    if vim.api.nvim_win_is_valid(win_back) then
+      vim.api.nvim_set_current_win(win_back)
+    end
   end
-  if type(cfg.on_export) == "function" then
-    table.insert(targets, "on_export")
-  end
-  local where = #targets > 0 and (" to " .. table.concat(targets, " and ")) or ""
-  notify(string.format("Exported %d comment(s)%s", count, where))
+  vim.keymap.set("n", "q", export_close, { buffer = buf_export, nowait = true })
+  local destinations = export_destinations(require("fathom.config").get().export or {})
+  local where = #destinations > 0 and (" to " .. table.concat(destinations, " and ")) or ""
+  notify(string.format("Exported %d draft(s)%s", count, where))
 end
 
----Show the export without copying it.
+---Show the export without sending it anywhere.
 function M.preview()
-  local markdown = M.export_markdown() or "No comments yet."
-  preview_open(markdown, "vsplit")
+  export_show(M.export_markdown() or "No drafts yet.", "vsplit")
 end
 
 ---Archive the current review whole (:Fathom clear): nothing is deleted for
@@ -844,6 +870,36 @@ function M.review_archive_current()
     return nil, "A submit to GitHub was interrupted: resume it (Enter) or finish it on GitHub before archiving"
   end
   return core_review.review_archive(review)
+end
+
+---Finish the review open now on its finish screen (:Fathom close).
+function M.review_finish()
+  if not M.session_active() then
+    notify("Not in a review", vim.log.levels.WARN)
+    return
+  end
+  require("fathom.pr").exit(false)
+end
+
+---Archive the review open now and drop its reviewed marks (:Fathom clear);
+---:Fathom restore brings the drafts back.
+function M.review_clear()
+  local reviewed = require("fathom.reviewed")
+  local had_marks = reviewed.count() > 0
+  local archived, archive_err = M.review_archive_current()
+  if archive_err then
+    notify("Could not archive the review: " .. archive_err, vim.log.levels.WARN)
+    return
+  end
+  reviewed.clear()
+  signs_redraw()
+  if archived then
+    notify("Drafts archived; :Fathom restore brings them back")
+  elseif had_marks then
+    notify("Reviewed marks dropped")
+  else
+    notify("Nothing to clear: no drafts and no reviewed marks")
+  end
 end
 
 return M

@@ -363,12 +363,20 @@ lua/fathom/
   agent.lua        prompt-file detection and export
   drafts.lua       the review in progress: which review file, comment entry
   review_local.lua local reviews: what is reviewed, pinning, carrying
+  repo.lua         sync repository queries: root, paths, branches, commits
+  diff_tab.lua     the codediff tab of a review: panes, panel, cursor position
+  keymaps.lua      the review actions and their buffer-local keys
+  reviewed.lua     reviewed marks and moving between unreviewed files
   ui/
     finish.lua     finish screen
     overview.lua   PR overview
     thread.lua     thread view
     signs.lua      signs and virtual text from reviews and the cache
     frame.lua      the pinned-header two-window box, shared
+    compose.lua    the float a draft is written in
+    picker.lua     branch and commit pickers for local reviews
+    panel.lua      marks, hunk counts and header on codediff's file panel
+    help.lua       the key list
   cli.lua          prefetch, for nvim -l
 ```
 

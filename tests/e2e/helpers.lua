@@ -77,7 +77,7 @@ return function(child)
   -- Both conditions in one predicate: after a file switch the old buffer is
   -- "ready" until codediff swaps in the new one, which then needs its own setup.
   function E.wait_ready(file)
-    local pred = string.format([[%s and (require("fathom.hooks").get_cursor_position()) == %q]], E.READY, file)
+    local pred = string.format([[%s and (require("fathom.diff_tab").cursor_position()) == %q]], E.READY, file)
     E.wait_for(pred, "review keymaps on modified pane showing " .. file, 15000)
   end
 

@@ -13,7 +13,7 @@ test: deps/mini.test
 test-file: deps/mini.test
 	$(NVIM_TEST) -c "lua MiniTest.run_file('$(FILE)')"
 
-# End-to-end tests: real codediff.nvim + nui.nvim in a child Neovim
+# End-to-end tests: real codediff.nvim in a child Neovim
 test-e2e: deps
 	$(NVIM_TEST) -c "lua MiniTest.run({ collect = { find_files = function() return vim.fn.globpath('tests/e2e', 'test_*.lua', true, true) end } })"
 
@@ -32,7 +32,7 @@ test-all: deps
 bench: deps
 	-$(NVIM_TEST) -c "lua dofile('bench/open.lua')" -c "qa!"
 
-DEPS = deps/mini.test deps/codediff.nvim deps/nui.nvim
+DEPS = deps/mini.test deps/codediff.nvim
 
 # Clone deps and let codediff fetch its native library and watcher binary up
 # front, so the first :Fathom inside a test doesn't block on installer output.
@@ -47,9 +47,6 @@ deps/mini.test:
 
 deps/codediff.nvim:
 	git clone --depth 1 https://github.com/esmuellert/codediff.nvim $@
-
-deps/nui.nvim:
-	git clone --depth 1 https://github.com/MunifTanjim/nui.nvim $@
 
 # README demo gif (needs vhs 0.11: https://github.com/charmbracelet/vhs)
 demo: deps deps/tokyonight.nvim

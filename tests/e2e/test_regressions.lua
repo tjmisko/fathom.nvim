@@ -35,7 +35,7 @@ local REVIEW_MAPS = [[(function()
   local out = {}
   for _, key in ipairs({ "\\va", "\\vq", "\\vl", "\\vd", "\\ve", "\\vy", "]n" }) do
     local m = vim.fn.maparg(key, "n", false, true)
-    if m.buffer == 1 and m.desc and (m.desc:find("omment") or m.desc == "Close" or m.desc:find("clipboard")) then
+    if m.buffer == 1 and m.desc and m.desc:find("^fathom: ") then
       out[#out + 1] = key
     end
   end
@@ -90,16 +90,16 @@ end
 T["#31 switching files does not refocus the modified pane"] = function()
   open_review()
   child.lua([[
-    local hooks = require("fathom.hooks")
+    local diff_tab = require("fathom.diff_tab")
     _G.FOCUS_CALLS = 0
-    local orig = hooks._focus_modified_pane
-    hooks._focus_modified_pane = function(...)
+    local orig = diff_tab.pane_modified_focus
+    diff_tab.pane_modified_focus = function(...)
       _G.FOCUS_CALLS = _G.FOCUS_CALLS + 1
       return orig(...)
     end
   ]])
   child.type_keys("]F")
-  wait_for([[(require("fathom.hooks").get_cursor_position()) == "api.lua"]], "file switched", 10000)
+  wait_for([[(require("fathom.diff_tab").cursor_position()) == "api.lua"]], "file switched", 10000)
   vim.uv.sleep(600) -- longer than review's deferred refocus (100ms + 150ms)
   eq(child.lua_get([[_G.FOCUS_CALLS]]), 0)
   -- keymaps survived the switch on the new modified buffer

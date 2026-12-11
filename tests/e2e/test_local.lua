@@ -80,7 +80,7 @@ local function add_comment(line, text)
 end
 
 local SIGN_ROWS = [[(function()
-  local _, mod = require("fathom.hooks").get_buffers()
+  local _, mod = require("fathom.diff_tab").buffers()
   local out = {}
   for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(mod, require("fathom.ui.signs").namespace, 0, -1, { details = true })) do
     if mark[4].sign_text then table.insert(out, mark[2]) end
@@ -218,7 +218,7 @@ T["should show drafts as virtual lines with ui.virtual_text in a local review"] 
   open_review()
   add_comment(4, "seen under the line")
   local VIRT = [[(function()
-    local _, mod = require("fathom.hooks").get_buffers()
+    local _, mod = require("fathom.diff_tab").buffers()
     local out = {}
     for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(mod, require("fathom.ui.signs").namespace, 0, -1, { details = true })) do
       for _, line in ipairs(mark[4].virt_lines or {}) do
@@ -232,7 +232,7 @@ T["should show drafts as virtual lines with ui.virtual_text in a local review"] 
   expect_no_match(child.lua_get(VIRT), "sent with the review", true)
   -- The old pane is padded to stay aligned.
   local padded = child.lua_get([[(function()
-    local orig = require("fathom.hooks").get_buffers()
+    local orig = require("fathom.diff_tab").buffers()
     return #vim.api.nvim_buf_get_extmarks(orig, require("fathom.ui.signs").namespace_padding, 0, -1, {})
   end)()]])
   eq(padded, 1)

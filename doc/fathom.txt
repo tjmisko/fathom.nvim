@@ -53,7 +53,6 @@ Rules that hold everywhere:
 - Neovim >= 0.10
 - git
 - codediff.nvim (https://github.com/esmuellert/codediff.nvim)
-- nui.nvim (https://github.com/MunifTanjim/nui.nvim)
 - gh (https://cli.github.com/), logged in, for pull requests
 - Optional: telescope.nvim for the pull request picker
 

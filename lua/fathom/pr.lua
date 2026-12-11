@@ -1008,10 +1008,10 @@ end
 ---Codediff tabs open now, so a new one can be told apart from them.
 ---@return table<integer, boolean>
 local function codediff_tabs()
-  local lifecycle = require("codediff.ui.lifecycle")
+  local diff_tab = require("fathom.diff_tab")
   local tabs = {}
   for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
-    if lifecycle.get_session(tab) then
+    if diff_tab.session(tab) then
       tabs[tab] = true
     end
   end
@@ -1023,11 +1023,11 @@ end
 ---@return integer|nil
 local function wait_for_review_tab(existing)
   local co = coroutine.running()
-  local lifecycle = require("codediff.ui.lifecycle")
+  local diff_tab = require("fathom.diff_tab")
   local deadline = vim.uv.now() + 15000
   local function find()
     for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
-      if not existing[tab] and lifecycle.get_session(tab) then
+      if not existing[tab] and diff_tab.session(tab) then
         return tab
       end
     end
@@ -1747,7 +1747,7 @@ function M.close_session()
       vim.cmd("tabclose")
     end
   end
-  require("fathom.hooks").on_session_closed()
+  require("fathom.diff_tab").session_detach()
   reset_review_state()
   vim.cmd("silent! checktime")
   if session.quit_after then
@@ -1941,8 +1941,8 @@ function M.draft_move(range)
     notify("Nothing to move: press m on a draft on the finish screen first", vim.log.levels.WARN)
     return
   end
-  local hooks = require("fathom.hooks")
-  local file, line, side = hooks.get_cursor_position()
+  local diff_tab = require("fathom.diff_tab")
+  local file, line, side = diff_tab.cursor_position()
   if not file or not line then
     notify("Put the cursor on a line of the diff first", vim.log.levels.WARN)
     return
