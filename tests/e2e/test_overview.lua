@@ -251,6 +251,33 @@ T["overview"]["should refresh with R, turning a spinner until the pull lands"] =
   overview_wait("updated just now", "the refresh to land")
 end
 
+T["overview"]["should draw a refresh that lands before any tick sees it running"] = function()
+  start()
+  open_review()
+  -- Slow ticks: the every-50-ticks redraw is far off, so only the tick after
+  -- the pull can draw it.
+  child.lua([[require("fathom.ui.overview").TICK_MS = 1000]])
+  overview_open()
+  child.lua([[require("fathom.pr").session.snapshot.fetched_at = os.time() - 300]])
+  -- The pull answers at once, from graphql.json, when released.
+  child.lua([[local path = ...
+  require("fathom.github").runner_set(function(cmd, opts, on_exit)
+    _G.held = function()
+      on_exit({ code = 0, stdout = table.concat(vim.fn.readfile(path), "\n"), stderr = "" })
+    end
+    return {}
+  end)]], { T_DIR .. "/graphql.json" })
+  -- R draws the spinner itself; the pull lands before the timer next fires.
+  local shown = child.lua_get(string.format([[(function()
+    vim.api.nvim_feedkeys("R", "x", false)
+    local text = %s
+    _G.held()
+    return text
+  end)()]], OVERVIEW_TEXT))
+  expect_match(shown, "cached 5 min ago", true)
+  E.wait_for(string.format("(%s):find(%q, 1, true) ~= nil", OVERVIEW_TEXT, "updated just now"), "the refresh to land", 3000)
+end
+
 T["overview"]["should post a pr comment at once, showing posting until GitHub answers"] = function()
   touch("comment.hang")
   start()

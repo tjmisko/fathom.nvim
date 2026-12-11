@@ -671,6 +671,7 @@ end
 ---@field frame_count integer
 ---@field ticks integer
 ---@field body_key string|nil what the body was last drawn from
+---@field drawn_busy boolean|nil the last draw showed a pull or post running
 
 ---@type fathom.OverviewScreen|nil
 local current = nil
@@ -718,6 +719,7 @@ local function draw(screen)
   end
   local width = frame.width_for(screen.frame.opts)
   local view = M.view_of(screen.session)
+  screen.drawn_busy = busy(screen)
   local header = M.render_header(view, width, screen.frame_count)
   frame.canvas_paint(screen.frame.header_buf, header)
   local key = body_key(screen, view, width)
@@ -929,7 +931,6 @@ function M.open()
   -- The spinner turns while a pull or a post runs; otherwise the "ago"
   -- texts are brought up to date now and then.
   screen.timer = vim.uv.new_timer()
-  local was_busy = false
   screen.timer:start(M.TICK_MS, M.TICK_MS, vim.schedule_wrap(function()
     if current ~= screen then
       return
@@ -939,10 +940,11 @@ function M.open()
     if now_busy then
       screen.frame_count = screen.frame_count + 1
     end
-    if now_busy or was_busy or screen.ticks % 50 == 0 then
+    -- Also once after any draw that showed something running: R draws its
+    -- spinner at once, and the pull can land before a tick sees it.
+    if now_busy or screen.drawn_busy or screen.ticks % 50 == 0 then
       draw(screen)
     end
-    was_busy = now_busy
   end))
 end
 
