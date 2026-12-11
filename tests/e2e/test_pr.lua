@@ -12,14 +12,19 @@ local saved_path = vim.env.PATH
 -- main checked out; agent is a worktree with feature.
 local T_DIR, repo, agent, origin
 
+-- gh api graphql answers from graphql.json; it hangs while graphql.hang
+-- exists (until the case's dir is deleted) and answers a second late while
+-- graphql.slow exists.
 local GH = [[#!/usr/bin/env bash
 dir=$(dirname "$0")/..
+echo "$1 $2" >> "$dir/calls.log"
 case "$1 $2" in
-  "pr view")
-    case "$*" in
-      *--json*) cat "$dir/pr.json" ;;
-      *) echo "title: Feature" ;;
-    esac ;;
+  "api graphql")
+    echo "$*" >> "$dir/graphql.log"
+    while [ -f "$dir/graphql.hang" ]; do sleep 0.1; done
+    [ -f "$dir/graphql.slow" ] && sleep 1
+    cat "$dir/graphql.json" ;;
+  "pr view") echo "title: Feature" ;;
   "pr list")
     [ -f "$dir/list.fail" ] && { echo "gh: offline" >&2; exit 1; }
     cat "$dir/list.json" ;;
@@ -30,10 +35,21 @@ case "$1 $2" in
 esac
 ]]
 
-local function write_pr(body)
+local function write_pr(body, base)
+  local pr = {
+    id = "PR_7",
+    title = "Feature",
+    body = body or "",
+    headRefOid = "0000000000000000000000000000000000000007",
+    baseRefOid = "0000000000000000000000000000000000000000",
+    headRefName = "feature",
+    baseRefName = base or "main",
+    state = "OPEN",
+    author = { login = "a" },
+  }
   vim.fn.writefile({
-    vim.json.encode({ title = "Feature", body = body or "", baseRefName = "main", headRefName = "feature" }),
-  }, T_DIR .. "/pr.json")
+    vim.json.encode({ data = { rateLimit = { cost = 1, remaining = 4999 }, repository = { pullRequest = pr } } }),
+  }, T_DIR .. "/graphql.json")
 end
 
 local function setup_repos()
@@ -314,12 +330,149 @@ T["open"]["should warn when the checkout is ahead of the pr head"] = function()
   expect_match(notes(), "1 ahead, 0 behind")
 end
 
+-- The body now comes from the cache refresh, which may land after the diff
+-- is drawn on a first open, so wait for it.
 T["open"]["should order the file panel by the pr's review focus"] = function()
   write_pr("## Review focus\n### Core\n- `a.txt` — The change.\n")
   start()
   child.lua([[require("fathom.config").get().focus = { enabled = true }]])
   open_review()
+  E.wait_for([[require("fathom.focus").current() ~= nil]], "the review focus")
   eq(child.lua_get([[require("fathom.focus").current().core[1].intent]]), "The change.")
+end
+
+-- The slug fathom keys the cache by: owner/name from the origin url.
+local function slug()
+  return require("fathom.pr").slug_of(origin)
+end
+
+local function cache_write(fields)
+  child.lua([[
+    local slug, fields = ...
+    local snapshot = vim.tbl_extend("force", {
+      head_oid = "cafe", title = "Cached title", body = "", base = "main", head = "feature", state = "OPEN",
+    }, fields or {})
+    assert(require("fathom.core.cache").cache_replace(slug, 7, snapshot))
+  ]], { slug(), fields or {} })
+end
+
+local function gh_hang()
+  vim.fn.writefile({}, T_DIR .. "/graphql.hang")
+end
+
+T["open fast"] = MiniTest.new_set()
+
+T["open fast"]["should draw the diff from the cache while gh hangs"] = function()
+  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/remotes/origin/pr/7")
+  gh_hang()
+  start()
+  cache_write()
+  open_review()
+  eq(child.fn.getcwd(), agent)
+  eq(child.lua_get([[require("fathom.pr").session.title]]), "Cached title")
+  eq(child.lua_get([[require("fathom.pr").session.base]]), "origin/main")
+  -- gh was asked, and is still hanging.
+  eq(vim.fn.filereadable(T_DIR .. "/graphql.log"), 1)
+  eq(child.lua_get([[require("fathom.pr").session.snapshot.title]]), "Cached title")
+end
+
+T["open fast"]["should open a pr never seen before while gh hangs, waiting only on git fetch"] = function()
+  E.git(repo, "worktree", "remove", agent)
+  E.git(repo, "branch", "-q", "-D", "feature")
+  gh_hang()
+  start()
+  open_review()
+  -- Head and base found from the fetched branches, without GitHub.
+  local wt = T_DIR .. "/repo-feature"
+  eq(child.fn.getcwd(), wt)
+  eq(vim.trim(E.git(wt, "branch", "--show-current")), "feature")
+  eq(child.lua_get([[require("fathom.pr").session.base]]), "origin/main")
+  eq(child.lua_get([[require("fathom.pr").session.title]]), "")
+end
+
+T["open fast"]["should fill the title and the cache when the refresh lands"] = function()
+  start()
+  open_review()
+  E.wait_for([[require("fathom.pr").session.snapshot ~= nil]], "the refresh")
+  eq(child.lua_get([[require("fathom.pr").session.title]]), "Feature")
+  eq(child.lua_get([[require("fathom.core.cache").cache_read(..., 7).title]], { slug() }), "Feature")
+end
+
+T["open fast"]["should replace a cached title with the refreshed one"] = function()
+  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/remotes/origin/pr/7")
+  start()
+  cache_write({ title = "Old title" })
+  open_review()
+  E.wait_for([[require("fathom.pr").session.title == "Feature"]], "the refreshed title")
+end
+
+T["open fast"]["should open from a corrupt cache as if there were none"] = function()
+  gh_hang()
+  start()
+  local path = child.lua_get([[require("fathom.core.storage").cache_pr_path(...)]], { slug(), 7 })
+  vim.fn.mkdir(vim.fs.dirname(path), "p")
+  vim.fn.writefile({ "{not json" }, path)
+  open_review()
+  eq(child.fn.getcwd(), agent)
+end
+
+T["open fast"]["should fetch when the cache names refs that are not here"] = function()
+  gh_hang()
+  start()
+  cache_write()
+  -- refs/remotes/origin/pr/7 was never fetched.
+  open_review()
+  eq(vim.trim(E.git(repo, "rev-parse", "origin/pr/7")), vim.trim(E.git(origin, "rev-parse", "feature")))
+end
+
+T["open fast"]["should reopen the diff against the base the refresh names"] = function()
+  E.git(origin, "branch", "develop", "main")
+  write_pr("", "develop")
+  vim.fn.writefile({}, T_DIR .. "/graphql.slow")
+  start()
+  open_review()
+  eq(child.lua_get([[require("fathom.pr").session.base]]), "origin/main")
+  E.wait_for([[require("fathom.pr").session.base == "origin/develop"]], "the base from the refresh", 10000)
+  E.wait_for([[#require("fathom.pr").review_windows(require("fathom.pr").session) == 3]], "the reopened diff", 15000)
+  expect_match(notes(), "#7 merges into develop")
+  eq(vim.trim(E.git(repo, "rev-parse", "origin/develop")), vim.trim(E.git(origin, "rev-parse", "develop")))
+end
+
+T["open fast"]["should say so when the background fetch finds new commits"] = function()
+  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/remotes/origin/pr/7")
+  local seed = T_DIR .. "/seed"
+  vim.fn.writefile({ "three", "x", "y" }, seed .. "/a.txt")
+  E.git(seed, "commit", "-q", "-am", "more")
+  E.git(seed, "push", "-q", origin, "feature")
+  E.git(origin, "update-ref", "refs/pull/7/head", "refs/heads/feature")
+  gh_hang()
+  start()
+  cache_write()
+  open_review()
+  E.wait_for([[table.concat(_G.notes, "\n"):find("has new commits on GitHub") ~= nil]], "the new commits notice")
+end
+
+T["open fast"]["should keep a created worktree after the review and reuse it"] = function()
+  E.git(repo, "worktree", "remove", agent)
+  E.git(repo, "branch", "-q", "-D", "feature")
+  start()
+  open_review()
+  local wt = T_DIR .. "/repo-feature"
+  finish_screen("qa")
+  child.type_keys("x")
+  E.wait_for(NO_SESSION, "the review to end")
+  eq(vim.fn.isdirectory(wt), 1)
+  open_review()
+  eq(child.fn.getcwd(), wt)
+  eq(#vim.split(vim.trim(E.git(repo, "worktree", "list")), "\n"), 2)
+end
+
+T["open fast"]["should never call gh pr view when opening"] = function()
+  start()
+  open_review()
+  E.wait_for([[require("fathom.pr").session.snapshot ~= nil]], "the refresh")
+  eq(vim.fn.readfile(T_DIR .. "/calls.log"), { "api graphql" })
+  expect_match(table.concat(vim.fn.readfile(T_DIR .. "/graphql.log"), "\n"), "number=7")
 end
 
 T["open"]["should find owner/repo#n through pr.repo_dirs from outside the repo"] = function()
@@ -354,6 +507,20 @@ T["picker"]["should open the chosen pr when :Fathom has no argument"] = function
   child.cmd("Fathom")
   E.wait_for(IN_REVIEW, "a review session", 15000)
   E.wait_ready("a.txt")
+end
+
+T["picker"]["should fetch every pr head in the background when it opens"] = function()
+  E.git(origin, "update-ref", "refs/pull/3/head", "refs/heads/main")
+  start()
+  child.lua([[vim.ui.select = function(items, opts, cb) _G.listed = items end]])
+  child.cmd("Fathom")
+  E.wait_for([[_G.listed ~= nil]], "the pr list")
+  local deadline = vim.uv.now() + 10000
+  while vim.fn.system({ "git", "-C", repo, "rev-parse", "--verify", "--quiet", "origin/pr/3" }) == "" and vim.uv.now() < deadline do
+    vim.uv.sleep(50)
+  end
+  eq(vim.trim(E.git(repo, "rev-parse", "origin/pr/3")), vim.trim(E.git(origin, "rev-parse", "main")))
+  eq(vim.trim(E.git(repo, "rev-parse", "origin/pr/7")), vim.trim(E.git(origin, "rev-parse", "feature")))
 end
 
 T["picker"]["should list a paused review with edits first"] = function()

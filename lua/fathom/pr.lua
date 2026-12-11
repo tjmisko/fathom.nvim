@@ -1,11 +1,23 @@
 -- Pull request reviews: pick a PR, review its branch in the checkout that has
 -- it, and submit the comments with gh.
+--
+-- Opening never waits on GitHub when there is a cache (rule 1): the diff is
+-- drawn from the local worktree and refs, and the fetch and the cache
+-- refresh run in the background. A PR never seen before waits only on git
+-- fetch.
 local M = {}
 
 local config = require("fathom.config")
 local storage = require("fathom.storage")
 local store = require("fathom.store")
 local focus = require("fathom.focus")
+local git = require("fathom.git")
+local github = require("fathom.github")
+local cache = require("fathom.core.cache")
+
+-- A fetch the open waits on gives up after this; background work too.
+M.FETCH_TIMEOUT_MS = 120000
+M.PULL_TIMEOUT_MS = 60000
 
 local function notify(msg, level)
   vim.notify(msg, level or vim.log.levels.INFO, { title = "fathom.nvim" })
@@ -29,6 +41,11 @@ end
 ---@field quit_after boolean :Fathom ran from the command line
 ---@field base string the ref the review compares against, e.g. origin/main
 ---@field windows integer[]|nil the review windows last seen, see review_windows
+---@field snapshot fathom.Cache|nil the PR as last read from GitHub; nil until a cache or refresh has it
+---@field pr_oid string the PR head commit the review opened on
+---@field pr_oid_remote string|nil a newer PR head found by the background fetch
+---@field refresh_error string|nil why the last refresh from GitHub failed
+---@field fetch_error string|nil why the background fetch failed
 
 ---@type FathomPrSession|nil
 M.session = nil
@@ -112,18 +129,47 @@ local function fail(msg)
 end
 
 ---@param fn fun()
-local function spawn(fn)
+---@param on_error fun(msg: string)|nil instead of a notification
+local function spawn(fn, on_error)
   coroutine.wrap(function()
     local ok, err = xpcall(fn, function(e)
       return type(e) == "table" and e or debug.traceback(e)
     end)
     if not ok then
       progress.stop()
-      notify(type(err) == "table" and err.review or tostring(err), vim.log.levels.ERROR)
+      local msg = type(err) == "table" and err.review or tostring(err)
+      if on_error then
+        on_error(msg)
+        return
+      end
+      notify(msg, vim.log.levels.ERROR)
     end
   end)()
 end
 M._spawn = spawn
+
+---Call `fn(..., callback)` from a coroutine and wait for the callback; returns
+---what the callback was given.
+---@param fn function
+---@return any ...
+local function await(fn, ...)
+  local co = coroutine.running()
+  local args = vim.F.pack_len(...)
+  local results, waiting = nil, false
+  args.n = args.n + 1
+  args[args.n] = function(...)
+    results = vim.F.pack_len(...)
+    if waiting then
+      coroutine.resume(co)
+    end
+  end
+  fn(vim.F.unpack_len(args))
+  if not results then
+    waiting = true
+    coroutine.yield()
+  end
+  return vim.F.unpack_len(results)
+end
 
 ---@return vim.SystemCompleted
 local function system(cmd, opts)
@@ -273,11 +319,12 @@ end
 
 ---Comments, reviewed files and your edits in a PR's state dir.
 ---@param state string
+---@param opts? { skip_edits: boolean } skip_edits: count no edits, without running git status
 ---@return { comments: integer, reviewed: integer, edits: integer }
-function M.counts(state)
+function M.counts(state, opts)
   local comments = read_json(state .. "/comments.json")
   local reviewed = read_json(state .. "/reviewed.json")
-  local worktree = read_line(state .. "/worktree")
+  local worktree = not (opts and opts.skip_edits) and read_line(state .. "/worktree") or nil
   -- comments.json maps each file to its list of comments.
   local comment_count = 0
   for _, file_comments in pairs(type(comments) == "table" and comments or {}) do
@@ -338,42 +385,182 @@ function M.agent_running(dir, proc, skip)
   return false
 end
 
----Path of the checkout that has `branch` checked out, if any.
----@param root string
----@param branch string
----@return string|nil
-local function checkout_of(root, branch)
-  local out = must({ "git", "-C", root, "worktree", "list", "--porcelain" })
-  local path
-  for line in (out .. "\n"):gmatch("(.-)\n") do
-    if line:sub(1, 9) == "worktree " then
-      path = line:sub(10)
-    elseif line == "branch refs/heads/" .. branch then
-      return path
-    end
+---@class FathomPrNames
+---@field head string the PR's head branch; "" when not known
+---@field base string the branch it merges into
+
+---Branch names from a cached snapshot; nil when it has none.
+---@param snapshot table|nil
+---@return FathomPrNames|nil
+local function names_of(snapshot)
+  if type(snapshot) ~= "table" or type(snapshot.base) ~= "string" or snapshot.base == "" then
+    return nil
   end
-  return nil
+  return { head = type(snapshot.head) == "string" and snapshot.head or "", base = snapshot.base }
 end
 
+---Refspecs for the one fetch an open makes: the PR head, the base branch,
+---and the head branch when the remote has it. The head branch is a glob, so
+---a fork's branch that is not on the remote matches nothing instead of
+---failing the fetch. Without names (first open, no cache): the PR head and
+---every branch, so the base and head can be found among them.
+---@param remote string
+---@param number integer
+---@param names FathomPrNames|nil
+---@return string[]
+function M.fetch_refspecs(remote, number, names)
+  local refspecs = { string.format("+refs/pull/%d/head:refs/remotes/%s/pr/%d", number, remote, number) }
+  if not names then
+    table.insert(refspecs, string.format("+refs/heads/*:refs/remotes/%s/*", remote))
+    return refspecs
+  end
+  table.insert(refspecs, string.format("+refs/heads/%s:refs/remotes/%s/%s", names.base, remote, names.base))
+  if names.head ~= "" and names.head ~= names.base then
+    table.insert(refspecs, string.format("+refs/heads/%s*:refs/remotes/%s/%s*", names.head, remote, names.head))
+  end
+  return refspecs
+end
+
+---The local PR head commit when both refs the diff needs exist; nil when
+---either is missing. In a coroutine.
 ---@param repo FathomPrRepo
----@param branch string
----@param base string ref to start a new branch at
----@return string path
-local function create_worktree(repo, branch, base)
-  local cmd = (config.get().pr or {}).worktree_cmd
-  if cmd then
-    local out = must(cmd(branch, base), { cwd = repo.root })
-    local lines = vim.split(out, "\n", { trimempty = true })
-    return lines[#lines] or fail("pr.worktree_cmd printed no path")
+---@param number integer
+---@param names FathomPrNames|nil
+---@return string|nil
+local function local_pr_oid(repo, number, names)
+  if not names then
+    return nil
   end
-  local path = vim.fs.dirname(repo.root) .. "/" .. vim.fs.basename(repo.root) .. "-" .. branch:gsub("/", "-")
-  local exists = system({ "git", "-C", repo.root, "show-ref", "--verify", "--quiet", "refs/heads/" .. branch }).code == 0
-  if exists then
-    must({ "git", "-C", repo.root, "worktree", "add", "--quiet", path, branch })
-  else
-    must({ "git", "-C", repo.root, "worktree", "add", "--quiet", "-b", branch, path, base })
+  local _, base_oid = await(git.rev_parse, repo.root, repo.remote .. "/" .. names.base)
+  if not base_oid then
+    return nil
   end
-  return path
+  local _, pr_oid = await(git.rev_parse, repo.root, repo.remote .. "/pr/" .. number)
+  return pr_oid
+end
+
+---Base and head without GitHub, after a fetch of every branch: the base is
+---the remote's default branch (else main or master); the head is a remote
+---branch at the PR's head commit, "" when none is (a fork). In a coroutine.
+---@param repo FathomPrRepo
+---@param number integer
+---@return FathomPrNames
+local function names_guess(repo, number)
+  local remote = repo.remote
+  local _, base = await(git.remote_default_branch, repo.root, remote)
+  if not base then
+    for _, candidate in ipairs({ "main", "master" }) do
+      local _, oid = await(git.rev_parse, repo.root, remote .. "/" .. candidate)
+      if oid then
+        base = candidate
+        break
+      end
+    end
+  end
+  base = base or "main"
+  local _, pr_oid = await(git.rev_parse, repo.root, remote .. "/pr/" .. number)
+  if not pr_oid then
+    return { head = "", base = base }
+  end
+  local _, branches = await(git.refs_pointing_at, repo.root, "refs/remotes/" .. remote .. "/", pr_oid)
+  for _, branch in ipairs(branches or {}) do
+    if branch ~= base and branch ~= "HEAD" and not branch:match("^pr/") then
+      return { head = branch, base = base }
+    end
+  end
+  return { head = "", base = base }
+end
+
+---The local branch a PR is reviewed on: its head branch, or pr-N when that
+---is not known.
+---@param number integer
+---@param names FathomPrNames
+---@return string
+local function review_branch(number, names)
+  return names.head ~= "" and names.head or ("pr-" .. number)
+end
+
+---The checkout of the PR's branch, created from the local PR ref when no
+---checkout has it. Worktrees are kept after a review, so a reopen finds the
+---same one. In a coroutine.
+---@param repo FathomPrRepo
+---@param number integer
+---@param names FathomPrNames
+---@return string worktree
+---@return string branch checked out there
+local function worktree_ensure(repo, number, names)
+  local branch = review_branch(number, names)
+  local candidates = { branch }
+  if branch ~= "pr-" .. number then
+    -- Opened before its head branch was known.
+    table.insert(candidates, "pr-" .. number)
+  end
+  for _, candidate in ipairs(candidates) do
+    local err, path = await(git.worktree_find_branch, repo.root, candidate)
+    if err then
+      fail(err)
+    end
+    if path then
+      return path, candidate
+    end
+  end
+  progress.set("Review #" .. number .. ": creating a worktree…")
+  local start = repo.remote .. "/pr/" .. number
+  local upstream = nil
+  if names.head ~= "" then
+    local _, upstream_oid = await(git.rev_parse, repo.root, repo.remote .. "/" .. names.head)
+    upstream = upstream_oid and (repo.remote .. "/" .. names.head) or nil
+  end
+  local worktree_cmd = (config.get().pr or {}).worktree_cmd
+  local err, path = await(git.worktree_create, repo.root, {
+    branch = branch,
+    start = start,
+    cmd = worktree_cmd and worktree_cmd(branch, start) or nil,
+    upstream = upstream,
+  })
+  if err then
+    fail(err)
+  end
+  return path, branch
+end
+
+---Number of changed files in a checkout, without blocking. In a coroutine.
+---@param dir string
+---@return integer
+local function edit_count_async(dir)
+  local result = system({ "git", "-C", dir, "status", "--porcelain" })
+  if result.code ~= 0 then
+    return 0
+  end
+  return #vim.split(vim.trim(result.stdout), "\n", { trimempty = true })
+end
+
+---@class FathomPrRefresh
+---@field done boolean
+---@field snapshot fathom.Cache|nil
+---@field err string|nil
+---@field on_done fun()|nil
+
+---Start reading the PR from GitHub into the cache. Never waited on by an
+---open; `on_done` runs when it lands.
+---@param repo FathomPrRepo
+---@param number integer
+---@return FathomPrRefresh
+local function refresh_start(repo, number)
+  local refresh = { done = false }
+  github.pull(repo.slug, number, { timeout = M.PULL_TIMEOUT_MS }, function(err, snapshot)
+    refresh.done = true
+    if err then
+      refresh.err = err
+    else
+      local stored = cache.cache_replace(repo.slug, number, snapshot)
+      refresh.snapshot = stored or snapshot
+    end
+    if refresh.on_done then
+      refresh.on_done()
+    end
+  end)
+  return refresh
 end
 
 ---Stash a checkout's uncommitted changes.
@@ -485,6 +672,12 @@ end
 ---@param repo FathomPrRepo
 ---@return integer|nil
 local function pick(repo)
+  -- Every PR head, in the background, so whichever is chosen opens from
+  -- local refs. Fetches into one repository queue, so an open's own fetch
+  -- runs after this one.
+  git.fetch(repo.root, repo.remote, {
+    string.format("+refs/pull/*/head:refs/remotes/%s/pr/*", repo.remote),
+  }, { timeout = M.FETCH_TIMEOUT_MS }, function() end)
   local root = M.state_root(repo.url)
   local cache = root .. "/prs.json"
   local cached = read_json(cache)
@@ -819,50 +1012,55 @@ end
 ---@param number integer
 ---@param opts { prompt_buf: integer|nil, quit_after: boolean }
 local function open_pr(repo, number, opts)
+  local remote = repo.remote
   local root = M.state_root(repo.url)
   local state = root .. "/pr-" .. number
-  local counts = M.counts(state)
-  -- A paused review resumes until it is abandoned on the finish screen.
-  if has_work(counts) then
-    notify("Resuming #" .. number .. ": " .. M.describe(counts))
-  end
-
   local label = "Review #" .. number .. ": "
-  progress.set(label .. "reading the pull request…")
-  local pr = vim.json.decode(must({
-    "gh", "pr", "view", tostring(number), "-R", repo.slug, "--json", "title,body,baseRefName,headRefName",
-  }, { cwd = repo.root }))
-  local head, base, remote = pr.headRefName, pr.baseRefName, repo.remote
 
-  progress.set(label .. "fetching…")
-  must({
-    "git", "-C", repo.root, "fetch", "--quiet", remote,
-    string.format("+refs/pull/%d/head:refs/remotes/%s/pr/%d", number, remote, number),
-    string.format("+refs/heads/%s:refs/remotes/%s/%s", base, remote, base),
-  })
-  -- Only branches on the remote itself; a fork's branch isn't there.
-  local has_head = system({
-    "git", "-C", repo.root, "fetch", "--quiet", remote, string.format("+refs/heads/%s:refs/remotes/%s/%s", head, remote, head),
-  }).code == 0
+  -- GitHub first, in the background; nothing below waits on it.
+  local refresh = refresh_start(repo, number)
+  local cached = cache.cache_read(repo.slug, number)
+  local names = names_of(cached)
 
-  progress.set(label .. "finding the checkout…")
-  local worktree = checkout_of(repo.root, head)
-  if not worktree then
-    progress.set(label .. "creating a worktree…")
-    worktree = create_worktree(repo, head, remote .. "/pr/" .. number)
-    if has_head then
-      system({ "git", "-C", worktree, "branch", "--quiet", "--set-upstream-to=" .. remote .. "/" .. head })
+  -- With a cache and the refs it names, draw now and fetch behind. Else
+  -- (first open, or refs gone) wait on the one fetch, never on gh.
+  local pr_oid = local_pr_oid(repo, number, names)
+  local fetch = nil
+  if not pr_oid then
+    progress.set(label .. "fetching…")
+    local err = await(git.fetch, repo.root, remote, M.fetch_refspecs(remote, number, names), { timeout = M.FETCH_TIMEOUT_MS })
+    if err then
+      fail(err)
     end
+    -- Use GitHub's names if the refresh already landed; never wait for it.
+    names = names or names_of(refresh.snapshot) or names_guess(repo, number)
+    pr_oid = local_pr_oid(repo, number, names)
+    if not pr_oid then
+      fail(string.format("No %s/pr/%d and %s/%s after fetching", remote, number, remote, names.base))
+    end
+  else
+    fetch = M._fetch_behind_start(repo, number, names)
   end
+  ---@cast names FathomPrNames
+
+  local worktree, head = worktree_ensure(repo, number, names)
   if vim.fn.isdirectory(worktree) == 0 then
     fail("No checkout for " .. head)
   end
   if M.agent_running(worktree) then
     fail("A Claude session is still running in " .. worktree .. "; stop it first")
   end
+  local edits = edit_count_async(worktree)
+  local resuming = read_line(state .. "/worktree") ~= nil
   -- On first open, changes already there would get mixed into yours.
-  if not read_line(state .. "/worktree") and M.edit_count(worktree) > 0 then
+  if not resuming and edits > 0 then
     fail(worktree .. " has uncommitted changes; commit or stash them first")
+  end
+  -- A paused review resumes until it is abandoned on the finish screen.
+  local counts = M.counts(state, { skip_edits = true })
+  counts.edits = resuming and edits or 0
+  if has_work(counts) then
+    notify("Resuming #" .. number .. ": " .. M.describe(counts))
   end
   local ahead_behind = must({ "git", "-C", worktree, "rev-list", "--left-right", "--count", remote .. "/pr/" .. number .. "...HEAD" })
   local behind, ahead = ahead_behind:match("(%d+)%s+(%d+)")
@@ -874,32 +1072,197 @@ local function open_pr(repo, number, opts)
   vim.fn.writefile({ worktree }, state .. "/worktree")
   progress.stop()
 
+  local snapshot = refresh.snapshot or cached
   storage.set_dir(state)
-  focus.set(focus.parse_body(pr.body))
+  focus.set(focus.parse_body(snapshot and snapshot.body or ""))
   store.reset()
   require("fathom.reviewed").reset()
 
-  local tab = open_review_tab(worktree, head, remote .. "/" .. base)
+  local tab = open_review_tab(worktree, head, remote .. "/" .. names.base)
   if not tab then
     reset_review_state()
     fail("The review of #" .. number .. " did not open")
   end
 
   map_enter()
-  M.session = {
+  local session = {
     number = number,
     repo = repo,
-    title = pr.title or "",
+    title = snapshot and snapshot.title or "",
     head = head,
     state = state,
     worktree = worktree,
     tab = tab,
     prompt_buf = opts.prompt_buf,
     quit_after = opts.quit_after,
-    base = remote .. "/" .. base,
+    base = remote .. "/" .. names.base,
+    snapshot = snapshot,
+    pr_oid = pr_oid,
   }
-  M.review_windows(M.session)
+  M.session = session
+  M.review_windows(session)
+  -- Background work that landed while the diff opened applies now; the rest
+  -- applies when it lands.
+  refresh.on_done = function()
+    M._refresh_apply(session, refresh)
+  end
+  if refresh.done then
+    M._refresh_apply(session, refresh)
+  end
+  if fetch then
+    fetch.on_done = function()
+      M._fetch_apply(session, fetch)
+    end
+    if fetch.done then
+      M._fetch_apply(session, fetch)
+    end
+  end
   return true
+end
+
+---@class FathomPrFetch
+---@field done boolean
+---@field err string|nil
+---@field oid string|nil the PR head after the fetch
+---@field on_done fun()|nil
+
+---The open's fetch, behind a review drawn from local refs. Never waited on;
+---`on_done` runs when it lands.
+---@param repo FathomPrRepo
+---@param number integer
+---@param names FathomPrNames
+---@return FathomPrFetch
+function M._fetch_behind_start(repo, number, names)
+  local fetch = { done = false }
+  local function land()
+    fetch.done = true
+    if fetch.on_done then
+      fetch.on_done()
+    end
+  end
+  local refspecs = M.fetch_refspecs(repo.remote, number, names)
+  git.fetch(repo.root, repo.remote, refspecs, { timeout = M.FETCH_TIMEOUT_MS }, function(err)
+    if err then
+      fetch.err = err
+      land()
+      return
+    end
+    git.rev_parse(repo.root, repo.remote .. "/pr/" .. number, function(_, oid)
+      fetch.oid = oid
+      land()
+    end)
+  end)
+  return fetch
+end
+
+---Bring a session up to date with a background fetch that landed: a new PR
+---head is announced; the review stays on the commit it opened on.
+---@param session FathomPrSession
+---@param fetch FathomPrFetch
+function M._fetch_apply(session, fetch)
+  if M.session ~= session then
+    return
+  end
+  if fetch.err then
+    session.fetch_error = fetch.err
+    return
+  end
+  if not fetch.oid or fetch.oid == session.pr_oid then
+    return
+  end
+  session.pr_oid_remote = fetch.oid
+  notify(string.format(
+    "#%d has new commits on GitHub (%s); this review stays on %s",
+    session.number,
+    fetch.oid:sub(1, 7),
+    session.pr_oid:sub(1, 7)
+  ))
+end
+
+---Bring a session up to date with a refresh that landed: title and body from
+---the new snapshot. A base other than the one the diff was drawn against
+---(guessed on a first open) reopens the diff against the right one.
+---@param session FathomPrSession
+---@param refresh FathomPrRefresh
+function M._refresh_apply(session, refresh)
+  if M.session ~= session then
+    return
+  end
+  if refresh.err then
+    session.refresh_error = refresh.err
+    if not session.snapshot then
+      notify(string.format("Could not read #%d from GitHub: %s", session.number, refresh.err), vim.log.levels.WARN)
+    end
+    return
+  end
+  local previous = session.snapshot
+  local snapshot = refresh.snapshot
+  session.snapshot = snapshot
+  session.refresh_error = nil
+  session.title = snapshot.title
+  if not previous or previous.body ~= snapshot.body then
+    -- Applies to the file panel from its next attach (the next open or
+    -- :Fathom view reset).
+    focus.set(focus.parse_body(snapshot.body))
+  end
+  local repo = session.repo
+  local base = repo.remote .. "/" .. snapshot.base
+  if snapshot.base == "" or base == session.base then
+    return
+  end
+  notify(string.format("#%d merges into %s; showing the diff against it", session.number, snapshot.base))
+  session.base = base
+  local refspec = string.format("+refs/heads/%s:refs/remotes/%s/%s", snapshot.base, repo.remote, snapshot.base)
+  git.fetch(repo.root, repo.remote, { refspec }, { timeout = M.FETCH_TIMEOUT_MS }, function(err)
+    if M.session ~= session then
+      return
+    end
+    if err then
+      notify("Could not fetch " .. snapshot.base .. ": " .. err, vim.log.levels.WARN)
+      return
+    end
+    M.reset_view()
+  end)
+end
+
+---Fetch, find or create the worktree, and refresh the cache for a PR,
+---without drawing anything (`fathom prefetch`, headless). Unlike an open it
+---waits for GitHub, so the worktree gets the real branch name.
+---@param arg string `18`, `#18` or `owner/repo#18`
+---@param callback fun(err: string|nil, result: { worktree: string, branch: string, cache_error: string|nil }|nil)
+function M.prefetch(arg, callback)
+  local spec, spec_err = M.parse_spec(arg)
+  if not spec then
+    vim.schedule(function()
+      callback(spec_err or "prefetch needs a pull request")
+    end)
+    return
+  end
+  spawn(function()
+    local repo = resolve_repo(spec.slug)
+    local refresh = refresh_start(repo, spec.number)
+    if not refresh.done then
+      local co = coroutine.running()
+      refresh.on_done = function()
+        coroutine.resume(co)
+      end
+      coroutine.yield()
+    end
+    local names = names_of(refresh.snapshot) or names_of(cache.cache_read(repo.slug, spec.number))
+    local err = await(git.fetch, repo.root, repo.remote, M.fetch_refspecs(repo.remote, spec.number, names), { timeout = M.FETCH_TIMEOUT_MS })
+    if err then
+      fail(err)
+    end
+    names = names or names_guess(repo, spec.number)
+    if not local_pr_oid(repo, spec.number, names) then
+      fail(string.format("No %s/pr/%d and %s/%s after fetching", repo.remote, spec.number, repo.remote, names.base))
+    end
+    local worktree, branch = worktree_ensure(repo, spec.number, names)
+    progress.stop()
+    callback(nil, { worktree = worktree, branch = branch, cache_error = refresh.err })
+  end, function(msg)
+    callback(msg)
+  end)
 end
 
 ---The buffer :Fathom was called from, when it is a file: "Send to Claude"

@@ -40,6 +40,31 @@ T["slug_of"]["should read owner/name from each remote form"] = function()
   eq(pr.slug_of("ssh://git@github.com/owner/name.git"), "owner/name")
 end
 
+T["fetch_refspecs"] = MiniTest.new_set()
+
+T["fetch_refspecs"]["should fetch the pr head, the base and a glob of the head branch when names are known"] = function()
+  eq(pr.fetch_refspecs("origin", 18, { head = "feat/x", base = "main" }), {
+    "+refs/pull/18/head:refs/remotes/origin/pr/18",
+    "+refs/heads/main:refs/remotes/origin/main",
+    "+refs/heads/feat/x*:refs/remotes/origin/feat/x*",
+  })
+end
+
+T["fetch_refspecs"]["should fetch the pr head and every branch when names are not known"] = function()
+  eq(pr.fetch_refspecs("upstream", 3, nil), {
+    "+refs/pull/3/head:refs/remotes/upstream/pr/3",
+    "+refs/heads/*:refs/remotes/upstream/*",
+  })
+end
+
+T["fetch_refspecs"]["should skip the head branch when it is unknown or the base itself"] = function()
+  eq(pr.fetch_refspecs("origin", 1, { head = "", base = "main" }), {
+    "+refs/pull/1/head:refs/remotes/origin/pr/1",
+    "+refs/heads/main:refs/remotes/origin/main",
+  })
+  eq(#pr.fetch_refspecs("origin", 1, { head = "main", base = "main" }), 2)
+end
+
 T["state_root"] = MiniTest.new_set()
 
 T["state_root"]["should name the dir after the remote url like the review script did"] = function()
