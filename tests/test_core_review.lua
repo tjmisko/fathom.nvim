@@ -374,6 +374,143 @@ T["unpushed"]["should refuse bad input"] = function()
   eq(assert(review.review_unpushed_plan(r, "not a diff", "P")).body_count, 0)
 end
 
+T["submit plan"] = MiniTest.new_set()
+
+-- `git diff base...A`: a.lua changed around lines 2-4 and 20-21 (two hunks),
+-- old.lua lost a line, b.lua is new.
+local DIFF_PR = table.concat({
+  "diff --git a/a.lua b/a.lua",
+  "--- a/a.lua",
+  "+++ b/a.lua",
+  "@@ -1,4 +1,4 @@",
+  " l1",
+  "-l2",
+  "+L2",
+  " l3",
+  " l4",
+  "@@ -20,2 +20,3 @@",
+  " l20",
+  "+new",
+  " l21",
+  "diff --git a/old.lua b/old.lua",
+  "--- a/old.lua",
+  "+++ b/old.lua",
+  "@@ -5,3 +5,2 @@",
+  " k5",
+  "-k6",
+  " k7",
+  "diff --git a/b.lua b/b.lua",
+  "new file mode 100644",
+  "--- /dev/null",
+  "+++ b/b.lua",
+  "@@ -0,0 +1,2 @@",
+  "+b1",
+  "+b2",
+  "",
+}, "\n")
+
+T["submit plan"]["should make line threads for lines inside a hunk, single and multi-line"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "one", anchor = line_anchor(2) })
+  review.review_draft_add(r, { type = "issue", body = "range", anchor = line_anchor(2, 4) })
+  review.review_draft_add(r, { body = "old side", anchor = { path = "old.lua", side = "LEFT", line = 6 } })
+  local plan = assert(review.review_submit_plan(r, DIFF_PR))
+  eq(plan.commit, "A")
+  eq(plan.event, "COMMENT")
+  eq(plan.threads, {
+    { key = "d1", path = "a.lua", line = 2, side = "RIGHT", body = "one" },
+    { key = "d2", path = "a.lua", line = 4, side = "RIGHT", start_line = 2, start_side = "RIGHT", body = "**[ISSUE]** range" },
+    { key = "d3", path = "old.lua", line = 6, side = "LEFT", body = "old side" },
+  })
+  eq(plan.files, {})
+  eq(plan.body, "")
+end
+
+T["submit plan"]["should make a FILE thread for a line outside the diff, a range across hunks, and a file draft"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "far away", anchor = line_anchor(10) })
+  review.review_draft_add(r, { body = "across", anchor = line_anchor(3, 21) })
+  review.review_draft_add(r, { body = "whole file", anchor = { path = "b.lua" } })
+  local plan = assert(review.review_submit_plan(r, DIFF_PR))
+  eq(plan.threads, {})
+  eq(plan.files, {
+    { key = "d1", path = "a.lua", body = "`a.lua:10` far away" },
+    { key = "d2", path = "a.lua", body = "`a.lua:3-21` across" },
+    { key = "d3", path = "b.lua", body = "whole file" },
+  })
+end
+
+T["submit plan"]["should append drafts on files outside the diff to the body as path:line"] = function()
+  local r = pr_review()
+  review.review_body_set(r, "Overall fine.\n")
+  review.review_draft_add(r, { type = "question", body = "why this?\nsecond line", anchor = { path = "c.lua", side = "LEFT", line = 7 } })
+  review.review_draft_add(r, { body = "file only", anchor = { path = "c.lua" } })
+  local plan = assert(review.review_submit_plan(r, DIFF_PR))
+  eq(plan.in_body, { "d1", "d2" })
+  eq(plan.body, table.concat({
+    "Overall fine.",
+    "",
+    "- **[QUESTION]** `c.lua:~7` - why this?",
+    "  second line",
+    "- **[NOTE]** `c.lua` - file only",
+  }, "\n"))
+end
+
+T["submit plan"]["should send replies to their thread whatever their anchor"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "agreed", reply_to = "PRRT_9" })
+  review.review_draft_add(r, { body = "anchored reply", reply_to = "PRRT_8", anchor = { path = "nowhere.lua" } })
+  local plan = assert(review.review_submit_plan(r, DIFF_PR))
+  eq(plan.replies, {
+    { key = "d1", thread_id = "PRRT_9", body = "agreed" },
+    { key = "d2", thread_id = "PRRT_8", body = "anchored reply" },
+  })
+  eq(plan.body, "")
+end
+
+T["submit plan"]["should map decisions to GitHub's events"] = function()
+  local r = pr_review()
+  review.review_body_set(r, "x")
+  for decision, event in pairs({ comment = "COMMENT", changes = "REQUEST_CHANGES", approve = "APPROVE" }) do
+    review.review_decision_set(r, decision)
+    eq(assert(review.review_submit_plan(r, "")).event, event)
+  end
+end
+
+T["submit plan"]["should never send a line outside the diff inline, even when the diff is empty or not a diff"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "x", anchor = line_anchor(2) })
+  for _, diff in ipairs({ "", "not a diff", {} }) do
+    local plan = assert(review.review_submit_plan(r, diff))
+    eq(plan.threads, {})
+    eq(plan.files, {})
+    eq(plan.in_body, { "d1" })
+  end
+end
+
+T["submit plan"]["should carry drafts to the pr head and send unpushed-only lines to the body"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "on l3", anchor = line_anchor(5) })
+  review.review_draft_add(r, { body = "on NEW1", anchor = line_anchor(3) })
+  local unpushed = assert(review.review_unpushed_plan(r, DIFF_A_P, "P"))
+  -- The PR's diff at P touches a.lua lines 1-4.
+  local plan = assert(review.review_submit_plan(r, DIFF_PR, unpushed))
+  eq(plan.commit, "P")
+  eq(plan.threads, { { key = "d1", path = "a.lua", line = 3, side = "RIGHT", body = "on l3" } })
+  eq(plan.in_body, { "d2" })
+  eq(plan.body, "- **[NOTE]** `a.lua:3` - on NEW1")
+end
+
+T["submit plan"]["should refuse bad input"] = function()
+  eq(review.review_submit_plan(nil, ""), nil)
+  local r = pr_review()
+  r.decision = "merge"
+  expect_match(select(2, review.review_submit_plan(r, "")), "decision")
+  r.decision = "comment"
+  r.commit = ""
+  expect_match(select(2, review.review_submit_plan(r, "")), "commit")
+end
+
 T["submission"] = MiniTest.new_set()
 
 T["submission"]["should record submitting before the request and done after"] = function()
@@ -396,7 +533,7 @@ T["submission"]["should refuse a second begin when one is recorded"] = function(
   expect_match(select(2, review.review_submission_begin(r)), "already done")
 end
 
-T["submission"]["should freeze drafts, body and decision while a submit is recorded"] = function()
+T["submission"]["should freeze drafts while a submit is recorded"] = function()
   local r = pr_review()
   review.review_draft_add(r, { body = "x", anchor = line_anchor(1) })
   review.review_submission_begin(r)
@@ -404,11 +541,21 @@ T["submission"]["should freeze drafts, body and decision while a submit is recor
   expect_match(select(2, review.review_draft_edit(r, "d1", { body = "z" })), "frozen")
   expect_match(select(2, review.review_draft_delete(r, "d1")), "frozen")
   expect_match(select(2, review.review_draft_move(r, "d1", line_anchor(5))), "frozen")
-  expect_match(select(2, review.review_body_set(r, "b")), "frozen")
-  expect_match(select(2, review.review_decision_set(r, "approve")), "frozen")
   expect_match(select(2, review.review_carry(r, "B", "")), "frozen")
   eq(#r.drafts, 1)
   eq(r.drafts[1].body, "x")
+end
+
+T["submission"]["should let the body and decision change while a submit is interrupted, not after it is done"] = function()
+  local r = pr_review()
+  review.review_submission_begin(r)
+  -- An approve GitHub refused can become a comment: only the last request sends them.
+  eq(review.review_body_set(r, "b"), true)
+  eq(review.review_decision_set(r, "approve"), true)
+  review.review_submission_finish(r, "PRR_1")
+  expect_match(select(2, review.review_body_set(r, "c")), "frozen")
+  expect_match(select(2, review.review_decision_set(r, "comment")), "frozen")
+  eq({ r.body, r.decision }, { "b", "approve" })
 end
 
 T["submission"]["should refuse to begin while a draft is outdated"] = function()

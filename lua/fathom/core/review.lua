@@ -8,7 +8,7 @@
 --      the review to a new commit carries each draft or marks it outdated.
 --   5. A submit happens at most once. The submission record is set to
 --      "submitting" (and saved) before any request; drafts are frozen while
---      it is set.
+--      it is set (the body and decision until it is done).
 
 local anchor = require("fathom.core.anchor")
 local storage = require("fathom.core.storage")
@@ -331,13 +331,26 @@ function M.review_draft_move(review, id, new_anchor, now)
   return draft
 end
 
+-- The body and decision go out only with the last request of a submit, so
+-- they may change while a submit is interrupted (an approve GitHub refused can
+-- become a comment); once it is done they are frozen like the drafts.
+---@param review fathom.Review
+---@return boolean|nil ok
+---@return string|nil err
+local function review_verdict_mutable(review)
+  if review.submission and review.submission.state == "done" then
+    return nil, "the review was submitted; it is frozen"
+  end
+  return true
+end
+
 ---@param review fathom.Review
 ---@param body string
 ---@param now integer|nil
 ---@return boolean|nil ok
 ---@return string|nil err
 function M.review_body_set(review, body, now)
-  local mutable, mutable_err = review_mutable(review)
+  local mutable, mutable_err = review_verdict_mutable(review)
   if not mutable then
     return nil, mutable_err
   end
@@ -355,7 +368,7 @@ end
 ---@return boolean|nil ok
 ---@return string|nil err
 function M.review_decision_set(review, decision, now)
-  local mutable, mutable_err = review_mutable(review)
+  local mutable, mutable_err = review_verdict_mutable(review)
   if not mutable then
     return nil, mutable_err
   end
@@ -457,6 +470,152 @@ function M.review_unpushed_plan(review, diff, pr_head)
     table.insert(plan.placements, placement)
     plan.by_id[draft.id] = placement
   end
+  return plan
+end
+
+-- GitHub's review events, by decision.
+M.EVENTS = { comment = "COMMENT", changes = "REQUEST_CHANGES", approve = "APPROVE" }
+
+---@class fathom.SubmitThread
+---@field key string the draft id
+---@field path string
+---@field line integer|nil last line; nil for a file-level thread
+---@field side "LEFT"|"RIGHT"|nil
+---@field start_line integer|nil first line, for a multi-line thread
+---@field start_side "LEFT"|"RIGHT"|nil
+---@field body string
+
+---@class fathom.SubmitReply
+---@field key string the draft id
+---@field thread_id string
+---@field body string
+
+---@class fathom.SubmitPlan
+---@field commit string the commit GitHub gets as commitOID
+---@field event "COMMENT"|"REQUEST_CHANGES"|"APPROVE"
+---@field body string the review body, with the drafts GitHub cannot place appended
+---@field threads fathom.SubmitThread[] line threads, created with the review
+---@field files fathom.SubmitThread[] file-level threads (subjectType FILE)
+---@field replies fathom.SubmitReply[] replies to existing threads
+---@field in_body string[] ids of the drafts appended to the body
+
+---"a.lua:12", "a.lua:~3-5" (~ is the old side), or the path alone.
+---@param anchor fathom.Anchor
+---@return string
+local function anchor_location(anchor)
+  if not anchor.line then
+    return anchor.path
+  end
+  local old = anchor.side == "LEFT" and "~" or ""
+  if anchor.line_end and anchor.line_end ~= anchor.line then
+    return string.format("%s:%s%d-%s%d", anchor.path, old, anchor.line, old, anchor.line_end)
+  end
+  return string.format("%s:%s%d", anchor.path, old, anchor.line)
+end
+
+---A draft's text as GitHub shows it: a note as written, other types behind
+---their label, e.g. "**[ISSUE]** text".
+---@param draft fathom.Draft
+---@return string
+local function draft_text(draft)
+  local text = vim.trim(draft.body or "")
+  if draft.type == "note" then
+    return text
+  end
+  return string.format("**[%s]** %s", draft.type:upper(), text)
+end
+
+---A draft appended to the review body: "- **[ISSUE]** `a.lua:4` - text",
+---later lines indented under it.
+---@param draft fathom.Draft
+---@param anchor fathom.Anchor
+---@return string
+local function body_entry(draft, anchor)
+  local lines = vim.split(vim.trim(draft.body or ""), "\n", { plain = true })
+  local label = string.format("**[%s]** ", draft.type:upper())
+  local out = { string.format("- %s`%s` - %s", label, anchor_location(anchor), lines[1] or "") }
+  for i = 2, #lines do
+    local line = lines[i]:gsub("%s+$", "")
+    table.insert(out, line == "" and "" or ("  " .. line))
+  end
+  return table.concat(out, "\n")
+end
+
+---Where every draft goes on GitHub (submit step 1), checked locally against
+---the PR's diff at the commit submitted against: a line inside a hunk becomes
+---a line thread; a line outside the diff, or a file-level draft, a FILE
+---thread on its file; a file outside the diff an entry in the review body as
+---`path:line`. With `unpushed` (step 0), drafts are first carried to the PR
+---head, and those whose lines exist only in unpushed commits go to the body.
+---Replies go to their thread. Does not change the review.
+---@param review fathom.Review
+---@param pr_diff string|fathom.DiffFile[] `git diff base...commit` for the commit submitted against
+---@param unpushed fathom.UnpushedPlan|nil
+---@return fathom.SubmitPlan|nil
+---@return string|nil err
+function M.review_submit_plan(review, pr_diff, unpushed)
+  if type(review) ~= "table" or type(review.drafts) ~= "table" then
+    return nil, "no review"
+  end
+  local event = M.EVENTS[review.decision]
+  if not event then
+    return nil, "decision must be comment, changes or approve"
+  end
+  local commit = unpushed and unpushed.commit or review.commit
+  if not string_nonempty(commit) then
+    return nil, "no commit to submit against"
+  end
+  local files = type(pr_diff) == "table" and pr_diff or anchor.diff_parse(pr_diff)
+  ---@type fathom.SubmitPlan
+  local plan = { commit = commit, event = event, body = "", threads = {}, files = {}, replies = {}, in_body = {} }
+  local entries = {}
+  for _, draft in ipairs(review.drafts) do
+    local placement = unpushed and unpushed.by_id[draft.id] or nil
+    local draft_anchor = placement and placement.anchor or draft.anchor
+    if string_nonempty(draft.reply_to) then
+      table.insert(plan.replies, { key = draft.id, thread_id = draft.reply_to, body = draft_text(draft) })
+    elseif not draft.anchor then
+      -- Neither a reply nor anchored: a damaged draft; keep its words.
+      table.insert(entries, "- " .. draft_text(draft))
+      table.insert(plan.in_body, draft.id)
+    elseif placement and placement.kind == "body" then
+      table.insert(entries, body_entry(draft, draft.anchor))
+      table.insert(plan.in_body, draft.id)
+    else
+      local kind = anchor.anchor_classify(files, draft_anchor)
+      if kind == "line" then
+        local first, last = draft_anchor.line, draft_anchor.line_end or draft_anchor.line
+        table.insert(plan.threads, {
+          key = draft.id,
+          path = draft_anchor.path,
+          line = last,
+          side = draft_anchor.side or "RIGHT",
+          start_line = last ~= first and first or nil,
+          start_side = last ~= first and (draft_anchor.side or "RIGHT") or nil,
+          body = draft_text(draft),
+        })
+      elseif kind == "file" then
+        local text = draft_text(draft)
+        if draft_anchor.line then
+          -- The line is outside the diff; say which it was.
+          text = string.format("`%s` %s", anchor_location(draft_anchor), text)
+        end
+        table.insert(plan.files, { key = draft.id, path = draft_anchor.path, body = text })
+      else
+        table.insert(entries, body_entry(draft, draft_anchor))
+        table.insert(plan.in_body, draft.id)
+      end
+    end
+  end
+  local parts = {}
+  local body = vim.trim(review.body or "")
+  if body ~= "" then
+    table.insert(parts, body)
+  end
+  if #entries > 0 then
+    table.insert(parts, table.concat(entries, "\n"))
+  end
+  plan.body = table.concat(parts, "\n\n")
   return plan
 end
 
