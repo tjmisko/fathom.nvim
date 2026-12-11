@@ -148,6 +148,30 @@ T["#38 closing the review restores modifiable on the working-tree buffer"] = fun
   eq(child.lua_get([[vim.bo.readonly]]), false)
 end
 
+T["should focus a read-only modified pane when git shows the first file late"] = function()
+  -- Under load, git answers after fathom's first focus. codediff then puts the
+  -- cursor back in the file panel, where it was when the file began loading,
+  -- and registers the file's buffers after fathom set up the placeholders.
+  local bin = E.tempdir()
+  vim.fn.writefile({
+    "#!/bin/sh",
+    'if [ "$1" = show ]; then sleep 0.8; fi',
+    'exec "' .. vim.fn.exepath("git") .. '" "$@"',
+  }, bin .. "/git")
+  vim.fn.setfperm(bin .. "/git", "rwxr-xr-x")
+  local path = vim.env.PATH
+  vim.env.PATH = bin .. ":" .. path
+  local ok, err = pcall(E.restart, repo)
+  vim.env.PATH = path
+  if not ok then
+    error(err)
+  end
+  open_review()
+  eq(child.lua_get([[vim.api.nvim_get_current_win() == select(2, require("codediff.ui.lifecycle").get_windows(vim.api.nvim_get_current_tabpage()))]]), true)
+  eq(child.lua_get([[vim.bo[select(2, require("codediff.ui.lifecycle").get_buffers(vim.api.nvim_get_current_tabpage()))].modifiable]]), false)
+  vim.fn.delete(bin, "rf")
+end
+
 T["should show no key hints in the popup titles when a submit key is configured"] = function()
   child.lua([[require("fathom.config").setup({ keymaps = { popup_submit = "<C-CR>" } })]])
   open_review()

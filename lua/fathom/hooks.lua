@@ -420,10 +420,50 @@ function M.on_session_created(tabpage)
   -- then steals the cursor from users who moved to the explorer.
   if not focused_tabpages[tabpage] then
     focused_tabpages[tabpage] = true
-    vim.defer_fn(function()
+    M.when_first_drawn(tabpage, function()
+      -- When git answers late, the first file's buffers are registered after
+      -- the setup above ran on the placeholders: set them up now.
+      if current_tabpage == tabpage then
+        M.on_file_changed(tabpage)
+        require("fathom.keymaps").setup_keymaps(tabpage)
+      end
       M._focus_modified_pane(lifecycle, tabpage)
-    end, 150)
+    end)
   end
+end
+
+M.FIRST_DRAW_DELAY_MS = 150
+M.FIRST_DRAW_POLL_MS = 25
+M.FIRST_DRAW_TIMEOUT_MS = 10000
+
+---Run `fn` once codediff has drawn the tab's first file: its diff is stored
+---and no file is loading. codediff puts the cursor back in the window that
+---was current when a file began loading (the file panel, on open), so focus
+---given before the first file is drawn is taken back once git answers, which
+---under load is well after a fixed delay. Gives up waiting (and runs `fn`)
+---after FIRST_DRAW_TIMEOUT_MS, e.g. when there is no file to draw; does not
+---run once the tab's diff is gone.
+---@param tabpage number
+---@param fn fun()
+function M.when_first_drawn(tabpage, fn)
+  local lifecycle = get_lifecycle()
+  if not lifecycle then
+    return
+  end
+  local deadline = vim.uv.now() + M.FIRST_DRAW_TIMEOUT_MS
+  local function check()
+    local sess = lifecycle.get_session(tabpage)
+    if not sess then
+      return
+    end
+    local loading = type(sess.refresh) == "table" and sess.refresh.loading == true
+    if (sess.stored_diff_result ~= nil and not loading) or vim.uv.now() > deadline then
+      fn()
+      return
+    end
+    vim.defer_fn(check, M.FIRST_DRAW_POLL_MS)
+  end
+  vim.defer_fn(check, M.FIRST_DRAW_DELAY_MS)
 end
 
 function M._focus_modified_pane(lifecycle, tabpage)
