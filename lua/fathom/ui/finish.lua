@@ -17,6 +17,7 @@ local core_review = require("fathom.core.review")
 M.WIDTH = 84
 M.CLOSE_DELAY_MS = 600
 M.SNIPPET_LINES_MAX = 20
+M.ISSUE_TITLE_MAX = 120
 
 local PAD = 2
 local TYPE_COL = 12 -- type column width
@@ -75,6 +76,17 @@ M.DESTINATIONS = {
 ---@field prompt_written boolean the export is in the prompt; quit after the round
 ---@field unpushed fathom.FinishUnpushed|nil the review's commit has commits the PR head on GitHub does not
 ---@field refused table<string, string>|nil drafts GitHub refused on the last try, by id, with its reason
+---@field issues table<string, fathom.FinishIssueStatus> drafts being made into an issue, or that failed to, by id
+---@field issued fathom.FinishIssued[] drafts that became issues; no longer in the review
+
+---@class fathom.FinishIssueStatus
+---@field status "posting"|"failed"
+---@field error string|nil
+
+---@class fathom.FinishIssued
+---@field draft fathom.Draft the draft as it was
+---@field number integer
+---@field url string
 
 ---@class fathom.FinishUnpushed
 ---@field count integer commits on the review's commit that the PR head does not have
@@ -106,6 +118,8 @@ function M.state_new(opts)
     sending = nil,
     failed = nil,
     prompt_written = false,
+    issues = {},
+    issued = {},
   }
 end
 
@@ -197,6 +211,9 @@ function M.state_blocker(state)
   local destinations = M.state_destinations(state)
   if #destinations == 0 then
     return state.has_prompt and "Choose where it goes: p, g or y" or "Choose where it goes: g or y"
+  end
+  if M.state_issue_busy(state) then
+    return "Creating an issue; wait for GitHub to answer"
   end
   local outdated = M.state_outdated_count(state)
   if state.send.github and outdated > 0 then
@@ -506,6 +523,9 @@ function M.state_archive_blocker(state)
   if state.sending then
     return "sending"
   end
+  if M.state_issue_busy(state) then
+    return "Creating an issue; wait for GitHub to answer"
+  end
   if M.state_submit_interrupted(state) then
     return "A submit to GitHub was interrupted: resume it (Enter) or finish it on GitHub before archiving"
   end
@@ -532,6 +552,132 @@ function M.state_submit_failed(state, failure)
     core_review.review_submission_clear(state.review)
   end
   return true
+end
+
+-- Issues from drafts --------------------------------------------------------------
+
+---Is a draft being made into an issue right now?
+---@param state fathom.FinishState
+---@return boolean
+function M.state_issue_busy(state)
+  for _, issue in pairs(state.issues or {}) do
+    if issue.status == "posting" then
+      return true
+    end
+  end
+  return false
+end
+
+---Start making a draft into an issue (I). Refused while sending, while a
+---submit is recorded (drafts are frozen), and while this draft is already
+---on its way.
+---@param state fathom.FinishState
+---@param id string
+---@return fathom.Draft|nil
+---@return string|nil err
+function M.state_issue_begin(state, id)
+  if state.sending then
+    return nil, "sending"
+  end
+  if state.review.submission then
+    return nil, "the review is being submitted; drafts are frozen"
+  end
+  local draft = core_review.review_draft_find(state.review, id)
+  if not draft then
+    return nil, "no draft " .. tostring(id)
+  end
+  state.issues = state.issues or {}
+  local issue = state.issues[id]
+  if issue and issue.status == "posting" then
+    return nil, "already creating an issue from this draft"
+  end
+  state.issues[id] = { status = "posting" }
+  return draft
+end
+
+---Record what GitHub said to an issue. On success the draft leaves the review
+---and is listed as the issue; on failure it stays, marked, for another try.
+---@param state fathom.FinishState
+---@param id string
+---@param err string|nil
+---@param issue fathom.CreatedIssue|nil
+---@return fathom.Draft|nil draft the draft that left the review (the caller drops it from the comment store)
+function M.state_issue_settle(state, id, err, issue)
+  state.issues = state.issues or {}
+  state.issued = state.issued or {}
+  local entry = state.issues[id]
+  if not entry or entry.status ~= "posting" then
+    return nil
+  end
+  if err or not issue then
+    state.issues[id] = { status = "failed", error = vim.trim((tostring(err or "GitHub did not answer")):gsub("%s+", " ")) }
+    return nil
+  end
+  state.issues[id] = nil
+  local draft = core_review.review_draft_find(state.review, id)
+  if not draft then
+    return nil
+  end
+  local copy = vim.deepcopy(draft)
+  local ok = core_review.review_draft_delete(state.review, id)
+  if not ok then
+    return nil
+  end
+  table.insert(state.issued, { draft = copy, number = issue.number, url = issue.url })
+  state_draft_forget(state, id)
+  return copy
+end
+
+---The lines of a draft on GitHub: "#L4", "#L4-L6"; "" for a file or a reply.
+---@param anchor fathom.Anchor|nil
+---@return string
+local function line_fragment(anchor)
+  if not anchor or not anchor.line then
+    return ""
+  end
+  if anchor.line_end and anchor.line_end ~= anchor.line then
+    return string.format("#L%d-L%d", anchor.line, anchor.line_end)
+  end
+  return "#L" .. anchor.line
+end
+
+---The title and body of the issue a draft becomes: the draft's first line
+---as the title; its text and a permalink to its lines at the commit it was
+---written on as the body. Old-side lines link at `opts.old_commit` (the
+---merge base) when known, else the file without lines. A reply links the PR.
+---@param draft fathom.Draft
+---@param opts { slug: string, number: integer, host: string|nil, old_commit: string|nil, pr_url: string|nil }
+---@return { title: string, body: string }
+function M.issue_text(draft, opts)
+  local host = opts.host or "https://github.com"
+  local text = vim.trim(draft.body or "")
+  local title = ""
+  for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+    if vim.trim(line) ~= "" then
+      title = vim.trim(line)
+      break
+    end
+  end
+  title = frame.text_truncate(title, M.ISSUE_TITLE_MAX)
+  local link = nil
+  local anchor = draft.anchor
+  if anchor and anchor.path then
+    local commit = anchor.commit
+    local fragment = line_fragment(anchor)
+    if anchor.side == "LEFT" then
+      commit = opts.old_commit
+      if not commit or commit == "" then
+        commit, fragment = anchor.commit, ""
+      end
+    end
+    local path = anchor.path:gsub("[^%w%-%._~/]", function(char)
+      return string.format("%%%02X", string.byte(char))
+    end)
+    link = string.format("%s/%s/blob/%s/%s%s", host, opts.slug, commit, path, fragment)
+  else
+    link = opts.pr_url or string.format("%s/%s/pull/%d", host, opts.slug, opts.number)
+  end
+  return { title = title, body = text .. "\n\n" .. link }
 end
 
 ---Copy markdown to the + register and check it landed. Without a provider
@@ -945,8 +1091,9 @@ end
 ---@param state fathom.FinishState
 ---@param width integer
 ---@param code_read (fun(draft: fathom.Draft): { lines: string[], lang: string|nil })|nil the code at a draft's lines
+---@param frame_count integer|nil spinner frame
 ---@return fathom.Canvas canvas with `items[i]`, the 0-based row of item i
-function M.render_list(state, width, code_read)
+function M.render_list(state, width, code_read, frame_count)
   local canvas = frame.canvas_new()
   ---@diagnostic disable-next-line: inject-field
   canvas.items = {}
@@ -985,6 +1132,12 @@ function M.render_list(state, width, code_read)
     if M.draft_outdated(state.review, draft) then
       moved = "outdated  " .. moved
     end
+    local issue = state.issues and state.issues[draft.id] or nil
+    if issue and issue.status == "posting" then
+      moved = SPINNER[(frame_count or 0) % #SPINNER + 1] .. " creating issue  " .. moved
+    elseif issue then
+      moved = "issue not created  " .. moved
+    end
     local path = draft.anchor and draft.anchor.path or ""
     path = path_fit(path, math.max(1, width - PAD - TEXT_COL - frame.text_width(range) - frame.text_width(moved) - 2))
     local dir, base = path:match("^(.-)([^/]*)$")
@@ -1015,6 +1168,26 @@ function M.render_list(state, width, code_read)
       local first = frame.text_truncate(line_first(draft.body), text_width)
       canvas.line({ bar, { frame.spaces(TEXT_COL - 1), nil }, { first, selected and nil or "FathomMuted" } })
     end
+    if issue and issue.status == "failed" then
+      local tail = ", I to retry"
+      local reason = frame.text_truncate(issue.error or "", math.max(1, text_width - frame.text_width("✗ not created: " .. tail)))
+      canvas.line({ bar, { frame.spaces(TEXT_COL - 1), nil }, { "✗ not created: " .. reason .. tail, "FathomError" } })
+    end
+  end
+
+  -- Drafts that became issues: no longer in the review, listed for the record.
+  for _, issued in ipairs(state.issued or {}) do
+    canvas.line()
+    local label = "issue #" .. issued.number
+    local path = issued.draft.anchor and issued.draft.anchor.path or "reply"
+    canvas.line({
+      { " ", nil },
+      { frame.spaces(PAD - 1), nil },
+      { label, "FathomOk" },
+      { frame.spaces(TYPE_COL - frame.text_width(label)), nil },
+      { path_fit(path, math.max(1, width - PAD - TEXT_COL)), "FathomMuted" },
+    })
+    canvas.line({ { " ", nil }, { frame.spaces(TEXT_COL - 1), nil }, { frame.text_truncate(line_first(issued.draft.body), text_width), "FathomFaint" } })
   end
   return canvas
 end
@@ -1146,7 +1319,7 @@ local function draw(screen)
   local header = M.render_header(screen.state, screen.info, width, screen.frame_count)
   local list = M.render_list(screen.state, width, function(draft)
     return code_read(screen, draft)
-  end)
+  end, screen.frame_count)
   screen.items = list.items
   frame.canvas_paint(screen.frame.header_buf, header)
   frame.canvas_paint(screen.frame.list_buf, list)
@@ -1351,6 +1524,72 @@ local function send(screen)
   end
 end
 
+---Make the draft under the cursor into a GitHub issue at once (I): it is
+---marked "creating issue" until GitHub answers; then it leaves the review
+---(and the comment store) and is listed as "issue #N", or stays marked with
+---the reason for another try.
+---@param screen fathom.FinishScreen
+local function issue_create(screen)
+  local state, session = screen.state, screen.session
+  local draft = state.review.drafts[state.cursor]
+  if not draft then
+    return
+  end
+  local begun, err = M.state_issue_begin(state, draft.id)
+  if not begun then
+    notify("Could not create an issue: " .. tostring(err), vim.log.levels.WARN)
+    return
+  end
+  local snapshot = session.snapshot or {}
+  local old_commit = nil
+  if draft.anchor and draft.anchor.side == "LEFT" then
+    if screen.merge_base == nil then
+      local out = git_out(screen, { "merge-base", session.base or "HEAD", "HEAD" })
+      screen.merge_base = out and vim.trim(out) or false
+    end
+    old_commit = screen.merge_base or nil
+  end
+  local url = type(snapshot.url) == "string" and snapshot.url ~= "" and snapshot.url or nil
+  local issue = M.issue_text(draft, {
+    slug = session.repo.slug,
+    number = session.number,
+    host = url and url:match("^(https?://[^/]+)/") or nil,
+    old_commit = old_commit,
+    pr_url = url,
+  })
+  if not screen.timer then
+    screen.timer = vim.uv.new_timer()
+    screen.timer:start(80, 80, vim.schedule_wrap(function()
+      if not M.state_issue_busy(state) then
+        return
+      end
+      screen.frame_count = screen.frame_count + 1
+      draw(screen)
+    end))
+  end
+  draw(screen)
+  local id = draft.id
+  github.issue_create({
+    slug = session.repo.slug,
+    repository_id = snapshot.repo_id,
+    title = issue.title,
+    body = issue.body,
+  }, nil, function(create_err, created)
+    local left = M.state_issue_settle(state, id, create_err, created)
+    if left then
+      if left.store_id then
+        require("fathom.store").delete(left.store_id)
+      end
+      review_save(screen)
+      notify(string.format("Created issue #%d from the draft on %s", created.number, draft_describe(left)))
+    end
+    if not M.state_issue_busy(state) and not state.sending then
+      timer_stop(screen)
+    end
+    draw(screen)
+  end)
+end
+
 ---Edit the review body in a float; :w saves it.
 ---@param screen fathom.FinishScreen
 local function body_edit(screen)
@@ -1507,6 +1746,10 @@ local function keys_setup(screen)
     if state.sending then
       return
     end
+    if M.state_issue_busy(state) then
+      notify("Creating an issue; wait for GitHub to answer", vim.log.levels.WARN)
+      return
+    end
     close(screen)
     session_pause(screen.session)
   end)
@@ -1556,6 +1799,9 @@ local function keys_setup(screen)
     end
     review_save(screen)
     draw(screen)
+  end)
+  map("I", function()
+    issue_create(screen)
   end)
   map("x", function()
     if state.sending then
@@ -1694,12 +1940,12 @@ function M.open(session)
     title = "Finish review",
     width = M.WIDTH,
     footer = {
-      { " j/k ", "FathomKey" }, { "move  ", "FathomMuted" },
-      { "space ", "FathomKey" }, { "expand  ", "FathomMuted" },
+      { " space ", "FathomKey" }, { "expand  ", "FathomMuted" },
       { "o ", "FathomKey" }, { "open  ", "FathomMuted" },
       { "m ", "FathomKey" }, { "move  ", "FathomMuted" },
       { "b ", "FathomKey" }, { "body  ", "FathomMuted" },
       { "D ", "FathomKey" }, { "delete  ", "FathomMuted" },
+      { "I ", "FathomKey" }, { "issue  ", "FathomMuted" },
       { "q ", "FathomKey" }, { "pause  ", "FathomMuted" },
       { "x ", "FathomKey" }, { "archive ", "FathomMuted" },
     },

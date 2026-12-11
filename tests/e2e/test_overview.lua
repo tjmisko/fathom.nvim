@@ -1,6 +1,6 @@
 -- The PR overview (:Fathom overview, <leader>vo) in a review: the PR and its
--- conversation from the cache, and a PR comment posted at once. gh is a stub;
--- git is real.
+-- conversation from the cache, a PR comment posted at once, and a draft made
+-- into an issue from the finish screen. gh is a stub; git is real.
 local H = dofile("tests/helpers.lua")
 local eq, expect_match, expect_no_match = H.eq, H.expect_match, H.expect_no_match
 local child = MiniTest.new_child_neovim()
@@ -304,6 +304,48 @@ T["overview"]["should refuse outside a review"] = function()
   start()
   child.cmd("Fathom overview")
   eq(child.lua_get([[_G.notes[#_G.notes] ]]), "Not in a pull request review")
+end
+
+T["issue"] = MiniTest.new_set()
+
+T["issue"]["should make the selected draft an issue with I and take it out of the review"] = function()
+  touch("issue.hang")
+  start()
+  open_review()
+  child.lua([[require("fathom.store").add("a.txt", 1, "issue", "Two is wrong here\nIt should stay one.")]])
+  child.type_keys(":wqa<CR>")
+  E.wait_for(ON_FINISH, "the finish screen")
+  child.type_keys("I")
+  finish_wait("creating issue", "the draft marked while creating")
+  remove("issue.hang")
+  finish_wait("issue #42", "the issue to be created")
+  local log = log_read("issue.log")
+  expect_match(log, "repo=R_repo", true)
+  expect_match(log, "title=Two is wrong here", true)
+  local commit = vim.trim(E.git(T_DIR .. "/agent", "rev-parse", "HEAD"))
+  expect_match(log, "\n\nhttps://github.com/", true)
+  expect_match(log, "/blob/" .. commit .. "/a.txt#L1", true)
+  eq(child.lua_get([[#require("fathom.ui.finish")._current().state.review.drafts]]), 0)
+  eq(child.lua_get([[#require("fathom.store").get_all()]]), 0)
+  expect_match(finish_text(), "issue #42", true)
+end
+
+T["issue"]["should keep the draft when GitHub refuses the issue, with the reason and I to retry"] = function()
+  touch("issue.fail")
+  start()
+  open_review()
+  child.lua([[require("fathom.store").add("a.txt", 1, "issue", "Keep me")]])
+  child.type_keys(":wqa<CR>")
+  E.wait_for(ON_FINISH, "the finish screen")
+  child.type_keys("I")
+  finish_wait("I to retry", "the failure")
+  expect_match(finish_text(), "✗ not created: ", true)
+  expect_match(finish_text(), "HTTP 410", true)
+  eq(child.lua_get([[#require("fathom.store").get_all()]]), 1)
+  remove("issue.fail")
+  child.type_keys("I")
+  finish_wait("issue #42", "the retry")
+  eq(child.lua_get([[#require("fathom.store").get_all()]]), 0)
 end
 
 return T

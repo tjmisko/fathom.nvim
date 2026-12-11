@@ -824,4 +824,125 @@ T["unpushed"]["should keep every line within the width with the unpushed marks"]
   end
 end
 
+T["issues"] = MiniTest.new_set()
+
+local ISSUE_OPTS = { slug = "o/r", number = 18 }
+
+T["issues"]["should title the issue with the draft's first line and link its lines at the draft's commit"] = function()
+  local draft = { id = "d1", type = "issue", body = "\n  Cache misses on force-push  \nmore detail", anchor = { commit = "abc123", path = "lua/a.lua", side = "RIGHT", line = 4 } }
+  local issue = finish.issue_text(draft, ISSUE_OPTS)
+  eq(issue.title, "Cache misses on force-push")
+  eq(issue.body, "Cache misses on force-push  \nmore detail\n\nhttps://github.com/o/r/blob/abc123/lua/a.lua#L4")
+end
+
+T["issues"]["should link a range, a file, and percent-encode an unusual path"] = function()
+  local range = { body = "x", anchor = { commit = "c", path = "a.lua", side = "RIGHT", line = 4, line_end = 6 } }
+  expect_match(finish.issue_text(range, ISSUE_OPTS).body, "/blob/c/a.lua#L4%-L6$")
+  local file = { body = "x", anchor = { commit = "c", path = "a.lua" } }
+  expect_match(finish.issue_text(file, ISSUE_OPTS).body, "/blob/c/a.lua$")
+  local odd = { body = "x", anchor = { commit = "c", path = "dir with space/naïve#1.lua", side = "RIGHT", line = 1 } }
+  expect_match(finish.issue_text(odd, ISSUE_OPTS).body, "/blob/c/dir%%20with%%20space/na%%C3%%AFve%%231.lua#L1$")
+end
+
+T["issues"]["should link old-side lines at the merge base, or the file when it is unknown"] = function()
+  local old = { body = "x", anchor = { commit = "c", path = "a.lua", side = "LEFT", line = 3 } }
+  expect_match(finish.issue_text(old, vim.tbl_extend("force", ISSUE_OPTS, { old_commit = "base9" })).body, "/blob/base9/a.lua#L3$")
+  expect_match(finish.issue_text(old, ISSUE_OPTS).body, "/blob/c/a.lua$")
+end
+
+T["issues"]["should link the PR for a reply and use the PR's host"] = function()
+  local reply = { body = "x", reply_to = "T1" }
+  expect_match(finish.issue_text(reply, ISSUE_OPTS).body, "\n\nhttps://github.com/o/r/pull/18$")
+  local opts = vim.tbl_extend("force", ISSUE_OPTS, { host = "https://ghe.example", pr_url = "https://ghe.example/o/r/pull/18" })
+  expect_match(finish.issue_text(reply, opts).body, "https://ghe.example/o/r/pull/18$")
+  local line = { body = "x", anchor = { commit = "c", path = "a.lua", side = "RIGHT", line = 1 } }
+  expect_match(finish.issue_text(line, opts).body, "^x\n\nhttps://ghe.example/o/r/blob/c/a.lua#L1$")
+end
+
+T["issues"]["should cut a long title"] = function()
+  local draft = { body = string.rep("long ", 60), anchor = { commit = "c", path = "a.lua" } }
+  local title = finish.issue_text(draft, ISSUE_OPTS).title
+  eq(vim.fn.strdisplaywidth(title), finish.ISSUE_TITLE_MAX)
+  expect_match(title, "…$")
+end
+
+T["issues"]["should mark the draft while GitHub works and block sending, pausing and archiving"] = function()
+  local state = state_with({ drafts = 2 })
+  local draft = finish.state_issue_begin(state, "d1")
+  eq(draft.id, "d1")
+  eq(finish.state_issue_busy(state), true)
+  expect_match(finish.state_blocker(state), "Creating an issue", true)
+  expect_match(finish.state_archive_blocker(state), "Creating an issue", true)
+  local _, again = finish.state_issue_begin(state, "d1")
+  expect_match(again, "already", true)
+  local list = finish.render_list(state, 84, nil, 2)
+  expect_match(list.lines[list.items[1] + 1], "⠹ creating issue", true)
+end
+
+T["issues"]["should take the draft out of the review and list it as issue #N on success"] = function()
+  local state = state_with({ drafts = 2 })
+  state.cursor = 2
+  finish.state_issue_begin(state, "d2")
+  local left = finish.state_issue_settle(state, "d2", nil, { id = "I", number = 42, url = "https://x/42" })
+  eq(left.id, "d2")
+  eq(#state.review.drafts, 1)
+  eq(state.cursor, 1)
+  eq(finish.state_issue_busy(state), false)
+  eq(finish.state_blocker(state), nil)
+  eq(#state.issued, 1)
+  local text = table.concat(finish.render_list(state, 84).lines, "\n")
+  expect_match(text, "issue #42%s+a.lua")
+  expect_match(text, "Draft 2", true)
+  -- Not sent anywhere: the agent export and the submit only see the review.
+  expect_no_match(require("fathom.agent").agent_export(state.review), "Draft 2", true)
+end
+
+T["issues"]["should keep a draft GitHub refused, show why and how to retry, then succeed on retry"] = function()
+  local state = state_with({ drafts = 1 })
+  finish.state_issue_begin(state, "d1")
+  eq(finish.state_issue_settle(state, "d1", "HTTP 410:\nIssues are disabled", nil), nil)
+  eq(#state.review.drafts, 1)
+  eq(finish.state_issue_busy(state), false)
+  local list = finish.render_list(state, 84)
+  local text = table.concat(list.lines, "\n")
+  expect_match(list.lines[list.items[1] + 1], "issue not created", true)
+  expect_match(text, "✗ not created: HTTP 410: Issues are disabled, I to retry", true)
+  eq(finish.state_issue_begin(state, "d1").id, "d1")
+  finish.state_issue_settle(state, "d1", nil, { number = 7, url = "u" })
+  eq(#state.review.drafts, 0)
+  eq(state.issues, {})
+end
+
+T["issues"]["should ignore an answer for a draft that was not being made an issue"] = function()
+  local state = state_with({ drafts = 1 })
+  eq(finish.state_issue_settle(state, "d1", nil, { number = 1 }), nil)
+  eq(finish.state_issue_settle(state, "nope", "x"), nil)
+  eq(#state.review.drafts, 1)
+end
+
+T["issues"]["should refuse while sending, while a submit is recorded and for an unknown draft"] = function()
+  local state = state_with({ drafts = 1 })
+  local _, err = finish.state_issue_begin(state, "nope")
+  expect_match(err, "no draft", true)
+  assert(finish.state_send_begin(state))
+  _, err = finish.state_issue_begin(state, "d1")
+  eq(err, "sending")
+  state = state_with({ drafts = 1 })
+  state.review.submission = { state = "submitting", commit = "A", at = 1 }
+  _, err = finish.state_issue_begin(state, "d1")
+  expect_match(err, "frozen", true)
+end
+
+T["issues"]["should keep the list within the width with a long failure and issued drafts"] = function()
+  local state = state_with({ drafts = 2 })
+  finish.state_issue_begin(state, "d1")
+  finish.state_issue_settle(state, "d1", string.rep("bad ", 50), nil)
+  finish.state_issue_begin(state, "d2")
+  state.review.drafts[2].anchor.path = string.rep("deep/", 30) .. "x.lua"
+  finish.state_issue_settle(state, "d2", nil, { number = 123456, url = "u" })
+  for _, line in ipairs(finish.render_list(state, 84).lines) do
+    eq(vim.fn.strdisplaywidth(line) <= 84, true)
+  end
+end
+
 return T

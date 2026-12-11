@@ -6,6 +6,7 @@ local H = dofile("tests/helpers.lua")
 local eq, expect_match = H.eq, H.expect_match
 
 local github = require("fathom.github")
+local finish = require("fathom.ui.finish")
 
 local REPO = "tjmisko/fathom-ops"
 local TIMEOUT_MS = 60000
@@ -167,6 +168,29 @@ T["should report GitHub refusing a comment on a node that does not exist"] = fun
   end)
   eq(type(err), "string")
   expect_match(err, "gh api graphql")
+end
+
+T["should create an issue from a draft with a permalink, looking up the repository, then close it"] = function()
+  opened = {}
+  local head = run({ "git", "rev-parse", "origin/main" }, checkout)
+  local title = "fathom live issue " .. stamp("i")
+  local draft = { id = "d1", type = "issue", body = title .. "\nThe second line.", anchor = { commit = head, path = "README.md", side = "RIGHT", line = 1 } }
+  local text = finish.issue_text(draft, { slug = REPO, number = 1 })
+  eq(text.title, title)
+  local err, issue = await(function(cb)
+    github.issue_create({ slug = REPO, title = text.title, body = text.body }, { timeout = TIMEOUT_MS }, cb)
+  end)
+  eq(err, nil)
+  opened.issue = issue.number
+  expect_match(issue.url, "/tjmisko/fathom%-ops/issues/" .. issue.number .. "$")
+
+  local data = graphql("query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issue(number:$number){ title body state } } }", {
+    owner = "tjmisko", name = "fathom-ops", number = issue.number,
+  })
+  local read = data.repository.issue
+  eq(read.title, title)
+  eq(read.state, "OPEN")
+  expect_match(read.body, "https://github.com/tjmisko/fathom-ops/blob/" .. head .. "/README.md#L1", true)
 end
 
 return T
