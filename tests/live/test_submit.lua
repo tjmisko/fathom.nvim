@@ -13,6 +13,10 @@ local eq, expect_match, expect_no_match = H.eq, H.expect_match, H.expect_no_matc
 local github = require("fathom.github")
 local git = require("fathom.git")
 local core_review = require("fathom.core.review")
+local core_storage = require("fathom.core.storage")
+local signs = require("fathom.ui.signs")
+local thread_view = require("fathom.ui.thread")
+local finish = require("fathom.ui.finish")
 
 local REPO = "tjmisko/fathom-ops"
 local TIMEOUT_MS = 60000
@@ -267,6 +271,55 @@ T["should reply to an existing thread in a later review"] = function()
   eq(#comments, 2)
   eq(comments[2].body, "a reply from fathom")
   eq(comments[2].pullRequestReview.id, result.review_id)
+end
+
+T["should send a reply made in the thread view with the review, next to a store draft"] = function()
+  local pr = pr_open("thread-reply")
+  local first = review_new(pr)
+  draft(first, { body = "a thread to answer", anchor = { path = "live.txt", side = "RIGHT", line = 6 } })
+  eq(submit(pr, assert(core_review.review_submit_plan(first, pr.diff))), nil)
+
+  -- The thread as the pull caches it, and as the diff draws it.
+  local pull_err, snapshot = await(function(cb)
+    github.pull(REPO, pr.number, { timeout = TIMEOUT_MS }, cb)
+  end)
+  eq(pull_err, nil)
+  local items = signs.items_build(snapshot, {}, { commit = pr.head_oid })
+  local here = signs.items_at(items, "live.txt", "RIGHT", 6)
+  eq(#here, 1)
+  eq({ here[1].kind, here[1].state, here[1].comments[1].body }, { "thread", "open", "a thread to answer" })
+
+  -- r in the thread float: a reply draft in the review file.
+  local root = vim.fn.tempname()
+  core_storage.roots_set(root .. "/data", root .. "/cache")
+  local ok, err = pcall(function()
+    local session = { repo = { slug = REPO }, number = pr.number, pr_oid = pr.head_oid, base = pr.base, head = pr.head }
+    assert(thread_view.reply_add(session, here[1].thread.id, "a reply from the thread view"))
+    local saved = assert(core_review.review_load_pr(REPO, pr.number))
+    -- The finish screen combines it with the comment store's drafts.
+    local review = finish.review_from_comments(session, {
+      { id = "c1", file = "live.txt", line = 9, type = "note", text = "a new thread beside it" },
+    }, saved)
+    local plan = assert(core_review.review_submit_plan(review, pr.diff))
+    eq({ #plan.threads, #plan.replies }, { 1, 1 })
+    local submit_err, result = submit(pr, plan)
+    eq(submit_err, nil)
+
+    local state = pr_read(pr.number)
+    eq(#state.reviews, 2)
+    eq(#state.threads, 2)
+    local answered = assert(thread_by_body(state.threads, "a thread to answer"))
+    local comments = answered.comments.nodes
+    eq(#comments, 2)
+    eq(comments[2].body, "a reply from the thread view")
+    eq(comments[2].pullRequestReview.id, result.review_id)
+    eq(assert(thread_by_body(state.threads, "a new thread beside it")).comments.nodes[1].pullRequestReview.id, result.review_id)
+  end)
+  core_storage.roots_set(nil, nil)
+  vim.fn.delete(root, "rf")
+  if not ok then
+    error(err, 0)
+  end
 end
 
 T["should leave a pending review it did not start alone, and resume its own"] = function()

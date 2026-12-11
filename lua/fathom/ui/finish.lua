@@ -78,6 +78,7 @@ M.DESTINATIONS = {
 ---@field refused table<string, string>|nil drafts GitHub refused on the last try, by id, with its reason
 ---@field issues table<string, fathom.FinishIssueStatus> drafts being made into an issue, or that failed to, by id
 ---@field issued fathom.FinishIssued[] drafts that became issues; no longer in the review
+---@field threads table<string, table> the PR's review threads from the cache, by id, for what a reply answers
 
 ---@class fathom.FinishIssueStatus
 ---@field status "posting"|"failed"
@@ -103,11 +104,17 @@ local function decision_of(id)
   return M.DECISIONS[1]
 end
 
----@param opts { review: fathom.Review, has_prompt: boolean|nil, agent: string|nil }
+---@param opts { review: fathom.Review, has_prompt: boolean|nil, agent: string|nil, threads: table[]|nil }
 ---@return fathom.FinishState
 function M.state_new(opts)
   local has_prompt = opts.has_prompt == true
   local drafts = #opts.review.drafts
+  local threads = {}
+  for _, thread in ipairs(type(opts.threads) == "table" and opts.threads or {}) do
+    if type(thread) == "table" and type(thread.id) == "string" then
+      threads[thread.id] = thread
+    end
+  end
   return {
     review = opts.review,
     has_prompt = has_prompt,
@@ -120,7 +127,33 @@ function M.state_new(opts)
     prompt_written = false,
     issues = {},
     issued = {},
+    threads = threads,
   }
+end
+
+---What a reply answers: the thread's first author and where it is, from the
+---cache. nil for a draft that is not a reply; fields nil when the thread is
+---not in the cache.
+---@param state fathom.FinishState
+---@param draft fathom.Draft
+---@return { author: string|nil, location: string|nil }|nil
+function M.state_reply_target(state, draft)
+  if type(draft.reply_to) ~= "string" or draft.reply_to == "" or draft.anchor then
+    return nil
+  end
+  local thread = state.threads and state.threads[draft.reply_to] or nil
+  if not thread then
+    return {}
+  end
+  local first = type(thread.comments) == "table" and thread.comments[1] or nil
+  local author = first and type(first.author) == "string" and first.author ~= "" and first.author or nil
+  local location = nil
+  if type(thread.path) == "string" and thread.path ~= "" then
+    local line = thread.line or thread.original_line
+    local old = thread.side == "LEFT" and "~" or ""
+    location = type(line) == "number" and string.format("%s:%s%d", thread.path, old, line) or thread.path
+  end
+  return { author = author, location = location }
 end
 
 ---Destinations that are on, in header order.
@@ -1124,6 +1157,14 @@ function M.render_list(state, width, code_read, frame_count)
     local selected = i == state.cursor
     bar = { selected and "▌" or " ", "FathomBar" }
     local range = range_text(draft)
+    local draft_type, path = draft.type, draft.anchor and draft.anchor.path or ""
+    local reply = M.state_reply_target(state, draft)
+    if reply then
+      -- A reply to a GitHub thread: whom it answers, and where.
+      draft_type = "reply"
+      path = reply.author and ("to @" .. reply.author) or "to a thread"
+      range = reply.location or ""
+    end
     -- Lines only in unpushed commits: GitHub gets this draft in the body.
     local moved = M.state_draft_to_body(state, draft) and (BODY_MARK .. "  ") or ""
     if state.refused and state.refused[draft.id] then
@@ -1138,16 +1179,15 @@ function M.render_list(state, width, code_read, frame_count)
     elseif issue then
       moved = "issue not created  " .. moved
     end
-    local path = draft.anchor and draft.anchor.path or ""
     path = path_fit(path, math.max(1, width - PAD - TEXT_COL - frame.text_width(range) - frame.text_width(moved) - 2))
     local dir, base = path:match("^(.-)([^/]*)$")
     local gap = width - PAD - TEXT_COL - frame.text_width(path) - frame.text_width(moved) - frame.text_width(range)
-    local type_group = "FathomType" .. draft.type:sub(1, 1):upper() .. draft.type:sub(2)
+    local type_group = "FathomType" .. draft_type:sub(1, 1):upper() .. draft_type:sub(2)
     canvas.items[i] = canvas.line({
       bar,
       { frame.spaces(PAD - 1), nil },
-      { draft.type, type_group },
-      { frame.spaces(TYPE_COL - #draft.type), nil },
+      { draft_type, type_group },
+      { frame.spaces(TYPE_COL - #draft_type), nil },
       { dir, "FathomMuted" },
       { base, selected and "FathomTitle" or nil },
       { frame.spaces(gap), nil },
@@ -1916,6 +1956,7 @@ function M.open(session)
     review = review,
     has_prompt = prompt ~= nil,
     agent = prompt_agent,
+    threads = type(session.snapshot) == "table" and session.snapshot.threads or nil,
   })
 
   frame.highlights_setup()
@@ -1957,6 +1998,12 @@ function M.open(session)
       if current == screen then
         current = nil
       end
+      -- Drafts may have changed here (deleted, moved to the body, made issues).
+      vim.schedule(function()
+        pcall(function()
+          require("fathom.marks").refresh()
+        end)
+      end)
     end,
   })
   vim.bo[screen.frame.list_buf].filetype = "fathom_finish"
