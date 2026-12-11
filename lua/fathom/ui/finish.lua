@@ -392,10 +392,29 @@ end
 
 -- Drafts from the existing comment store --------------------------------------
 
----A core review for a PR session, with drafts adapted from the comment
----store. Body and decision come from `saved` (the review last saved for this
----PR) when there is one. Comments without text are left out; a comment whose
----lines are not usable becomes a file-level draft.
+---Is `draft` a usable draft read from a review file?
+---@param draft any
+---@return boolean
+local function core_draft_usable(draft)
+  if type(draft) ~= "table" or type(draft.id) ~= "string" or draft.id == "" then
+    return false
+  end
+  if not core_review.DRAFT_TYPES[draft.type] or type(draft.body) ~= "string" or vim.trim(draft.body) == "" then
+    return false
+  end
+  if draft.anchor ~= nil then
+    return core_review.anchor_validate(draft.anchor) == true
+  end
+  return type(draft.reply_to) == "string" and draft.reply_to ~= ""
+end
+
+---A core review for a PR session: drafts adapted from the comment store
+---(marked `source = "store"`, with the comment's id as `store_id`), then the
+---drafts only the review file can hold (replies) from `saved`. Body and
+---decision come from `saved` (the review last saved for this PR) when there
+---is one. Comments without text are left out; a comment whose lines are not
+---usable becomes a file-level draft. A comment marked outdated stays
+---outdated.
 ---@param session { repo: { slug: string }, number: integer, pr_oid: string|nil, head: string|nil, base: string|nil }
 ---@param comments Comment[]
 ---@param saved fathom.Review|nil
@@ -436,6 +455,27 @@ function M.review_from_comments(session, comments, saved)
       review.decision = saved.decision
     end
   end
+
+  -- The review file's drafts first, for their ids; they are listed last.
+  local ids = {}
+  local core_drafts = {}
+  local saved_drafts = type(saved) == "table" and type(saved.drafts) == "table" and saved.drafts or {}
+  local id_next = type(saved) == "table" and tonumber(saved.draft_id_next) or 1
+  id_next = math.max(1, math.floor(id_next or 1))
+  for _, draft in ipairs(saved_drafts) do
+    if core_draft_usable(draft) and not ids[draft.id] then
+      local copy = vim.deepcopy(draft)
+      copy.source, copy.store_id = nil, nil
+      ids[copy.id] = true
+      table.insert(core_drafts, copy)
+      local number = tonumber(copy.id:match("^d(%d+)$"))
+      if number and number >= id_next then
+        id_next = number + 1
+      end
+    end
+  end
+
+  local now = os.time()
   for _, comment in ipairs(comments or {}) do
     local text = type(comment.text) == "string" and comment.text or ""
     local path = type(comment.file) == "string" and comment.file or ""
@@ -451,12 +491,32 @@ function M.review_from_comments(session, comments, saved)
           anchor.line_end = math.floor(line_end)
         end
       end
-      local draft = core_review.review_draft_add(review, { type = draft_type, anchor = anchor, body = text })
-      if not draft then
-        core_review.review_draft_add(review, { type = draft_type, anchor = { commit = commit, path = path }, body = text })
+      if not core_review.anchor_validate(anchor) then
+        anchor = { commit = commit, path = path }
       end
+      local store_id = type(comment.id) == "string" and comment.id ~= "" and comment.id or nil
+      local id = store_id
+      if not id or ids[id] then
+        id = "d" .. id_next
+        id_next = id_next + 1
+      end
+      ids[id] = true
+      local created = tonumber(comment.created_at) or now
+      table.insert(review.drafts, {
+        id = id,
+        type = draft_type,
+        anchor = anchor,
+        body = text,
+        created = created,
+        updated = created,
+        outdated = comment.outdated == true or nil,
+        source = "store",
+        store_id = store_id,
+      })
     end
   end
+  vim.list_extend(review.drafts, core_drafts)
+  review.draft_id_next = id_next
   -- An interrupted (or unrecorded-as-archived) submit comes back with the
   -- review, after the drafts, which it freezes (rule 5).
   if type(saved) == "table" and type(saved.submission) == "table" then
@@ -466,6 +526,18 @@ function M.review_from_comments(session, comments, saved)
     end
   end
   return review, persistable
+end
+
+---The review as the review file keeps it: without the drafts that live in
+---the comment store.
+---@param review fathom.Review
+---@return fathom.Review
+function M.review_for_file(review)
+  local copy = vim.deepcopy(review)
+  copy.drafts = vim.tbl_filter(function(draft)
+    return draft.source ~= "store"
+  end, copy.drafts)
+  return copy
 end
 
 -- Drawing -----------------------------------------------------------------------
@@ -754,8 +826,9 @@ local function timer_stop(screen)
   end
 end
 
----Body, decision and the submission record, saved so a pause keeps them.
----Drafts stay in the comment store until step 7, so they are not saved here.
+---Body, decision, the submission record and the drafts the comment store
+---cannot hold, saved so a pause keeps them. The comment store keeps its own
+---drafts until step 7.
 ---@param screen fathom.FinishScreen
 ---@return boolean|nil ok
 ---@return string|nil err
@@ -763,9 +836,7 @@ local function review_save(screen)
   if not screen.persistable then
     return nil, "the review cannot be saved (no owner/name repo or commit)"
   end
-  local copy = vim.deepcopy(screen.state.review)
-  copy.drafts = {}
-  local ok, err = core_review.review_save(copy)
+  local ok, err = core_review.review_save(M.review_for_file(screen.state.review))
   if not ok then
     notify("Could not save the review: " .. tostring(err), vim.log.levels.WARN)
     return nil, err

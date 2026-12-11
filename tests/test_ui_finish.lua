@@ -322,6 +322,65 @@ T["review_from_comments"]["should make a file draft when the lines are not usabl
   eq(review.drafts[3].anchor, { commit = "abc123", path = "a.lua", side = "RIGHT", line = 4 })
 end
 
+T["review_from_comments"]["should mark store drafts with their comment id and keep an outdated mark"] = function()
+  local review = finish.review_from_comments(SESSION, {
+    { id = "c1", file = "a.lua", line = 3, type = "issue", text = "x" },
+    { id = "c2", file = "a.lua", line = 5, type = "note", text = "y", outdated = true },
+  })
+  eq(vim.tbl_map(function(d) return { d.id, d.store_id, d.source, d.outdated } end, review.drafts), {
+    { "c1", "c1", "store" },
+    { "c2", "c2", "store", true },
+  })
+end
+
+T["review_from_comments"]["should add the review file's drafts after the store's, keeping their ids"] = function()
+  local saved = review_with(0, "")
+  saved.drafts = {
+    { id = "d4", type = "note", reply_to = "PRRT_1", body = "a reply", created = 1, updated = 1 },
+    { id = "d5", type = "issue", anchor = { commit = "old", path = "b.lua", side = "RIGHT", line = 2 }, body = "kept", outdated = true, created = 1, updated = 1 },
+  }
+  saved.draft_id_next = 6
+  local review = finish.review_from_comments(SESSION, {
+    { id = "c1", file = "a.lua", line = 3, type = "issue", text = "x" },
+  }, saved)
+  eq(vim.tbl_map(function(d) return d.id end, review.drafts), { "c1", "d4", "d5" })
+  eq(review.drafts[2].source, nil)
+  eq(review.drafts[3].anchor.commit, "old")
+  eq(review.drafts[3].outdated, true)
+  eq(review.draft_id_next, 6)
+  eq(core_review.review_validate(review), true)
+end
+
+T["review_from_comments"]["should skip damaged or duplicate review file drafts and never reuse an id"] = function()
+  local saved = review_with(0, "")
+  saved.drafts = {
+    { id = "d2", type = "note", reply_to = "PRRT_1", body = "ok" },
+    { id = "d2", type = "note", reply_to = "PRRT_2", body = "duplicate id" },
+    { id = "", type = "note", reply_to = "PRRT_1", body = "no id" },
+    { id = "d7", type = "rant", reply_to = "PRRT_1", body = "bad type" },
+    { id = "d8", type = "note", body = "no anchor or thread" },
+    { id = "d9", type = "note", reply_to = "PRRT_1", body = "   " },
+    { id = "d10", type = "note", anchor = { commit = "A", path = "a.lua", line = 0, side = "RIGHT" }, body = "bad line" },
+    "not a table",
+  }
+  saved.draft_id_next = "x"
+  local review = finish.review_from_comments(SESSION, {
+    { file = "a.lua", line = 1, type = "note", text = "no comment id" },
+  }, saved)
+  eq(vim.tbl_map(function(d) return d.id end, review.drafts), { "d3", "d2" })
+  eq(review.draft_id_next, 4)
+end
+
+T["review_from_comments"]["should keep only the review file's drafts when saving"] = function()
+  local saved = review_with(0, "")
+  saved.drafts = { { id = "d1", type = "note", reply_to = "PRRT_1", body = "a reply" } }
+  saved.draft_id_next = 2
+  local review = finish.review_from_comments(SESSION, { { id = "c1", file = "a.lua", line = 3, type = "issue", text = "x" } }, saved)
+  local copy = finish.review_for_file(review)
+  eq(vim.tbl_map(function(d) return d.id end, copy.drafts), { "d1" })
+  eq(#review.drafts, 2)
+end
+
 T["review_from_comments"]["should take the body and decision from the saved review"] = function()
   local saved = review_with(0, "Saved body")
   saved.decision = "changes"
