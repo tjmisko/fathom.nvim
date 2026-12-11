@@ -273,6 +273,107 @@ T["carry"]["should refuse to move without a target commit"] = function()
   eq(r.commit, "A")
 end
 
+T["unpushed"] = MiniTest.new_set()
+
+-- `git diff A P`: A is the review's commit with an unpushed commit on top of
+-- the PR head P. That commit added two lines to a.lua after line 2 and added
+-- local.lua, so from A to P they are removed.
+local DIFF_A_P = table.concat({
+  "diff --git a/a.lua b/a.lua",
+  "index 1111111..2222222 100644",
+  "--- a/a.lua",
+  "+++ b/a.lua",
+  "@@ -1,6 +1,4 @@",
+  " l1",
+  " l2",
+  "-NEW1",
+  "-NEW2",
+  " l3",
+  " l4",
+  "diff --git a/local.lua b/local.lua",
+  "deleted file mode 100644",
+  "index 3333333..0000000",
+  "--- a/local.lua",
+  "+++ /dev/null",
+  "@@ -1,2 +0,0 @@",
+  "-x",
+  "-y",
+  "",
+}, "\n")
+
+T["unpushed"]["should carry a line that is also on the pr head to its line there"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "on l3", anchor = line_anchor(5) })
+  review.review_draft_add(r, { body = "on l6", anchor = line_anchor(8) })
+  local plan = assert(review.review_unpushed_plan(r, DIFF_A_P, "P"))
+  eq(plan.commit, "P")
+  eq(plan.body_count, 0)
+  eq(plan.placements[1], { id = "d1", kind = "carried", anchor = { commit = "P", path = "a.lua", side = "RIGHT", line = 3 } })
+  eq(plan.by_id.d2.anchor.line, 6)
+end
+
+T["unpushed"]["should move a line that exists only in the unpushed commits to the body"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "on NEW1", anchor = line_anchor(3) })
+  review.review_draft_add(r, { body = "l2 to NEW1", anchor = line_anchor(2, 3) })
+  local plan = assert(review.review_unpushed_plan(r, DIFF_A_P, "P"))
+  eq(plan.body_count, 2)
+  eq(plan.by_id.d1.kind, "body")
+  eq(plan.by_id.d1.anchor, nil)
+  expect_match(plan.by_id.d1.reason, "a.lua:3")
+  eq(plan.by_id.d2.kind, "body")
+end
+
+T["unpushed"]["should move drafts on a file that exists only in the unpushed commits to the body"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "line", anchor = { path = "local.lua", side = "RIGHT", line = 1 } })
+  review.review_draft_add(r, { body = "file", anchor = { path = "local.lua" } })
+  local plan = assert(review.review_unpushed_plan(r, DIFF_A_P, "P"))
+  eq(plan.body_count, 2)
+  eq(vim.tbl_map(function(p) return p.kind end, plan.placements), { "body", "body" })
+end
+
+T["unpushed"]["should carry every draft unchanged to the pr head when there are no unpushed commits"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "a", anchor = line_anchor(3, 4) })
+  review.review_draft_add(r, { body = "b", anchor = { path = "b.lua" } })
+  local plan = assert(review.review_unpushed_plan(r, "", "P"))
+  eq(plan.body_count, 0)
+  eq(plan.by_id.d1.anchor, { commit = "P", path = "a.lua", side = "RIGHT", line = 3, line_end = 4 })
+  eq(plan.by_id.d2.anchor, { commit = "P", path = "b.lua" })
+end
+
+T["unpushed"]["should keep old-side lines and replies, which the unpushed commits do not touch"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "old", anchor = { path = "a.lua", side = "LEFT", line = 3 } })
+  local reply = assert(review.review_draft_add(r, { body = "reply", reply_to = "PRRT_1" }))
+  local plan = assert(review.review_unpushed_plan(r, DIFF_A_P, "P"))
+  eq(plan.by_id.d1, { id = "d1", kind = "carried", anchor = { commit = "P", path = "a.lua", side = "LEFT", line = 3 } })
+  eq(plan.by_id[reply.id], { id = reply.id, kind = "carried" })
+  eq(plan.body_count, 0)
+end
+
+T["unpushed"]["should not change the review's drafts or commit"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "on l3", anchor = line_anchor(5) })
+  local before = vim.deepcopy(r)
+  assert(review.review_unpushed_plan(r, DIFF_A_P, "P"))
+  eq(r, before)
+end
+
+T["unpushed"]["should refuse bad input"] = function()
+  eq(review.review_unpushed_plan(nil, "", "P"), nil)
+  eq(review.review_unpushed_plan({}, "", "P"), nil)
+  local r = pr_review()
+  local plan, err = review.review_unpushed_plan(r, "", "")
+  eq(plan, nil)
+  expect_match(err, "PR head")
+  eq(review.review_unpushed_plan(r, "", nil), nil)
+  -- Text that is not a diff carries everything as is.
+  review.review_draft_add(r, { body = "x", anchor = line_anchor(1) })
+  eq(assert(review.review_unpushed_plan(r, "not a diff", "P")).body_count, 0)
+end
+
 T["submission"] = MiniTest.new_set()
 
 T["submission"]["should record submitting before the request and done after"] = function()

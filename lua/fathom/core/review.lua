@@ -407,6 +407,59 @@ function M.review_carry(review, commit_to, diff, now)
   return result
 end
 
+---@class fathom.UnpushedPlacement
+---@field id string draft id
+---@field kind "carried"|"body"
+---@field anchor fathom.Anchor|nil the anchor on the PR head when carried; nil for a reply
+---@field reason string|nil why it goes into the review body
+
+---@class fathom.UnpushedPlan
+---@field commit string the PR head the review is submitted against
+---@field placements fathom.UnpushedPlacement[] one per draft, in draft order
+---@field by_id table<string, fathom.UnpushedPlacement>
+---@field body_count integer drafts that move to the review body
+
+---Where each draft goes when the review's commit is not on GitHub (submit
+---step 0): carried to the PR head with `git diff review_commit pr_head`, or
+---into the review body when its lines exist only in the unpushed commits (a
+---line added or edited there, a range touched there, or a file only there).
+---Does not change the review; the agent prompt and clipboard keep the
+---original anchors. With no unpushed commits the diff is empty and every
+---draft is carried as is.
+---@param review fathom.Review
+---@param diff string|fathom.DiffFile[] `git diff review.commit pr_head` text or its parse
+---@param pr_head string
+---@return fathom.UnpushedPlan|nil
+---@return string|nil err
+function M.review_unpushed_plan(review, diff, pr_head)
+  if type(review) ~= "table" or type(review.drafts) ~= "table" then
+    return nil, "no review"
+  end
+  if not string_nonempty(pr_head) then
+    return nil, "no PR head to submit against"
+  end
+  local files = type(diff) == "table" and diff or anchor.diff_parse(diff)
+  ---@type fathom.UnpushedPlan
+  local plan = { commit = pr_head, placements = {}, by_id = {}, body_count = 0 }
+  for _, draft in ipairs(review.drafts) do
+    local placement
+    if not draft.anchor then
+      placement = { id = draft.id, kind = "carried" }
+    else
+      local carried, reason = anchor.anchor_carry(files, draft.anchor, pr_head)
+      if carried then
+        placement = { id = draft.id, kind = "carried", anchor = carried }
+      else
+        placement = { id = draft.id, kind = "body", reason = reason }
+        plan.body_count = plan.body_count + 1
+      end
+    end
+    table.insert(plan.placements, placement)
+    plan.by_id[draft.id] = placement
+  end
+  return plan
+end
+
 ---Can the review be submitted? Not while a draft is outdated, a draft is
 ---anchored off the pinned commit, or a submission is already recorded.
 ---@param review fathom.Review
