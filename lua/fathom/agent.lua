@@ -1,0 +1,225 @@
+-- Sending a review to a coding agent: name the agent from its prompt file,
+-- write the export into the prompt, and end the editor session with exit
+-- status 0 (agents drop the edit on a non-zero exit, so :cq is never used).
+--
+-- Agents strip trailing whitespace from the prompt. The export never relies
+-- on it: no two-space line breaks, no meaningful trailing blanks; structure
+-- comes from leading indentation and blank lines only.
+local M = {}
+
+---@param value any
+---@return boolean
+local function string_nonempty(value)
+  return type(value) == "string" and value ~= ""
+end
+
+---The agent whose prompt file this is: "pi", "Codex", or nil when it cannot
+---be told (Claude Code's prompt path is not known yet).
+---@param path string|nil the prompt file
+---@param env table<string, string>|nil environment; defaults to vim.env
+---@return string|nil
+function M.agent_detect(path, env)
+  env = env or vim.env
+  if string_nonempty(env.PI_CODING_AGENT) then
+    return "pi"
+  end
+  if not string_nonempty(path) then
+    return nil
+  end
+  ---@cast path string
+  path = path:gsub("\\", "/")
+  if path:match("/pi%-editor%-[^/]*/prompt%.md$") then
+    return "pi"
+  end
+  if path:match("/%.codex/editor/%.tmp[^/]*%.md$") then
+    return "Codex"
+  end
+  return nil
+end
+
+---The agent's name for the finish screen: detected, else "agent".
+---@param path string|nil
+---@param env table<string, string>|nil
+---@return string
+function M.agent_name(path, env)
+  return M.agent_detect(path, env) or "agent"
+end
+
+---@param draft fathom.Draft
+---@return string
+local function draft_location(draft)
+  local anchor = draft.anchor
+  if not anchor then
+    return draft.reply_to and ("reply to thread " .. draft.reply_to) or "general"
+  end
+  if not anchor.line then
+    return anchor.path
+  end
+  local old = anchor.side == "LEFT" and "~" or ""
+  if anchor.line_end and anchor.line_end ~= anchor.line then
+    return string.format("%s:%s%d-%s%d", anchor.path, old, anchor.line, old, anchor.line_end)
+  end
+  return string.format("%s:%s%d", anchor.path, old, anchor.line)
+end
+
+---Lines of `text` with trailing whitespace removed and blank lines empty.
+---@param text string
+---@return string[]
+local function lines_clean(text)
+  local out = {}
+  for _, line in ipairs(vim.split(text, "\n", { plain = true })) do
+    local cleaned = line:gsub("%s+$", "")
+    table.insert(out, cleaned)
+  end
+  while #out > 0 and out[1] == "" do
+    table.remove(out, 1)
+  end
+  while #out > 0 and out[#out] == "" do
+    table.remove(out)
+  end
+  return out
+end
+
+---The review as markdown: the body, then the header and a numbered list of
+---drafts. A draft's later lines are indented under its item. No line ends in
+---whitespace. Empty when there is neither a body nor a draft.
+---@param review { body: string|nil, drafts: fathom.Draft[]|nil }
+---@param header string|nil text before the list; nil uses config export.header
+---@return string
+function M.agent_export(review, header)
+  if header == nil then
+    local ok, config = pcall(require, "fathom.config")
+    header = ok and (config.get().export or {}).header or ""
+  end
+  local out = {}
+  local body = lines_clean(review.body or "")
+  vim.list_extend(out, body)
+
+  local drafts = {}
+  for _, draft in ipairs(review.drafts or {}) do
+    if type(draft.body) == "string" and vim.trim(draft.body) ~= "" then
+      table.insert(drafts, draft)
+    end
+  end
+  if #drafts == 0 then
+    return table.concat(out, "\n")
+  end
+
+  local header_lines = lines_clean(header or "")
+  if #header_lines > 0 then
+    if #out > 0 then
+      table.insert(out, "")
+    end
+    vim.list_extend(out, header_lines)
+  end
+  if #out > 0 then
+    table.insert(out, "")
+  end
+  for index, draft in ipairs(drafts) do
+    local marker = string.format("%d. ", index)
+    local text = lines_clean(draft.body)
+    table.insert(out, string.format("%s**[%s]** `%s` - %s", marker, draft.type:upper(), draft_location(draft), text[1] or ""))
+    local indent = string.rep(" ", #marker)
+    for i = 2, #text do
+      table.insert(out, text[i] == "" and "" or (indent .. text[i]))
+    end
+  end
+  return table.concat(out, "\n")
+end
+
+---@class fathom.PromptTarget
+---@field buf integer|nil the prompt buffer, used when it is still valid
+---@field path string|nil the prompt file, used when the buffer is gone
+
+---Lines of the prompt with the export appended after one blank line. Blank
+---lines at the end of the prompt are dropped first, so it does not matter
+---whether the agent left trailing whitespace or newlines.
+---@param existing string[]
+---@param markdown string
+---@return string[]
+function M.prompt_lines(existing, markdown)
+  local lines = vim.deepcopy(existing)
+  while #lines > 0 and vim.trim(lines[#lines]) == "" do
+    table.remove(lines)
+  end
+  if #lines > 0 then
+    table.insert(lines, "")
+  end
+  vim.list_extend(lines, vim.split(markdown, "\n", { plain = true }))
+  return lines
+end
+
+---Append the export to the prompt and save it.
+---@param target fathom.PromptTarget
+---@param markdown string
+---@return boolean|nil ok
+---@return string|nil err
+function M.agent_prompt_write(target, markdown)
+  if type(target) ~= "table" then
+    return nil, "no prompt to write to"
+  end
+  if type(markdown) ~= "string" or vim.trim(markdown) == "" then
+    return nil, "nothing to send"
+  end
+  local buf = target.buf
+  if buf and vim.api.nvim_buf_is_valid(buf) then
+    local name = vim.api.nvim_buf_get_name(buf)
+    if name == "" then
+      return nil, "the prompt buffer has no file"
+    end
+    local lines = M.prompt_lines(vim.api.nvim_buf_get_lines(buf, 0, -1, false), markdown)
+    local was_modifiable = vim.bo[buf].modifiable
+    vim.bo[buf].modifiable = true
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    vim.bo[buf].modifiable = was_modifiable
+    local ok, err = pcall(vim.api.nvim_buf_call, buf, function()
+      vim.cmd("silent write!")
+    end)
+    if not ok then
+      return nil, "could not save the prompt: " .. tostring(err)
+    end
+    return true
+  end
+  local path = target.path
+  if not string_nonempty(path) then
+    return nil, "the prompt buffer is gone"
+  end
+  local existing = {}
+  if vim.fn.filereadable(path) == 1 then
+    local read_ok, read = pcall(vim.fn.readfile, path)
+    if not read_ok then
+      return nil, "could not read the prompt: " .. tostring(read)
+    end
+    existing = read
+  end
+  local ok, result = pcall(vim.fn.writefile, M.prompt_lines(existing, markdown), path)
+  if not ok or result ~= 0 then
+    return nil, "could not write the prompt: " .. tostring(ok and path or result)
+  end
+  return true
+end
+
+---Quit Neovim. Replaced in tests. Always a plain quit, never :cq.
+function M.quit()
+  vim.cmd("qall")
+end
+
+---End the editor session with exit status 0, so the agent keeps the prompt.
+---Saves what can be saved first; if Neovim still cannot quit (an unsaved
+---buffer), it says so and stays open rather than exiting non-zero.
+---@return boolean quit_requested
+function M.agent_session_end()
+  pcall(vim.cmd, "silent! wall")
+  local ok, err = pcall(M.quit)
+  if ok then
+    return true
+  end
+  vim.notify(
+    "Sent to the agent, but Neovim could not quit: " .. tostring(err) .. ". Quit with :qa (not :cq).",
+    vim.log.levels.WARN,
+    { title = "fathom.nvim" }
+  )
+  return false
+end
+
+return M
