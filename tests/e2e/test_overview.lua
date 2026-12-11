@@ -324,10 +324,33 @@ T["issue"]["should make the selected draft an issue with I and take it out of th
   expect_match(log, "title=Two is wrong here", true)
   local commit = vim.trim(E.git(T_DIR .. "/agent", "rev-parse", "HEAD"))
   expect_match(log, "\n\nhttps://github.com/", true)
-  expect_match(log, "/blob/" .. commit .. "/a.txt#L1", true)
+  expect_match(log, "/blob/" .. commit .. "/a.txt#L1\n\nFrom the review of [#7](https://github.com/o/r/pull/7)", true)
   eq(child.lua_get([[#require("fathom.ui.finish")._current().state.review.drafts]]), 0)
   eq(child.lua_get([[#require("fathom.store").get_all()]]), 0)
   expect_match(finish_text(), "issue #42", true)
+end
+
+T["issue"]["should link the PR head when the review's commit is not on GitHub"] = function()
+  local agent = T_DIR .. "/agent"
+  vim.fn.writefile({ "two", "x", "y", "tidied" }, agent .. "/a.txt")
+  E.git(agent, "commit", "-q", "-am", "unpushed")
+  local pr_head = vim.trim(E.git(origin, "rev-parse", "feature"))
+  start()
+  open_review()
+  child.lua([[require("fathom.store").add("a.txt", 1, "issue", "On a pushed line")]])
+  child.lua([[require("fathom.store").add("a.txt", 4, "issue", "On the unpushed line")]])
+  child.type_keys(":wqa<CR>")
+  E.wait_for(ON_FINISH, "the finish screen")
+  child.type_keys("I")
+  finish_wait("issue #42", "the first issue")
+  child.type_keys("I")
+  E.wait_for([[#require("fathom.ui.finish")._current().state.issued == 2]], "the second issue")
+  local log = log_read("issue.log")
+  -- The pushed line carried to the PR head; the unpushed one links its file there.
+  expect_match(log, "/blob/" .. pr_head .. "/a.txt#L1\n\nFrom the review of [#7]", true)
+  expect_match(log, "On the unpushed line\n\nhttps://github.com/", true)
+  expect_match(log, "/blob/" .. pr_head .. "/a.txt\n\nFrom the review of [#7]", true)
+  expect_no_match(log, vim.trim(E.git(agent, "rev-parse", "HEAD")), true)
 end
 
 T["issue"]["should keep the draft when GitHub refuses the issue, with the reason and I to retry"] = function()

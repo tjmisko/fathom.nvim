@@ -693,12 +693,20 @@ local function line_fragment(anchor)
   return "#L" .. anchor.line
 end
 
+---@class fathom.IssueUnpushed
+---@field commit string the PR head on GitHub
+---@field anchor fathom.Anchor|nil the draft carried to the PR head; nil when it could not be
+---@field file boolean the draft's file is at the PR head, for a file link when the lines could not be carried
+
 ---The title and body of the issue a draft becomes: the draft's first line
----as the title; its text and a permalink to its lines at the commit it was
----written on as the body. Old-side lines link at `opts.old_commit` (the
----merge base) when known, else the file without lines. A reply links the PR.
+---as the title; its text, a permalink to its lines, and "From the review of
+---#N" linking the PR as the body. Lines link at the commit the draft was
+---written on, or with `opts.unpushed` (that commit is not on GitHub) at the
+---PR head: the carried lines, else the file, else the PR. Old-side lines
+---link at `opts.old_commit` (the merge base) when known, else the file
+---without lines. A reply has no permalink; the PR line links it.
 ---@param draft fathom.Draft
----@param opts { slug: string, number: integer, host: string|nil, old_commit: string|nil, pr_url: string|nil }
+---@param opts { slug: string, number: integer, host: string|nil, old_commit: string|nil, pr_url: string|nil, unpushed: fathom.IssueUnpushed|nil }
 ---@return { title: string, body: string }
 function M.issue_text(draft, opts)
   local host = opts.host or "https://github.com"
@@ -711,25 +719,42 @@ function M.issue_text(draft, opts)
     end
   end
   title = frame.text_truncate(title, M.ISSUE_TITLE_MAX)
+  local pr_url = opts.pr_url or string.format("%s/%s/pull/%d", host, opts.slug, opts.number)
+  local function blob(commit, path, fragment)
+    local encoded = path:gsub("[^%w%-%._~/]", function(char)
+      return string.format("%%%02X", string.byte(char))
+    end)
+    return string.format("%s/%s/blob/%s/%s%s", host, opts.slug, commit, encoded, fragment)
+  end
   local link = nil
   local anchor = draft.anchor
   if anchor and anchor.path then
-    local commit = anchor.commit
-    local fragment = line_fragment(anchor)
-    if anchor.side == "LEFT" then
-      commit = opts.old_commit
-      if not commit or commit == "" then
-        commit, fragment = anchor.commit, ""
+    if anchor.side == "LEFT" and anchor.line then
+      local commit = opts.old_commit
+      if commit and commit ~= "" then
+        link = blob(commit, anchor.path, line_fragment(anchor))
+      else
+        link = blob(anchor.commit, anchor.path, "")
       end
+    elseif opts.unpushed then
+      local unpushed = opts.unpushed
+      if unpushed.anchor and unpushed.anchor.path then
+        link = blob(unpushed.commit, unpushed.anchor.path, line_fragment(unpushed.anchor))
+      elseif unpushed.file then
+        link = blob(unpushed.commit, anchor.path, "")
+      else
+        link = pr_url
+      end
+    else
+      link = blob(anchor.commit, anchor.path, line_fragment(anchor))
     end
-    local path = anchor.path:gsub("[^%w%-%._~/]", function(char)
-      return string.format("%%%02X", string.byte(char))
-    end)
-    link = string.format("%s/%s/blob/%s/%s%s", host, opts.slug, commit, path, fragment)
-  else
-    link = opts.pr_url or string.format("%s/%s/pull/%d", host, opts.slug, opts.number)
   end
-  return { title = title, body = text .. "\n\n" .. link }
+  local parts = { text }
+  if link and link ~= pr_url then
+    table.insert(parts, link)
+  end
+  table.insert(parts, string.format("From the review of [#%d](%s)", opts.number, pr_url))
+  return { title = title, body = table.concat(parts, "\n\n") }
 end
 
 ---Copy markdown to the + register and check it landed. Without a provider
@@ -1583,6 +1608,50 @@ local function send(screen)
   end
 end
 
+---Where an issue links a draft whose commit is not on GitHub: the draft
+---carried to the PR head (the local <remote>/pr/<n>), or whether its file is
+---there. `callback(nil)` when the commit is on GitHub (the PR head has it),
+---for old-side lines (they are on the base) and for replies. Local git only.
+---@param worktree string
+---@param pr_ref string e.g. origin/pr/18
+---@param draft fathom.Draft
+---@param callback fun(unpushed: fathom.IssueUnpushed|nil)
+function M.issue_unpushed(worktree, pr_ref, draft, callback)
+  local anchor = draft.anchor
+  if not anchor or anchor.side == "LEFT" or type(anchor.commit) ~= "string" or anchor.commit == "" then
+    callback(nil)
+    return
+  end
+  git.git_run(worktree, { "rev-list", "--count", pr_ref .. ".." .. anchor.commit }, nil, function(count_err, stdout)
+    local count = tonumber(vim.trim(stdout or ""))
+    if count_err or not count or count < 1 then
+      callback(nil)
+      return
+    end
+    git.rev_parse(worktree, pr_ref, function(head_err, pr_head)
+      if head_err or not pr_head then
+        callback(nil)
+        return
+      end
+      git.diff_text(worktree, anchor.commit, pr_head, nil, function(diff_err, diff)
+        if diff_err then
+          callback({ commit = pr_head, file = false })
+          return
+        end
+        local carried = core_review.review_unpushed_plan({ drafts = { draft } }, diff, pr_head)
+        local placement = carried and carried.by_id[draft.id]
+        if placement and placement.kind == "carried" and placement.anchor then
+          callback({ commit = pr_head, anchor = placement.anchor, file = true })
+          return
+        end
+        git.git_run(worktree, { "cat-file", "-e", pr_head .. ":" .. anchor.path }, nil, function(missing)
+          callback({ commit = pr_head, file = missing == nil })
+        end)
+      end)
+    end)
+  end)
+end
+
 ---Make the draft under the cursor into a GitHub issue at once (I): it is
 ---marked "creating issue" until GitHub answers; then it leaves the review
 ---(and the comment store) and is listed as "issue #N", or stays marked with
@@ -1609,13 +1678,6 @@ local function issue_create(screen)
     old_commit = screen.merge_base or nil
   end
   local url = type(snapshot.url) == "string" and snapshot.url ~= "" and snapshot.url or nil
-  local issue = M.issue_text(draft, {
-    slug = session.repo.slug,
-    number = session.number,
-    host = url and url:match("^(https?://[^/]+)/") or nil,
-    old_commit = old_commit,
-    pr_url = url,
-  })
   if not screen.timer then
     screen.timer = vim.uv.new_timer()
     screen.timer:start(80, 80, vim.schedule_wrap(function()
@@ -1628,24 +1690,35 @@ local function issue_create(screen)
   end
   draw(screen)
   local id = draft.id
-  github.issue_create({
-    slug = session.repo.slug,
-    repository_id = snapshot.repo_id,
-    title = issue.title,
-    body = issue.body,
-  }, nil, function(create_err, created)
-    local left = M.state_issue_settle(state, id, create_err, created)
-    if left then
-      if left.store_id then
-        require("fathom.store").delete(left.store_id)
+  local pr_ref = (session.repo.remote or "origin") .. "/pr/" .. session.number
+  M.issue_unpushed(session.worktree, pr_ref, draft, function(unpushed)
+    local issue = M.issue_text(draft, {
+      slug = session.repo.slug,
+      number = session.number,
+      host = url and url:match("^(https?://[^/]+)/") or nil,
+      old_commit = old_commit,
+      pr_url = url,
+      unpushed = unpushed,
+    })
+    github.issue_create({
+      slug = session.repo.slug,
+      repository_id = snapshot.repo_id,
+      title = issue.title,
+      body = issue.body,
+    }, nil, function(create_err, created)
+      local left = M.state_issue_settle(state, id, create_err, created)
+      if left then
+        if left.store_id then
+          require("fathom.store").delete(left.store_id)
+        end
+        review_save(screen)
+        notify(string.format("Created issue #%d from the draft on %s", created.number, draft_describe(left)))
       end
-      review_save(screen)
-      notify(string.format("Created issue #%d from the draft on %s", created.number, draft_describe(left)))
-    end
-    if not M.state_issue_busy(state) and not state.sending then
-      timer_stop(screen)
-    end
-    draw(screen)
+      if not M.state_issue_busy(state) and not state.sending then
+        timer_stop(screen)
+      end
+      draw(screen)
+    end)
   end)
 end
 

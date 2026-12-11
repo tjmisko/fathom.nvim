@@ -844,35 +844,57 @@ T["issues"] = MiniTest.new_set()
 
 local ISSUE_OPTS = { slug = "o/r", number = 18 }
 
+local FROM = "\n\nFrom the review of [#18](https://github.com/o/r/pull/18)"
+
 T["issues"]["should title the issue with the draft's first line and link its lines at the draft's commit"] = function()
   local draft = { id = "d1", type = "issue", body = "\n  Cache misses on force-push  \nmore detail", anchor = { commit = "abc123", path = "lua/a.lua", side = "RIGHT", line = 4 } }
   local issue = finish.issue_text(draft, ISSUE_OPTS)
   eq(issue.title, "Cache misses on force-push")
-  eq(issue.body, "Cache misses on force-push  \nmore detail\n\nhttps://github.com/o/r/blob/abc123/lua/a.lua#L4")
+  eq(issue.body, "Cache misses on force-push  \nmore detail\n\nhttps://github.com/o/r/blob/abc123/lua/a.lua#L4" .. FROM)
 end
 
 T["issues"]["should link a range, a file, and percent-encode an unusual path"] = function()
   local range = { body = "x", anchor = { commit = "c", path = "a.lua", side = "RIGHT", line = 4, line_end = 6 } }
-  expect_match(finish.issue_text(range, ISSUE_OPTS).body, "/blob/c/a.lua#L4%-L6$")
+  expect_match(finish.issue_text(range, ISSUE_OPTS).body, "/blob/c/a.lua#L4%-L6\n\nFrom")
   local file = { body = "x", anchor = { commit = "c", path = "a.lua" } }
-  expect_match(finish.issue_text(file, ISSUE_OPTS).body, "/blob/c/a.lua$")
+  expect_match(finish.issue_text(file, ISSUE_OPTS).body, "/blob/c/a.lua\n\nFrom")
   local odd = { body = "x", anchor = { commit = "c", path = "dir with space/naïve#1.lua", side = "RIGHT", line = 1 } }
-  expect_match(finish.issue_text(odd, ISSUE_OPTS).body, "/blob/c/dir%%20with%%20space/na%%C3%%AFve%%231.lua#L1$")
+  expect_match(finish.issue_text(odd, ISSUE_OPTS).body, "/blob/c/dir%%20with%%20space/na%%C3%%AFve%%231.lua#L1\n\nFrom")
 end
 
 T["issues"]["should link old-side lines at the merge base, or the file when it is unknown"] = function()
   local old = { body = "x", anchor = { commit = "c", path = "a.lua", side = "LEFT", line = 3 } }
-  expect_match(finish.issue_text(old, vim.tbl_extend("force", ISSUE_OPTS, { old_commit = "base9" })).body, "/blob/base9/a.lua#L3$")
-  expect_match(finish.issue_text(old, ISSUE_OPTS).body, "/blob/c/a.lua$")
+  expect_match(finish.issue_text(old, vim.tbl_extend("force", ISSUE_OPTS, { old_commit = "base9" })).body, "/blob/base9/a.lua#L3\n\nFrom")
+  expect_match(finish.issue_text(old, ISSUE_OPTS).body, "/blob/c/a.lua\n\nFrom")
+  -- Unpushed commits do not move the base.
+  local unpushed = { commit = "head1", anchor = { commit = "head1", path = "a.lua", side = "LEFT", line = 9 }, file = true }
+  expect_match(finish.issue_text(old, vim.tbl_extend("force", ISSUE_OPTS, { old_commit = "base9", unpushed = unpushed })).body, "/blob/base9/a.lua#L3\n")
 end
 
-T["issues"]["should link the PR for a reply and use the PR's host"] = function()
+T["issues"]["should say which review a reply came from, linking the PR once, on the PR's host"] = function()
   local reply = { body = "x", reply_to = "T1" }
-  expect_match(finish.issue_text(reply, ISSUE_OPTS).body, "\n\nhttps://github.com/o/r/pull/18$")
+  eq(finish.issue_text(reply, ISSUE_OPTS).body, "x" .. FROM)
   local opts = vim.tbl_extend("force", ISSUE_OPTS, { host = "https://ghe.example", pr_url = "https://ghe.example/o/r/pull/18" })
-  expect_match(finish.issue_text(reply, opts).body, "https://ghe.example/o/r/pull/18$")
+  eq(finish.issue_text(reply, opts).body, "x\n\nFrom the review of [#18](https://ghe.example/o/r/pull/18)")
   local line = { body = "x", anchor = { commit = "c", path = "a.lua", side = "RIGHT", line = 1 } }
-  expect_match(finish.issue_text(line, opts).body, "^x\n\nhttps://ghe.example/o/r/blob/c/a.lua#L1$")
+  eq(finish.issue_text(line, opts).body, "x\n\nhttps://ghe.example/o/r/blob/c/a.lua#L1\n\nFrom the review of [#18](https://ghe.example/o/r/pull/18)")
+end
+
+T["issues"]["should link the line carried to the PR head when the draft's commit is not on GitHub"] = function()
+  local draft = { body = "x", anchor = { commit = "local1", path = "a.lua", side = "RIGHT", line = 5, line_end = 6 } }
+  local unpushed = { commit = "head1", anchor = { commit = "head1", path = "b.lua", side = "RIGHT", line = 3, line_end = 4 }, file = true }
+  eq(finish.issue_text(draft, vim.tbl_extend("force", ISSUE_OPTS, { unpushed = unpushed })).body,
+    "x\n\nhttps://github.com/o/r/blob/head1/b.lua#L3-L4" .. FROM)
+end
+
+T["issues"]["should link the file at the PR head, or the PR, when the lines exist only in unpushed commits"] = function()
+  local draft = { body = "x", anchor = { commit = "local1", path = "a.lua", side = "RIGHT", line = 5 } }
+  local at_head = vim.tbl_extend("force", ISSUE_OPTS, { unpushed = { commit = "head1", file = true } })
+  eq(finish.issue_text(draft, at_head).body, "x\n\nhttps://github.com/o/r/blob/head1/a.lua" .. FROM)
+  local nowhere = vim.tbl_extend("force", ISSUE_OPTS, { unpushed = { commit = "head1", file = false } })
+  eq(finish.issue_text(draft, nowhere).body, "x" .. FROM)
+  local file_draft = { body = "x", anchor = { commit = "local1", path = "new.lua" } }
+  eq(finish.issue_text(file_draft, at_head).body, "x\n\nhttps://github.com/o/r/blob/head1/new.lua" .. FROM)
 end
 
 T["issues"]["should cut a long title"] = function()
