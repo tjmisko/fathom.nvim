@@ -505,4 +505,241 @@ T["pull"]["should give a spawn error when gh is not installed"] = function()
   expect_match(err, "ENOENT")
 end
 
+T["pull"]["should read reviews, pushes, checks, the viewer and the repository id for the overview"] = function()
+  local pr = pull_request({
+    url = "https://github.com/owner/name/pull/7",
+    createdAt = "2026-12-01T00:00:00Z",
+    additions = 10,
+    deletions = 4,
+    changedFiles = 2,
+    reviews = { nodes = {
+      { id = "R1", state = "CHANGES_REQUESTED", body = "fix it", submittedAt = "2026-12-01T12:00:00Z", author = { login = "rev" } },
+    } },
+    pushes = { nodes = {
+      { commit = { oid = "c0", messageHeadline = "initial", committedDate = "2026-11-30T00:00:00Z", author = { name = "A", user = { login = "agent" } } } },
+      { commit = { oid = "c1", messageHeadline = "fix one", committedDate = "2026-12-03T00:00:00Z", author = { name = "A", user = { login = "agent" } } } },
+      { commit = { oid = "c2", messageHeadline = "fix two", committedDate = "2026-12-03T00:05:00Z", author = { name = "Bot Name", user = vim.NIL } } },
+    } },
+    checks = { nodes = { { commit = { statusCheckRollup = { state = "PENDING", contexts = { nodes = {
+      { __typename = "CheckRun", name = "test", status = "COMPLETED", conclusion = "SUCCESS" },
+      { __typename = "CheckRun", name = "lint", status = "COMPLETED", conclusion = "FAILURE" },
+      { __typename = "CheckRun", name = "e2e", status = "IN_PROGRESS", conclusion = vim.NIL },
+      { __typename = "StatusContext", context = "ci/legacy", state = "SUCCESS" },
+      { __typename = "StatusContext", context = "ci/odd", state = "WHATEVER" },
+    } } } } } } },
+  })
+  local answer = response(pr)
+  answer.data.viewer = { login = "me" }
+  answer.data.repository.id = "R_repo"
+  github.runner_set(runner_stub(function()
+    return ok_json(answer)
+  end))
+  local err, snapshot = await(function(cb)
+    github.pull("owner/name", 7, nil, cb)
+  end)
+  eq(err, nil)
+  eq(snapshot.viewer, "me")
+  eq(snapshot.repo_id, "R_repo")
+  eq(snapshot.url, "https://github.com/owner/name/pull/7")
+  eq(snapshot.created_at, "2026-12-01T00:00:00Z")
+  eq({ snapshot.additions, snapshot.deletions, snapshot.changed_files }, { 10, 4, 2 })
+  eq(snapshot.reviews, {
+    { kind = "review", id = "R1", state = "CHANGES_REQUESTED", body = "fix it", created_at = "2026-12-01T12:00:00Z", author = "rev" },
+  })
+  eq(snapshot.checks, {
+    { name = "test", state = "passed" },
+    { name = "lint", state = "failed" },
+    { name = "e2e", state = "pending" },
+    { name = "ci/legacy", state = "passed" },
+    { name = "ci/odd", state = "pending" },
+  })
+  -- The review, the comment, then one push of the two commits after opening.
+  eq(vim.tbl_map(function(entry)
+    return entry.kind
+  end, snapshot.timeline), { "review", "comment", "push" })
+  local push = snapshot.timeline[3]
+  eq(push.author, "agent")
+  eq(vim.tbl_map(function(c)
+    return c.oid
+  end, push.commits), { "c1", "c2" })
+  eq(push.commits[2].author, "Bot Name")
+end
+
+T["pull"]["should sum the diffstat from the files when the PR's totals are missing"] = function()
+  local pr = pull_request({
+    files = connection({
+      { path = "a.lua", additions = 3, deletions = 1, changeType = "MODIFIED" },
+      { path = "b.lua", additions = 2, deletions = 0, changeType = "ADDED" },
+    }),
+  })
+  github.runner_set(runner_stub(function()
+    return ok_json(response(pr))
+  end))
+  local _, snapshot = await(function(cb)
+    github.pull("owner/name", 7, nil, cb)
+  end)
+  eq({ snapshot.additions, snapshot.deletions, snapshot.changed_files }, { 5, 1, 2 })
+  eq(snapshot.checks, {})
+  eq(snapshot.reviews, {})
+  eq(snapshot.viewer, nil)
+end
+
+T["timeline"] = MiniTest.new_set()
+
+T["timeline"]["should order entries by time, keep ties in order and group consecutive commits"] = function()
+  local comments = {
+    { kind = "comment", id = "C1", created_at = "2026-12-02T00:00:00Z" },
+    { kind = "comment", id = "C2", created_at = "2026-12-04T00:00:00Z" },
+  }
+  local reviews = { { kind = "review", id = "R1", created_at = "2026-12-02T00:00:00Z" } }
+  local commits = {
+    { oid = "a", created_at = "2026-12-03T00:00:00Z", author = "x" },
+    { oid = "b", created_at = "2026-12-03T01:00:00Z", author = "x" },
+    { oid = "c", created_at = "2026-12-05T00:00:00Z", author = "y" },
+  }
+  local timeline = github.timeline_build(comments, reviews, commits, "2026-12-01T00:00:00Z")
+  eq(vim.tbl_map(function(e)
+    return e.id or (e.kind .. #e.commits)
+  end, timeline), { "C1", "R1", "push2", "C2", "push1" })
+  eq(timeline[5].author, "y")
+end
+
+T["timeline"]["should leave out commits from before the PR was opened, and keep all when that is unknown"] = function()
+  local commits = { { oid = "a", created_at = "2026-11-01T00:00:00Z" }, { oid = "b", created_at = "2026-12-05T00:00:00Z" } }
+  eq(#github.timeline_build({}, {}, commits, "2026-12-01T00:00:00Z")[1].commits, 1)
+  eq(#github.timeline_build({}, {}, commits, "")[1].commits, 2)
+  eq(github.timeline_build({}, {}, {}, ""), {})
+end
+
+T["comment_post"] = MiniTest.new_set()
+
+T["comment_post"]["should post with addComment on the PR's id and map the comment"] = function()
+  github.runner_set(runner_stub(function()
+    return ok_json({ data = { addComment = { commentEdge = { node = {
+      id = "IC_1", body = "hi", createdAt = "2026-12-10T00:00:00Z", author = { login = "me" }, url = "https://github.com/o/r/pull/7#issuecomment-1",
+    } } } } })
+  end))
+  local err, comment = await(function(cb)
+    github.comment_post("PR_7", "hi \"there\"\nsecond line", nil, cb)
+  end)
+  eq(err, nil)
+  eq(comment, { kind = "comment", id = "IC_1", body = "hi", created_at = "2026-12-10T00:00:00Z", author = "me", url = "https://github.com/o/r/pull/7#issuecomment-1" })
+  eq(variable(calls[1].cmd, "query"), github.COMMENT_MUTATION)
+  eq(variable(calls[1].cmd, "subject"), "PR_7")
+  eq({ variable(calls[1].cmd, "body") }, { "hi \"there\"\nsecond line", "-f" })
+end
+
+T["comment_post"]["should report GitHub's refusal and an answer without the comment"] = function()
+  github.runner_set(runner_stub(function()
+    return ok_json({ data = { addComment = vim.NIL }, errors = { { message = "Could not resolve to a node" } } })
+  end))
+  local err = await(function(cb)
+    github.comment_post("PR_7", "hi", nil, cb)
+  end)
+  expect_match(err, "Could not resolve to a node", true)
+  github.runner_set(runner_stub(function()
+    return ok_json({ data = { addComment = { commentEdge = vim.NIL } } })
+  end))
+  err = await(function(cb)
+    github.comment_post("PR_7", "hi", nil, cb)
+  end)
+  eq(err, "GitHub did not return the comment")
+end
+
+T["comment_post"]["should refuse a missing id or empty text without running gh"] = function()
+  github.runner_set(runner_stub(function()
+    error("no request expected")
+  end))
+  for _, case in ipairs({ { nil, "hi" }, { "", "hi" }, { "PR_7", "" }, { "PR_7", " \n " }, { "PR_7", 42 } }) do
+    local err = await(function(cb)
+      github.comment_post(case[1], case[2], nil, cb)
+    end)
+    eq(type(err), "string")
+  end
+  eq(#calls, 0)
+end
+
+T["issue_create"] = MiniTest.new_set()
+
+local function issue_answer()
+  return ok_json({ data = { createIssue = { issue = { id = "I_1", number = 42, url = "https://github.com/o/r/issues/42" } } } })
+end
+
+T["issue_create"]["should create the issue in one request when the repository id is known"] = function()
+  github.runner_set(runner_stub(function()
+    return issue_answer()
+  end))
+  local err, issue = await(function(cb)
+    github.issue_create({ slug = "o/r", repository_id = "R_1", title = "Fix it", body = "text\n\nlink" }, nil, cb)
+  end)
+  eq(err, nil)
+  eq(issue, { id = "I_1", number = 42, url = "https://github.com/o/r/issues/42" })
+  eq(#calls, 1)
+  eq(variable(calls[1].cmd, "query"), github.ISSUE_MUTATION)
+  eq(variable(calls[1].cmd, "repo"), "R_1")
+  eq(variable(calls[1].cmd, "title"), "Fix it")
+  eq(variable(calls[1].cmd, "body"), "text\n\nlink")
+end
+
+T["issue_create"]["should look up the repository id first when it is not known"] = function()
+  github.runner_set(runner_stub(function(cmd)
+    if variable(cmd, "query") == github.REPOSITORY_ID_QUERY then
+      return ok_json({ data = { repository = { id = "R_looked" } } })
+    end
+    return issue_answer()
+  end))
+  local err, issue = await(function(cb)
+    github.issue_create({ slug = "o/r", title = "Fix it", body = "" }, nil, cb)
+  end)
+  eq(err, nil)
+  eq(issue.number, 42)
+  eq(#calls, 2)
+  eq(variable(calls[1].cmd, "owner"), "o")
+  eq(variable(calls[2].cmd, "repo"), "R_looked")
+end
+
+T["issue_create"]["should fail when the repository is not found or GitHub refuses"] = function()
+  github.runner_set(runner_stub(function()
+    return ok_json({ data = { repository = vim.NIL } })
+  end))
+  local err = await(function(cb)
+    github.issue_create({ slug = "o/r", title = "t", body = "" }, nil, cb)
+  end)
+  eq(err, "no repository o/r on GitHub")
+  github.runner_set(runner_stub(function()
+    return { code = 1, stdout = "", stderr = "HTTP 410: Issues are disabled" }
+  end))
+  err = await(function(cb)
+    github.issue_create({ slug = "o/r", repository_id = "R_1", title = "t", body = "" }, nil, cb)
+  end)
+  expect_match(err, "Issues are disabled", true)
+  github.runner_set(runner_stub(function()
+    return ok_json({ data = { createIssue = { issue = { id = "I_1" } } } })
+  end))
+  err = await(function(cb)
+    github.issue_create({ slug = "o/r", repository_id = "R_1", title = "t", body = "" }, nil, cb)
+  end)
+  eq(err, "GitHub did not return the issue")
+end
+
+T["issue_create"]["should refuse bad requests without running gh"] = function()
+  github.runner_set(runner_stub(function()
+    error("no request expected")
+  end))
+  local bad = {
+    "not a table",
+    { slug = "nope", title = "t", body = "" },
+    { slug = "o/r", title = "", body = "" },
+    { slug = "o/r", title = "  ", body = "" },
+    { slug = "o/r", title = "t", body = nil },
+  }
+  for _, request in ipairs(bad) do
+    local err = await(function(cb)
+      github.issue_create(request, nil, cb)
+    end)
+    eq(type(err), "string")
+  end
+  eq(#calls, 0)
+end
+
 return T

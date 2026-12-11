@@ -28,11 +28,24 @@ local THREAD_NODE = [[id isResolved isOutdated path line startLine diffSide star
           pullRequestReview{id state} replyTo{id} commit{oid} originalCommit{oid} outdated } }]]
 local COMMENT_NODE = "id body createdAt author{login}"
 
+-- For the overview: submitted reviews, the commits pushed (the last 100),
+-- and the checks on the head commit. Not paginated: the overview shows what
+-- the first page holds.
+local OVERVIEW_FIELDS = [[
+    url createdAt additions deletions changedFiles
+    reviews(first:100, states:[APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]){ nodes{ id state body submittedAt author{login} } }
+    pushes: commits(last:100){ nodes{ commit{ oid messageHeadline committedDate author{ name user{login} } } } }
+    checks: commits(last:1){ nodes{ commit{ statusCheckRollup{ state contexts(first:100){ nodes{
+      __typename ... on CheckRun{ name status conclusion } ... on StatusContext{ context state } } } } } } }]]
+
 M.PULL_QUERY = [[
 query($owner:String!,$name:String!,$number:Int!){
   rateLimit{cost remaining}
-  repository(owner:$owner,name:$name){ pullRequest(number:$number){
+  viewer{login}
+  repository(owner:$owner,name:$name){ id pullRequest(number:$number){
     id title body headRefOid baseRefOid headRefName baseRefName state author{login}
+]] .. OVERVIEW_FIELDS .. [[
+
     files(first:100){ totalCount pageInfo{hasNextPage endCursor} nodes{ ]] .. FILE_NODE .. [[ } }
     pending: reviews(first:1, states:[PENDING]){ nodes{ id body commit{oid} viewerDidAuthor
       comments(first:100){ nodes{ id body path line startLine } } } }
@@ -331,16 +344,153 @@ local function pull_request_of(data, slug, number)
   return pr
 end
 
+---@param node table
+---@return table
+local function review_map(node)
+  return {
+    kind = "review",
+    id = text(node.id),
+    state = text(node.state),
+    body = text(node.body),
+    created_at = text(node.submittedAt),
+    author = login(node.author),
+  }
+end
+
+---A commit pushed to the PR, from the `pushes` alias.
+---@param node any
+---@return table|nil
+local function push_commit_map(node)
+  local commit = type(node) == "table" and type(node.commit) == "table" and node.commit or nil
+  if not commit or type(commit.oid) ~= "string" then
+    return nil
+  end
+  local author = type(commit.author) == "table" and commit.author or {}
+  local who = login(author.user)
+  return {
+    oid = commit.oid,
+    headline = text(commit.messageHeadline),
+    created_at = text(commit.committedDate),
+    author = who ~= "" and who or text(author.name),
+  }
+end
+
+local CHECK_RUN_STATE = {
+  SUCCESS = "passed",
+  NEUTRAL = "passed",
+  SKIPPED = "passed",
+  FAILURE = "failed",
+  TIMED_OUT = "failed",
+  CANCELLED = "failed",
+  ACTION_REQUIRED = "failed",
+  STARTUP_FAILURE = "failed",
+  STALE = "failed",
+}
+local STATUS_STATE = { SUCCESS = "passed", FAILURE = "failed", ERROR = "failed", PENDING = "pending", EXPECTED = "pending" }
+
+---The checks on the head commit, each passed, failed or pending.
+---@param checks any the `checks` alias
+---@return { name: string, state: "passed"|"failed"|"pending" }[]
+local function checks_map(checks)
+  local node = type(checks) == "table" and list(checks.nodes)[1] or nil
+  local commit = type(node) == "table" and type(node.commit) == "table" and node.commit or {}
+  local rollup = type(commit.statusCheckRollup) == "table" and commit.statusCheckRollup or {}
+  local contexts = type(rollup.contexts) == "table" and list(rollup.contexts.nodes) or {}
+  local out = {}
+  for _, context in ipairs(contexts) do
+    if type(context) == "table" then
+      if context.__typename == "StatusContext" then
+        table.insert(out, { name = text(context.context), state = STATUS_STATE[context.state] or "pending" })
+      else
+        local state = "pending"
+        if context.status == "COMPLETED" then
+          state = CHECK_RUN_STATE[context.conclusion] or "failed"
+        end
+        table.insert(out, { name = text(context.name), state = state })
+      end
+    end
+  end
+  return out
+end
+
+---The conversation, oldest first: issue comments, submitted reviews, and the
+---commits pushed after the PR was opened, consecutive ones as one push.
+---Commits from before the PR was opened are part of opening it and left out.
+---@param comments table[]
+---@param reviews table[]
+---@param commits table[]
+---@param opened_at string ISO 8601, "" when unknown
+---@return table[]
+function M.timeline_build(comments, reviews, commits, opened_at)
+  local entries = {}
+  for _, entry in ipairs(comments) do
+    table.insert(entries, { entry = entry })
+  end
+  for _, entry in ipairs(reviews) do
+    table.insert(entries, { entry = entry })
+  end
+  for _, commit in ipairs(commits) do
+    if opened_at == "" or commit.created_at > opened_at then
+      table.insert(entries, { commit = commit, entry = { created_at = commit.created_at } })
+    end
+  end
+  -- ISO 8601 in UTC sorts as text; ties keep their order.
+  for index, item in ipairs(entries) do
+    item.order = index
+  end
+  table.sort(entries, function(a, b)
+    local a_at, b_at = a.entry.created_at or "", b.entry.created_at or ""
+    if a_at ~= b_at then
+      return a_at < b_at
+    end
+    return a.order < b.order
+  end)
+  local timeline = {}
+  for _, item in ipairs(entries) do
+    local last = timeline[#timeline]
+    if not item.commit then
+      table.insert(timeline, item.entry)
+    elseif last and last.kind == "push" then
+      table.insert(last.commits, item.commit)
+    else
+      table.insert(timeline, { kind = "push", author = item.commit.author, created_at = item.commit.created_at, commits = { item.commit } })
+    end
+  end
+  return timeline
+end
+
 ---Map the pull query's pullRequest into the cache shape (core/cache.lua),
 ---with all connection pages already merged into it.
 ---@param pr table
+---@param extra { viewer: string|nil, repo_id: string|nil }|nil read outside the pullRequest
 ---@return table snapshot
-function M.snapshot_from_pull_request(pr)
+function M.snapshot_from_pull_request(pr, extra)
+  extra = extra or {}
   local files = type(pr.files) == "table" and pr.files or {}
   local threads = type(pr.reviewThreads) == "table" and pr.reviewThreads or {}
   local comments = type(pr.comments) == "table" and pr.comments or {}
+  local reviews = type(pr.reviews) == "table" and vim.tbl_map(review_map, list(pr.reviews.nodes)) or {}
+  local commits = {}
+  for _, node in ipairs(type(pr.pushes) == "table" and list(pr.pushes.nodes) or {}) do
+    local commit = push_commit_map(node)
+    if commit then
+      table.insert(commits, commit)
+    end
+  end
+  local file_list = vim.tbl_map(file_map, list(files.nodes))
+  local additions, deletions = tonumber(pr.additions), tonumber(pr.deletions)
+  if not additions or not deletions then
+    additions, deletions = 0, 0
+    for _, file in ipairs(file_list) do
+      additions, deletions = additions + file.additions, deletions + file.deletions
+    end
+  end
   return {
     id = text(pr.id),
+    repo_id = type(extra.repo_id) == "string" and extra.repo_id or nil,
+    viewer = type(extra.viewer) == "string" and extra.viewer or nil,
+    url = text(pr.url),
+    created_at = text(pr.createdAt),
     head_oid = text(pr.headRefOid),
     base_oid = text(pr.baseRefOid),
     title = text(pr.title),
@@ -349,12 +499,15 @@ function M.snapshot_from_pull_request(pr)
     author = login(pr.author),
     base = text(pr.baseRefName),
     head = text(pr.headRefName),
-    checks = {},
-    reviews = {},
+    additions = additions,
+    deletions = deletions,
+    changed_files = tonumber(pr.changedFiles) or #file_list,
+    checks = checks_map(pr.checks),
+    reviews = vim.deepcopy(reviews),
     pending_review = pending_review_map(pr.pending),
     threads = vim.tbl_map(thread_map, list(threads.nodes)),
-    timeline = vim.tbl_map(issue_comment_map, list(comments.nodes)),
-    files = vim.tbl_map(file_map, list(files.nodes)),
+    timeline = M.timeline_build(vim.tbl_map(issue_comment_map, list(comments.nodes)), reviews, commits, text(pr.createdAt)),
+    files = file_list,
   }
 end
 
@@ -470,7 +623,11 @@ function M.pull(slug, number, opts, callback)
       index = index + 1
       local connection = M.PAGED_CONNECTIONS[index]
       if not connection then
-        callback(nil, M.snapshot_from_pull_request(pr), meta)
+        local repository = data.repository
+        callback(nil, M.snapshot_from_pull_request(pr, {
+          viewer = type(data.viewer) == "table" and data.viewer.login or nil,
+          repo_id = type(repository.id) == "string" and repository.id or nil,
+        }), meta)
         return
       end
       if type(pr[connection.name]) ~= "table" then
@@ -985,6 +1142,149 @@ function M.submit(request, opts, callback)
   end
 
   check()
+end
+
+-- PR comments and issues ------------------------------------------------------
+--
+-- Posted at once, one request each (an issue needs the repository's id; one
+-- more request when the caller does not have it). Creating only (rule 3).
+
+M.COMMENT_MUTATION = [[
+mutation($subject:ID!,$body:String!){
+  addComment(input:{subjectId:$subject, body:$body}){ commentEdge{ node{ id body createdAt author{login} url } } }
+}
+]]
+
+M.ISSUE_MUTATION = [[
+mutation($repo:ID!,$title:String!,$body:String!){
+  createIssue(input:{repositoryId:$repo, title:$title, body:$body}){ issue{ id number url } }
+}
+]]
+
+M.REPOSITORY_ID_QUERY = [[
+query($owner:String!,$name:String!){ repository(owner:$owner,name:$name){ id } }
+]]
+
+---@param value any
+---@return boolean
+local function nonempty(value)
+  return type(value) == "string" and vim.trim(value) ~= ""
+end
+
+---@class fathom.PostedComment
+---@field kind "comment"
+---@field id string
+---@field body string
+---@field created_at string
+---@field author string
+---@field url string
+
+---Post a comment on a PR (or an issue): addComment with the PR's node id.
+---`callback(nil, comment)` in the cache's timeline shape; an error otherwise.
+---@param subject_id string the PR's node id (the cache's `id`)
+---@param body string
+---@param opts fathom.GithubOpts|nil
+---@param callback fun(err: string|nil, comment: fathom.PostedComment|nil)
+function M.comment_post(subject_id, body, opts, callback)
+  if not nonempty(subject_id) then
+    vim.schedule(function()
+      callback("the PR's id is not known yet; R reads it from GitHub")
+    end)
+    return
+  end
+  if not nonempty(body) then
+    vim.schedule(function()
+      callback("a comment needs text")
+    end)
+    return
+  end
+  M.graphql(M.COMMENT_MUTATION, { subject = subject_id, body = body }, opts, function(err, data)
+    if err then
+      callback(err)
+      return
+    end
+    local payload = type(data.addComment) == "table" and data.addComment or {}
+    local edge = type(payload.commentEdge) == "table" and payload.commentEdge or {}
+    local node = type(edge.node) == "table" and edge.node or nil
+    if not node or not nonempty(node.id) then
+      callback("GitHub did not return the comment")
+      return
+    end
+    local comment = issue_comment_map(node)
+    comment.url = text(node.url)
+    callback(nil, comment)
+  end)
+end
+
+---@class fathom.IssueRequest
+---@field slug string owner/name
+---@field repository_id string|nil the repository's node id; looked up when nil
+---@field title string
+---@field body string
+
+---@class fathom.CreatedIssue
+---@field id string
+---@field number integer
+---@field url string
+
+---Create an issue in a repository. `callback(nil, issue)`; an error otherwise.
+---@param request fathom.IssueRequest
+---@param opts fathom.GithubOpts|nil
+---@param callback fun(err: string|nil, issue: fathom.CreatedIssue|nil)
+function M.issue_create(request, opts, callback)
+  local function fail_soon(message)
+    vim.schedule(function()
+      callback(message)
+    end)
+  end
+  if type(request) ~= "table" then
+    return fail_soon("issue_create needs a request")
+  end
+  local owner, name = slug_split(request.slug)
+  if not owner then
+    return fail_soon(string.format("not a GitHub repository: %s", tostring(request.slug)))
+  end
+  if not nonempty(request.title) then
+    return fail_soon("an issue needs a title")
+  end
+  if type(request.body) ~= "string" then
+    return fail_soon("an issue body must be text")
+  end
+
+  local function create(repository_id)
+    local variables = { repo = repository_id, title = request.title, body = request.body }
+    M.graphql(M.ISSUE_MUTATION, variables, opts, function(err, data)
+      if err then
+        callback(err)
+        return
+      end
+      local payload = type(data.createIssue) == "table" and data.createIssue or {}
+      local issue = type(payload.issue) == "table" and payload.issue or nil
+      local number = issue and tonumber(issue.number)
+      if not issue or not number then
+        callback("GitHub did not return the issue")
+        return
+      end
+      callback(nil, { id = text(issue.id), number = number, url = text(issue.url) })
+    end)
+  end
+
+  if nonempty(request.repository_id) then
+    create(request.repository_id)
+    return
+  end
+  M.graphql(M.REPOSITORY_ID_QUERY, { owner = owner, name = name }, opts, function(err, data)
+    if err then
+      callback(err)
+      return
+    end
+    local repository = type(data.repository) == "table" and data.repository or nil
+    if not repository or not nonempty(repository.id) then
+      callback("no repository " .. request.slug .. " on GitHub")
+      return
+    end
+    create(repository.id)
+  end)
 end
 
 return M
