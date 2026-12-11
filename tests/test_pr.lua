@@ -1,5 +1,5 @@
 local H = dofile("tests/helpers.lua")
-local eq, neq, expect_match = H.eq, H.neq, H.expect_match
+local eq, neq, expect_match, expect_no_match = H.eq, H.neq, H.expect_match, H.expect_no_match
 local pr = require("fathom.pr")
 
 local T = MiniTest.new_set()
@@ -390,9 +390,21 @@ T["moved_message"]["should use the singular for one commit and name only the com
     "#7 moved 1 commit ahead; :Fathom forward moves the review to it, or keep reviewing a1b2c3d")
 end
 
-T["moved_message"]["should say the head was rewritten and offer force"] = function()
-  expect_match(pr.moved_message(7, { oid = NEW, count = 3, rewritten = true }, PINNED, nil),
-    "^#7 was rewritten %(now f6e5d4c%); :Fathom forward force moves the review to it")
+T["moved_message"]["should offer plain forward when the head was rewritten and the worktree has no commits of its own"] = function()
+  eq(pr.moved_message(7, { oid = NEW, count = 3, rewritten = true, own = false }, PINNED, "<leader>vf"),
+    "#7 was rewritten (now f6e5d4c); <leader>vf or :Fathom forward moves the review to it, or keep reviewing a1b2c3d")
+  expect_no_match(pr.moved_message(7, { oid = NEW, rewritten = true }, PINNED, nil), "force")
+end
+
+T["moved_message"]["should offer only force when the head was rewritten and the worktree has commits of its own"] = function()
+  local message = pr.moved_message(7, { oid = NEW, count = 3, rewritten = true, own = true }, PINNED, "<leader>vf")
+  eq(message, "#7 was rewritten (now f6e5d4c) and the worktree has commits of its own; :Fathom forward force moves the review to it and takes them off the branch, or keep reviewing a1b2c3d")
+  expect_no_match(message, "<leader>vf", true)
+end
+
+T["moved_message"]["should ignore own commits when the head only moved ahead"] = function()
+  eq(pr.moved_message(7, { oid = NEW, count = 1, rewritten = false, own = true }, PINNED, nil),
+    "#7 moved 1 commit ahead; :Fathom forward moves the review to it, or keep reviewing a1b2c3d")
 end
 
 T["moved_message"]["should name the new commit when the count is unknown"] = function()

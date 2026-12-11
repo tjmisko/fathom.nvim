@@ -78,12 +78,12 @@ local function log_count(name)
   return count
 end
 
-local function write_pr(body, base)
+local function write_pr(body, base, head_oid)
   local pr = {
     id = "PR_7",
     title = "Feature",
     body = body or "",
-    headRefOid = "0000000000000000000000000000000000000007",
+    headRefOid = head_oid or "0000000000000000000000000000000000000007",
     baseRefOid = "0000000000000000000000000000000000000000",
     headRefName = "feature",
     baseRefName = base or "main",
@@ -1469,27 +1469,76 @@ T["forward"]["should refuse to move while the worktree has uncommitted changes"]
   eq(child.lua_get([[require("fathom.pr").session.pr_oid]]), pinned)
 end
 
-T["forward"]["should ask for force when the pr head was rewritten, and reset to it with force"] = function()
-  start()
-  open_review()
-  local pinned = child.lua_get([[require("fathom.pr").session.pr_oid]])
-  child.lua([[_G.kept_id = require("fathom.store").add("a.txt", 3, "note", "on y").id]])
+-- Force-push the PR on origin: a.txt becomes rewritten/x/y on top of main.
+local function pr_push_rewritten()
   local seed = T_DIR .. "/seed"
   E.git(seed, "reset", "-q", "--hard", "main")
   vim.fn.writefile({ "rewritten", "x", "y" }, seed .. "/a.txt")
   E.git(seed, "commit", "-q", "-am", "rewritten")
   E.git(seed, "push", "-q", "-f", origin, "feature")
   E.git(origin, "update-ref", "refs/pull/7/head", "refs/heads/feature")
-  local new = vim.trim(E.git(origin, "rev-parse", "feature"))
+  return vim.trim(E.git(origin, "rev-parse", "feature"))
+end
+
+T["forward"]["should follow a rewritten pr head without force when the worktree has no commits of its own"] = function()
+  start()
+  open_review()
+  child.lua([[_G.kept_id = require("fathom.store").add("a.txt", 3, "note", "on y").id]])
+  local new = pr_push_rewritten()
   pull_names(new)
   E.wait_for([[table.concat(_G.notes, "\n"):find("#7 was rewritten", 1, true) ~= nil]], "the rewritten notice", 10000)
+  expect_match(notes(), "#7 was rewritten (now " .. new:sub(1, 7) .. "); <leader>vf or :Fathom forward moves the review to it", true)
+  expect_no_match(notes(), "force", true)
+  child.cmd("Fathom forward")
+  E.wait_for([[table.concat(_G.notes, "\n"):find("Moved #7 to", 1, true) ~= nil]], "the move", 10000)
+  eq(vim.trim(E.git(agent, "rev-parse", "HEAD")), new)
+  eq(child.lua_get([[require("fathom.store").get(_G.kept_id).line]]), 3)
+  E.wait_for(REOPENED, "the reopened diff", 15000)
+end
+
+T["forward"]["should ask for force when the pr head was rewritten and the worktree has commits of its own, and reset with force"] = function()
+  edit_agent()
+  E.git(agent, "commit", "-q", "-am", "unpushed")
+  start()
+  open_review()
+  local pinned = child.lua_get([[require("fathom.pr").session.pr_oid]])
+  child.lua([[_G.kept_id = require("fathom.store").add("a.txt", 3, "note", "on y").id]])
+  local new = pr_push_rewritten()
+  pull_names(new)
+  E.wait_for([[table.concat(_G.notes, "\n"):find("#7 was rewritten", 1, true) ~= nil]], "the rewritten notice", 10000)
+  expect_match(notes(), "and the worktree has commits of its own; :Fathom forward force moves the review to it and takes them off the branch", true)
   child.cmd("Fathom forward")
   E.wait_for([[table.concat(_G.notes, "\n"):find("forward force resets", 1, true) ~= nil]], "the refusal")
+  expect_match(notes(), "has commits of its own; :Fathom forward force resets feature to " .. new:sub(1, 7) .. ", taking them off the branch", true)
   eq(vim.trim(E.git(agent, "rev-parse", "HEAD")), pinned)
   child.cmd("Fathom forward force")
   E.wait_for([[table.concat(_G.notes, "\n"):find("Moved #7 to", 1, true) ~= nil]], "the move", 10000)
   eq(vim.trim(E.git(agent, "rev-parse", "HEAD")), new)
   eq(child.lua_get([[require("fathom.store").get(_G.kept_id).line]]), 3)
+  E.wait_for(REOPENED, "the reopened diff", 15000)
+end
+
+T["forward"]["should follow a head rewritten before the open without force when the cache names the worktree's commit"] = function()
+  local head = vim.trim(E.git(origin, "rev-parse", "feature"))
+  write_pr("", nil, head)
+  start()
+  open_review()
+  E.wait_for([[require("fathom.pr").session.snapshot ~= nil]], "the pull to record the head")
+  finish_screen()
+  child.type_keys("q")
+  E.wait_for(NO_SESSION, "the review to pause")
+  -- The rewrite is fetched before the review opens again (the picker's fetch).
+  local new = pr_push_rewritten()
+  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/remotes/origin/pr/7")
+  -- GitHub names the new head now; only the cache still names the old one.
+  write_pr("", nil, new)
+  open_review()
+  E.wait_for([[table.concat(_G.notes, "\n"):find("#7 was rewritten", 1, true) ~= nil]], "the rewritten notice", 10000)
+  expect_no_match(notes(), "force", true)
+  child.cmd("Fathom forward")
+  E.wait_for([[table.concat(_G.notes, "\n"):find("Moved #7 to", 1, true) ~= nil]], "the move", 10000)
+  eq(vim.trim(E.git(agent, "rev-parse", "HEAD")), new)
+  E.wait_for(REOPENED, "the reopened diff", 15000)
 end
 
 T["forward"]["should say so when the pr head has not moved"] = function()

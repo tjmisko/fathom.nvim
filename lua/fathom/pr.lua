@@ -50,7 +50,8 @@ end
 ---@field refresh_error string|nil why the last refresh from GitHub failed
 ---@field fetch_error string|nil why the background fetch failed
 ---@field head_fetch_started boolean|nil the head branch gh named has been looked for (see _head_fetch_apply)
----@field pr_moved { oid: string, count: integer|nil, rewritten: boolean }|nil what the last moved-head notice said
+---@field pr_moved { oid: string, count: integer|nil, rewritten: boolean, own: boolean|nil }|nil what the last moved-head notice said
+---@field worktree_commits_own boolean|nil the review's commit has commits no PR head fathom saw has; only then does following a rewritten head need force
 ---@field head_oid_fetching string|nil a head GitHub named that a background fetch is getting
 ---@field forward_running boolean|nil :Fathom forward is moving the review
 ---@field move_pending { id: string, store_id: string|nil }|nil the draft m on the finish screen picked; :Fathom move puts it on the cursor line
@@ -1076,23 +1077,27 @@ local function open_review_tab(worktree, head, base)
 end
 
 ---What the PR head moving says: "#18 moved 2 commits ahead", how to move
----the review forward, and that not moving keeps the commit read.
+---the review forward, and that not moving keeps the commit read. A rewritten
+---head is followed by plain :Fathom forward unless the worktree has commits
+---of its own (`own`); only then is `force` named.
 ---@param number integer
----@param moved { oid: string, count: integer|nil, rewritten: boolean }
+---@param moved { oid: string, count: integer|nil, rewritten: boolean, own: boolean|nil }
 ---@param pinned string the commit the review is on
 ---@param key string|nil the forward key, when mapped
 ---@return string
 function M.moved_message(number, moved, pinned, key)
   local how = key and (key .. " or :Fathom forward") or ":Fathom forward"
   local keep = string.format("or keep reviewing %s", pinned:sub(1, 7))
-  if moved.rewritten then
+  if moved.rewritten and moved.own then
     return string.format(
-      "#%d was rewritten (now %s); %s force moves the review to it, %s",
+      "#%d was rewritten (now %s) and the worktree has commits of its own; :Fathom forward force moves the review to it and takes them off the branch, %s",
       number,
       moved.oid:sub(1, 7),
-      how,
       keep
     )
+  end
+  if moved.rewritten then
+    return string.format("#%d was rewritten (now %s); %s moves the review to it, %s", number, moved.oid:sub(1, 7), how, keep)
   end
   if not moved.count then
     return string.format("#%d moved to %s; %s moves the review to it, %s", number, moved.oid:sub(1, 7), how, keep)
@@ -1138,8 +1143,13 @@ local function pr_moved_notify(session, oid)
         if M.session ~= session or session.pr_oid_remote ~= oid then
           return
         end
+        if not not_ancestor then
+          -- GitHub's PR head contains the review's commit.
+          session.worktree_commits_own = false
+        end
         local count = not count_err and tonumber(vim.trim(stdout or "")) or nil
-        session.pr_moved = { oid = oid, count = count, rewritten = not_ancestor ~= nil }
+        local rewritten = not_ancestor ~= nil
+        session.pr_moved = { oid = oid, count = count, rewritten = rewritten, own = rewritten and session.worktree_commits_own == true }
         notify(M.moved_message(session.number, session.pr_moved, pinned, forward_key()))
       end)
     end)
@@ -1250,6 +1260,15 @@ local function open_pr(repo, number, opts)
   if behind ~= "0" then
     pr_oid_remote = pr_oid_local
   end
+  -- Commits of the worktree's own: the review's commit is in no PR head seen
+  -- (the local PR ref, or the head a pull last recorded, which still names
+  -- it when the ref was already moved by a force-push fetched elsewhere).
+  local worktree_commits_own = ahead ~= "0"
+  for _, seen in ipairs({ cached or false, refresh.snapshot or false }) do
+    if seen and seen.head_oid == worktree_oid then
+      worktree_commits_own = false
+    end
+  end
 
   vim.fn.mkdir(state, "p")
   vim.fn.writefile({ worktree }, state .. "/worktree")
@@ -1281,6 +1300,7 @@ local function open_pr(repo, number, opts)
     base = remote .. "/" .. names.base,
     snapshot = snapshot,
     pr_oid = pr_oid,
+    worktree_commits_own = worktree_commits_own,
     refresh_running = not refresh.done,
   }
   M.session = session
@@ -1353,6 +1373,9 @@ function M._fetch_apply(session, fetch)
   if fetch.err then
     session.fetch_error = fetch.err
     return
+  end
+  if fetch.oid and fetch.oid == session.pr_oid then
+    session.worktree_commits_own = false
   end
   if not fetch.oid or fetch.oid == session.pr_oid or fetch.oid == session.pr_oid_remote then
     return
@@ -1440,6 +1463,9 @@ end
 ---@param snapshot fathom.Cache
 function M._head_oid_apply(session, snapshot)
   local oid = type(snapshot.head_oid) == "string" and snapshot.head_oid or ""
+  if oid ~= "" and oid == session.pr_oid then
+    session.worktree_commits_own = false
+  end
   if oid == "" or oid == session.pr_oid or oid == session.pr_oid_remote or oid == session.head_oid_fetching then
     return
   end
@@ -1670,8 +1696,9 @@ end
 ---the worktree to the new head, and reopen the diff there. Local only.
 ---Refused while the worktree has uncommitted changes, is not on the
 ---review's commit, or a submit is recorded. A head that does not contain the
----review's commit (rewritten) needs `force`: the worktree is then reset to
----it with `git reset --keep`.
+---review's commit (rewritten) is followed with `git reset --keep`; that
+---needs `force` only when the worktree has commits of its own
+---(session.worktree_commits_own), which the reset takes off the branch.
 ---@param arg string|nil "force"
 function M.forward(arg)
   local session = M.session
@@ -1723,11 +1750,14 @@ function M.forward(arg)
       fail("This review was submitted to GitHub; x on the finish screen archives it")
     end
     local not_ancestor = await(git.git_run, worktree, { "merge-base", "--is-ancestor", pinned, new }, nil)
-    if not_ancestor and not force then
+    -- A rewritten head is safe to follow (reset --keep) when the worktree has
+    -- no commits of its own; else the reset takes them off the branch.
+    if not_ancestor and not force and session.worktree_commits_own then
       fail(string.format(
-        "#%d no longer contains %s (rewritten, or the worktree has commits GitHub does not); :Fathom forward force resets %s to %s",
+        "#%d no longer contains %s and %s has commits of its own; :Fathom forward force resets %s to %s, taking them off the branch",
         number,
         pinned:sub(1, 7),
+        worktree,
         session.head,
         new:sub(1, 7)
       ))
@@ -1771,6 +1801,7 @@ function M.forward(arg)
     session.pr_oid = new
     session.pr_oid_remote = nil
     session.pr_moved = nil
+    session.worktree_commits_own = false
     session.move_pending = nil
     done()
     local outdated = #result.outdated
