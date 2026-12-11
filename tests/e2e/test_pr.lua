@@ -372,6 +372,10 @@ local function cache_write(fields)
   ]], { slug(), fields or {} })
 end
 
+local function remote_ref_exists(name)
+  return vim.fn.system({ "git", "-C", repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" .. name }) ~= ""
+end
+
 local function gh_hang()
   vim.fn.writefile({}, T_DIR .. "/graphql.hang")
 end
@@ -404,10 +408,6 @@ T["open fast"]["should open a pr never seen before while gh hangs, waiting only 
   eq(vim.trim(E.git(wt, "branch", "--show-current")), "feature")
   eq(child.lua_get([[require("fathom.pr").session.base]]), "origin/main")
   eq(child.lua_get([[require("fathom.pr").session.title]]), "")
-end
-
-local function remote_ref_exists(name)
-  return vim.fn.system({ "git", "-C", repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" .. name }) ~= ""
 end
 
 T["open fast"]["should fetch only the pr head and the default branch, never every branch, when gh does not answer in time"] = function()
@@ -485,6 +485,11 @@ T["open fast"]["should reopen the diff against the base the refresh names"] = fu
   open_review()
   eq(child.lua_get([[require("fathom.pr").session.base]]), "origin/main")
   E.wait_for([[require("fathom.pr").session.base == "origin/develop"]], "the base from the refresh", 10000)
+  -- The base is set before its fetch lands; the reopen follows the fetch.
+  local deadline = vim.uv.now() + 10000
+  while not remote_ref_exists("develop") and vim.uv.now() < deadline do
+    vim.uv.sleep(50)
+  end
   E.wait_for([[#require("fathom.pr").review_windows(require("fathom.pr").session) == 3]], "the reopened diff", 15000)
   expect_match(notes(), "#7 merges into develop")
   eq(vim.trim(E.git(repo, "rev-parse", "origin/develop")), vim.trim(E.git(origin, "rev-parse", "develop")))
