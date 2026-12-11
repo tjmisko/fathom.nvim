@@ -1102,24 +1102,33 @@ local function forward_key()
 end
 
 ---Record and announce a PR head past the one the review is pinned to: how
----many commits ahead, or rewritten when it does not contain the review's
----commit. Local git only.
+---many commits ahead, or rewritten when neither commit contains the other.
+---A PR head the review's commit already contains (the worktree has commits
+---GitHub does not) is recorded but not announced. Local git only.
 ---@param session FathomPrSession
 ---@param oid string
 local function pr_moved_notify(session, oid)
   session.pr_oid_remote = oid
   local pinned = session.pr_oid
-  git.git_run(session.worktree, { "rev-list", "--count", pinned .. ".." .. oid }, nil, function(count_err, stdout)
+  git.git_run(session.worktree, { "merge-base", "--is-ancestor", oid, pinned }, nil, function(not_behind)
     if M.session ~= session or session.pr_oid_remote ~= oid then
       return
     end
-    git.git_run(session.worktree, { "merge-base", "--is-ancestor", pinned, oid }, nil, function(not_ancestor)
+    if not not_behind then
+      return
+    end
+    git.git_run(session.worktree, { "rev-list", "--count", pinned .. ".." .. oid }, nil, function(count_err, stdout)
       if M.session ~= session or session.pr_oid_remote ~= oid then
         return
       end
-      local count = not count_err and tonumber(vim.trim(stdout or "")) or nil
-      session.pr_moved = { oid = oid, count = count, rewritten = not_ancestor ~= nil }
-      notify(M.moved_message(session.number, session.pr_moved, pinned, forward_key()))
+      git.git_run(session.worktree, { "merge-base", "--is-ancestor", pinned, oid }, nil, function(not_ancestor)
+        if M.session ~= session or session.pr_oid_remote ~= oid then
+          return
+        end
+        local count = not count_err and tonumber(vim.trim(stdout or "")) or nil
+        session.pr_moved = { oid = oid, count = count, rewritten = not_ancestor ~= nil }
+        notify(M.moved_message(session.number, session.pr_moved, pinned, forward_key()))
+      end)
     end)
   end)
 end

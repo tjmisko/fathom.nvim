@@ -593,6 +593,31 @@ T["open fast"]["should pin the review to the worktree head and say so when the p
   expect_match(notes(), "<leader>vf or :Fathom forward moves the review to it, or keep reviewing " .. worktree_head:sub(1, 7), true)
 end
 
+T["open fast"]["should not announce a moved head when the worktree has an unpushed commit and the pr is unchanged"] = function()
+  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/remotes/origin/pr/7")
+  local pr_head = vim.trim(E.git(repo, "rev-parse", "origin/pr/7"))
+  vim.fn.writefile({ "three", "local" }, agent .. "/a.txt")
+  E.git(agent, "commit", "-q", "-am", "unpushed")
+  local worktree_head = vim.trim(E.git(agent, "rev-parse", "HEAD"))
+  gh_hang()
+  start()
+  cache_write()
+  open_review()
+  eq(child.lua_get([[require("fathom.pr").session.pr_oid]]), worktree_head)
+  E.wait_for([[require("fathom.pr").session.pr_oid_remote ~= nil]], "the background fetch", 10000)
+  -- A pull naming the unchanged PR head takes the other path in.
+  child.lua([[
+    local pr = require("fathom.pr")
+    pr._head_oid_apply(pr.session, { head_oid = ... })
+  ]], { pr_head })
+  child.lua([[vim.wait(500)]])
+  eq(child.lua_get([[require("fathom.pr").session.pr_moved]]), vim.NIL)
+  local text = notes()
+  eq(text:find("rewritten", 1, true), nil)
+  eq(text:find("moved", 1, true), nil)
+  eq(text:find("forward", 1, true), nil)
+end
+
 T["open fast"]["should keep a created worktree after the review and reuse it"] = function()
   E.git(repo, "worktree", "remove", agent)
   E.git(repo, "branch", "-q", "-D", "feature")
