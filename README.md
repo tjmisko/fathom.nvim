@@ -115,17 +115,22 @@ A `~` before the line number means the old (left) side of the diff.
 
 `:Fathom` lists the open pull requests with `gh`. Telescope shows the list from the last run at once and updates it when `gh` answers. Without Telescope, `vim.ui.select` shows the list. Paused reviews come first. `:Fathom 18` skips the list.
 
-fathom.nvim fetches the pull request and opens it in the checkout that has its branch. When no checkout has the branch, it creates a worktree. It refuses when a Claude Code process runs in that checkout, unless that process started this Neovim. Comments and reviewed marks are kept for each pull request, so you can pause a review and resume it later. A paused review resumes when you open it again, until you abandon it with `x` on the finish screen.
+fathom.nvim fetches the pull request and opens it in the checkout that has its branch. When no checkout has the branch, it creates a worktree. It refuses when a Claude Code process runs in that checkout, unless that process started this Neovim. Comments and reviewed marks are kept for each pull request, so you can pause a review and resume it later. A paused review resumes when you open it again, until you archive it with `x` on the finish screen.
 
-The review windows are the two diff panes and the file panel. `:q` or `:wq` in the last review window still open, or `:qa` or `:wqa` anywhere in the review tab, opens the finish screen:
+The review windows are the two diff panes and the file panel. `:q` or `:wq` in the last review window still open, or `:qa` or `:wqa` anywhere in the review tab, opens the finish screen. Its header shows the decision, where the review goes, and a line that says what Enter does. Below it are the review body and your comments.
 
 | Key | Action |
 |-----|--------|
-| `s` | Add the export to the file `:Fathom` was run from, and save it. For example, the prompt file of Claude Code's Ctrl+G |
-| `c`, `a`, `r` | Submit the comments with `gh pr review` as a comment, an approval or a change request |
-| `p` | Pause. Keep the comments, marks and edits |
-| `x` | Abandon. Submit nothing and clear the comments |
-| `e` | Choose what happens to your edits in the checkout: keep, commit or discard (stash) |
+| `c`, `r`, `a` | Choose the decision: comment, request changes or approve |
+| `p` | Send to the agent prompt: add the export to the file `:Fathom` was run from, save it, and quit Neovim with exit status 0. Shown only when `:Fathom` was run from a file, such as the prompt file of an agent's Ctrl+G, and then on by default |
+| `g` | Send to GitHub with `gh pr review` (on by default when there is no agent prompt) |
+| `y` | Copy the export to the clipboard |
+| `Enter` | Send. Each destination shows its result. The screen closes when all succeed; when one fails, the others are switched off and Enter retries it |
+| `e` | Edit the review body |
+| `space`, `o` | Show a comment's code and full text; open it in the diff |
+| `q` | Pause. Keep the comments, marks and edits |
+| `x` | Archive the comments and end the review. Edits in the checkout stay uncommitted |
+| `Esc` | Go back to the review |
 
 `:q` and `:wq` elsewhere keep their usual meaning. They close a fugitive status or commit-message window, a help window, or a review window while another review window is still open. Closing either diff pane ends codediff's view and closes the file panel with it. `:Fathom view reset` brings back the diff panes and the file panel, and keeps comments, marks and edits. Any other window in the review tab closes.
 

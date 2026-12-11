@@ -54,13 +54,15 @@ All commands start with `:Fathom`.
 :Fathom {owner/repo#n}      {owner/repo#n}. `:q` and `:wq` in the last
                             review window (diff panes and file panel), or
                             `:qa` and `:wqa` anywhere in the review tab,
-                            open the finish screen: `s` sends the export to
-                            the file `:Fathom` was run from, `c`, `a` and
-                            `r` submit it with `gh pr review`, `p` pauses
-                            and `x` abandons. `e` chooses what happens to
-                            your edits. `:q` and `:wq` in other windows,
-                            such as fugitive's, keep their meaning.
-                            `:qa!` quits.
+                            open the finish screen: `c`, `r` and `a`
+                            choose the decision; `p`, `g` and `y` switch
+                            the agent prompt (the file `:Fathom` was run
+                            from), GitHub and the clipboard on or off;
+                            Enter sends. `e` edits the review body, `q`
+                            pauses and `x` archives the comments. After a
+                            send to the agent prompt Neovim quits with exit
+                            status 0. `:q` and `:wq` in other windows, such
+                            as fugitive's, keep their meaning. `:qa!` quits.
 
                                                                *:Fathom-view*
 :Fathom view reset          Bring back the diff panes and the file panel of
