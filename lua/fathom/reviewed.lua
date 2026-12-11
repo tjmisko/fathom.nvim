@@ -2,7 +2,7 @@
 -- sides of the diff, so it stops matching as soon as either side changes.
 local M = {}
 
-local storage = require("fathom.storage")
+local core_storage = require("fathom.core.storage")
 local hooks = require("fathom.hooks")
 local focus = require("fathom.focus")
 
@@ -10,16 +10,66 @@ local function notify(msg, level)
   vim.notify(msg, level or vim.log.levels.INFO, { title = "fathom.nvim" })
 end
 
+M.VERSION = 1
+
+---Where the current review keeps its marks: next to its review file, as
+---"pr-<n>.reviewed.json" or "local-<key>.reviewed.json". nil outside a
+---repository. Asked on every explorer render, so it must stay cheap.
+---@return string|nil
+function M.marks_path()
+  local target = require("fathom.drafts").target_current()
+  if not target then
+    return nil
+  end
+  local path
+  if target.kind == "pr" then
+    path = core_storage.review_pr_path(target.repo, target.pr)
+  else
+    path = core_storage.review_local_path(target.repo, target.key)
+  end
+  return path and (path:gsub("%.json$", ".reviewed.json")) or nil
+end
+
+---The marks saved at `path`; empty when there are none or the file cannot
+---be read (it is left as it is).
+---@param path string|nil
+---@return table<string, number> reviewed_at by mark key
+function M.marks_load(path)
+  if not path then
+    return {}
+  end
+  local data = core_storage.json_read(path, M.VERSION)
+  if type(data) ~= "table" or type(data.marks) ~= "table" then
+    return {}
+  end
+  return data.marks
+end
+
+---@param path string|nil
+---@param all table<string, number>
+local function marks_save(path, all)
+  if not path then
+    return
+  end
+  core_storage.json_write(path, { marks = next(all) and all or vim.empty_dict() }, M.VERSION)
+end
+
 ---@type table<string, number>|nil reviewed_at by mark key
 local marks, marks_path = nil, nil
 
--- Reload when the repo (and so the marks file) changes, e.g. after :cd
+-- Reload when the review (and so the marks file) changes, e.g. after :cd
 local function get_marks()
-  local path = storage.reviewed_path()
+  local path = M.marks_path()
   if not marks or path ~= marks_path then
-    marks, marks_path = storage.load_reviewed(), path
+    marks, marks_path = M.marks_load(path), path
   end
   return marks
+end
+
+---How many files of the current review are marked.
+---@return integer
+function M.count()
+  return vim.tbl_count(M.marks_load(M.marks_path()))
 end
 
 ---The two sides codediff compares for a file (codediff/ui/refresh/panel.lua),
@@ -169,7 +219,7 @@ local function save(explorer, all)
       all[key] = nil
     end
   end
-  storage.save_reviewed(all)
+  marks_save(marks_path or M.marks_path(), all)
 end
 
 local function redraw(explorer)
@@ -307,7 +357,20 @@ function M.toggle_current(explorer, opts)
   return advance()
 end
 
----Forget all marks (the sidecar file is removed with the comment store).
+---Remove the current review's marks for good: the round ended (x on the
+---finish screen, or :Fathom clear).
+---@return boolean had_marks
+function M.clear()
+  local path = M.marks_path()
+  local had = path ~= nil and next(M.marks_load(path)) ~= nil
+  if path then
+    core_storage.file_delete(path)
+  end
+  M.reset()
+  return had
+end
+
+---Forget the marks in memory; they are read again from the review's file.
 function M.reset()
   marks = nil
   local explorer = hooks.get_explorer(vim.api.nvim_get_current_tabpage())

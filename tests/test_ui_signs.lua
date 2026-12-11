@@ -1,5 +1,5 @@
 local H = dofile("tests/helpers.lua")
-local eq, expect_match = H.eq, H.expect_match
+local eq, expect_match, expect_no_match = H.eq, H.expect_match, H.expect_no_match
 
 local signs = require("fathom.ui.signs")
 local config = require("fathom.config")
@@ -312,17 +312,21 @@ T["draw"]["should place a sign per item of the file and side, each with its stat
   vim.api.nvim_buf_delete(buf, { force = true })
 end
 
-T["draw"]["should add a thread's virtual lines only with virtual text, and report their height"] = function()
+T["draw"]["should add a thread's and a draft's virtual lines only with virtual text, and report their height"] = function()
   local buf = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "1", "2", "3", "4", "5" })
   local items = signs.items_build({ threads = { thread() } }, { draft() }, { commit = "A" })
-  local heights = signs.draw(buf, items, "a.lua", "RIGHT", { virtual_text = true, width = 60 })
-  eq(heights, { [3] = 2 })
+  local heights = signs.draw(buf, items, "a.lua", "RIGHT", { virtual_text = true, width = 60, draft_label = "draft" })
+  eq(heights, { [1] = 2, [3] = 2 })
   local with_lines = vim.tbl_filter(function(mark)
     return mark[4].virt_lines ~= nil
   end, marks_of(buf))
-  eq(#with_lines, 1)
-  eq(with_lines[1][2], 3)
+  eq(#with_lines, 2)
+  local draft_text = table.concat(vim.tbl_map(function(chunk)
+    return chunk[1]
+  end, with_lines[1][2] == 1 and with_lines[1][4].virt_lines[1] or with_lines[2][4].virt_lines[1]))
+  expect_match(draft_text, "draft", true)
+  expect_no_match(draft_text, "sent with the review", true)
   heights = signs.draw(buf, items, "a.lua", "RIGHT", { virtual_text = false, width = 60 })
   eq(heights, {})
   eq(#marks_of(buf), 2)
@@ -345,6 +349,41 @@ T["draw"]["should follow ui.virtual_text, off by default"] = function()
   eq(signs.virtual_text_enabled(), false)
   config.setup({ ui = { virtual_text = true } })
   eq(signs.virtual_text_enabled(), true)
+end
+
+T["pad_plan"] = MiniTest.new_set()
+
+T["pad_plan"]["should pad the side with fewer virtual lines under a row by the difference"] = function()
+  eq(signs.pad_plan({ [3] = 4, [7] = 1 }, { [3] = 1, [9] = 2 }), {
+    { side = "RIGHT", row = 3, count = 3 },
+    { side = "RIGHT", row = 7, count = 1 },
+    { side = "LEFT", row = 9, count = 2 },
+  })
+end
+
+T["pad_plan"]["should pad nothing when both sides match or neither has virtual lines"] = function()
+  eq(signs.pad_plan({ [2] = 3 }, { [2] = 3 }), {})
+  eq(signs.pad_plan({}, {}), {})
+end
+
+T["pad"] = MiniTest.new_set()
+
+T["pad"]["should draw the padding on the shorter pane and clear it on the next pad"] = function()
+  local left, right = vim.api.nvim_create_buf(false, true), vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(left, 0, -1, false, { "1", "2", "3" })
+  vim.api.nvim_buf_set_lines(right, 0, -1, false, { "1", "2", "3" })
+  signs.pad(left, right, { [1] = 2 }, {})
+  local marks = vim.api.nvim_buf_get_extmarks(right, signs.namespace_padding, 0, -1, { details = true })
+  eq(#marks, 1)
+  eq({ marks[1][2], #marks[1][4].virt_lines }, { 1, 2 })
+  eq(#vim.api.nvim_buf_get_extmarks(left, signs.namespace_padding, 0, -1, {}), 0)
+  signs.pad(left, right, {}, {})
+  eq(#vim.api.nvim_buf_get_extmarks(right, signs.namespace_padding, 0, -1, {}), 0)
+  -- A pane that is gone pads nothing and does not fail.
+  vim.api.nvim_buf_delete(left, { force = true })
+  signs.pad(left, right, { [1] = 2 }, {})
+  eq(#vim.api.nvim_buf_get_extmarks(right, signs.namespace_padding, 0, -1, {}), 0)
+  vim.api.nvim_buf_delete(right, { force = true })
 end
 
 return T

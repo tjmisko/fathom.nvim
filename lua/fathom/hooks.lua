@@ -1,6 +1,5 @@
 local M = {}
 
-local marks = require("fathom.marks")
 local config = require("fathom.config")
 local normalize_path = require("fathom.utils").normalize_path
 
@@ -402,7 +401,7 @@ function M.on_session_created(tabpage)
         if waited then
           M.on_file_changed(tab)
         else
-          marks.refresh()
+          require("fathom.ui.signs").refresh()
         end
       end, function()
         return buf_augroup == group and current_tabpage == tab
@@ -412,7 +411,7 @@ function M.on_session_created(tabpage)
 
   -- Initial render with delay for buffers to be ready
   vim.defer_fn(function()
-    marks.refresh()
+    require("fathom.ui.signs").refresh()
   end, 100)
 
   -- Focus the modified (right) pane, but only on the first setup of this
@@ -516,7 +515,7 @@ function M.on_file_changed(tabpage)
 
   -- Re-render comments
   vim.defer_fn(function()
-    marks.refresh()
+    require("fathom.ui.signs").refresh()
   end, 50)
 end
 

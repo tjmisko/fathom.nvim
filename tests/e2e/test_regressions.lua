@@ -112,8 +112,8 @@ T["#30 comment popup keeps its own keymaps"] = function()
   wait_for(IN_POPUP, "popup")
   eq(child.lua_get(REVIEW_MAPS), "")
   child.type_keys("<Tab>", "still works", "<C-s>")
-  wait_for([[require("fathom.store").count() == 1]], "comment stored")
-  eq(child.lua_get([[require("fathom.store").get_all()[1].type]]), "suggestion")
+  wait_for([[require("fathom.drafts").count() == 1]], "comment stored")
+  eq(child.lua_get([[require("fathom.drafts").review_current().drafts[1].type]]), "suggestion")
 end
 
 T["#30 review does not fire FileType on the diff buffers it highlights"] = function()
@@ -136,7 +136,9 @@ T["#38 closing the review restores modifiable on the working-tree buffer"] = fun
   open_review()
   local mod_buf = child.lua_get([[select(2, require("codediff.ui.lifecycle").get_buffers(vim.api.nvim_get_current_tabpage()))]])
   eq(child.api.nvim_get_option_value("modifiable", { buf = mod_buf }), false) -- readonly mode is on
-  child.type_keys("q")
+  child.type_keys("q") -- the finish screen; x ends the review
+  wait_for([[vim.bo.filetype == "fathom_finish"]], "the finish screen")
+  child.type_keys("x")
   wait_for([[vim.fn.tabpagenr("$") == 1]], "review closed")
   if child.api.nvim_buf_is_valid(mod_buf) then
     eq(child.api.nvim_get_option_value("modifiable", { buf = mod_buf }), true)

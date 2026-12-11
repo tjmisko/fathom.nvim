@@ -1,7 +1,8 @@
--- The thread view (<leader>vt in a PR review): the thread or draft on the
+-- The thread view (<leader>vt in a review): the thread or draft on the
 -- cursor line in a float anchored under the line, or above it near the
 -- bottom of the window. The thread's state in the title; each comment with
--- its @author and time, your drafts labelled "draft, sent with the review",
+-- its @author and time, your drafts labelled "draft, sent with the review"
+-- in a PR review (plain "draft" in a local one),
 -- comments apart by a dashed rule; a resolved thread dimmed. Keys inside:
 -- r replies (a reply draft, sent with the review; on a thread that has your
 -- reply draft, r edits that draft instead), e edits your draft,
@@ -58,7 +59,7 @@ end
 ---The thread's comments as the float shows them.
 ---@param item fathom.ThreadItem
 ---@param width integer
----@param opts { viewer: string|nil, now: integer|nil }|nil
+---@param opts { viewer: string|nil, now: integer|nil, draft_label: string|nil }|nil
 ---@return fathom.ThreadCanvas
 function M.render(item, width, opts)
   opts = opts or {}
@@ -75,7 +76,7 @@ function M.render(item, width, opts)
     end
     local left = "@" .. entry.author
     local label = entry.type and ("  " .. entry.type) or ""
-    local right = entry.draft and "draft, sent with the review" or signs.when_text(entry.created_at, now)
+    local right = entry.draft and (opts.draft_label or signs.DRAFT_LABEL_PR) or signs.when_text(entry.created_at, now)
     local gap = text_width - frame.text_width(left) - frame.text_width(label) - frame.text_width(right)
     if gap < 2 then
       right = ""
@@ -122,27 +123,14 @@ end
 
 -- The review file ----------------------------------------------------------------
 
----Load the PR's review file, or start one for the session. A file that
----cannot be read is not replaced.
----@param session FathomPrSession
+---Load the session's review file, or start one. A file that cannot be read
+---is not replaced.
+---@param session table a PR session, or a local one
 ---@return fathom.Review|nil
 ---@return string|nil err
 local function review_load_or_new(session)
-  local core_review = require("fathom.core.review")
-  local saved, err = core_review.review_load_pr(session.repo.slug, session.number)
-  if err then
-    return nil, err
-  end
-  if saved then
-    return saved
-  end
-  return core_review.review_new({
-    repo = session.repo.slug,
-    pr = session.number,
-    commit = session.pr_oid,
-    base = session.base,
-    head = session.head,
-  })
+  local drafts = require("fathom.drafts")
+  return drafts.review_load_or_new(drafts.target_of(session))
 end
 
 ---Your reply draft on a GitHub thread, from the review file; the last one
@@ -172,13 +160,14 @@ function M.reply_draft_find(session, thread_id)
   if type(thread_id) ~= "string" or thread_id == "" then
     return nil
   end
-  local saved = require("fathom.core.review").review_load_pr(session.repo.slug, session.number)
+  local drafts = require("fathom.drafts")
+  local saved = drafts.review_load(drafts.target_of(session))
   return reply_draft_of(saved, thread_id)
 end
 
 ---Add a reply draft to a GitHub thread: a core draft with `reply_to`, kept in
----the review file (the comment store cannot hold replies). It is sent with
----the review. One per thread: a second is refused (r edits the first).
+---the review file. It is sent with the review. One per thread: a second is
+---refused (r edits the first).
 ---@param session FathomPrSession
 ---@param thread_id string
 ---@param body string
@@ -211,9 +200,9 @@ function M.reply_add(session, thread_id, body, now)
   return draft
 end
 
----Change the text of a draft kept in the review file (a reply); empty text
----deletes it.
----@param session FathomPrSession
+---Change the text of a draft in the session's review file (a reply); empty
+---text deletes it.
+---@param session table a PR session, or a local one
 ---@param id string
 ---@param body string
 ---@param now integer|nil
@@ -221,7 +210,8 @@ end
 ---@return string|nil err
 function M.draft_edit(session, id, body, now)
   local core_review = require("fathom.core.review")
-  local review, err = core_review.review_load_pr(session.repo.slug, session.number)
+  local drafts = require("fathom.drafts")
+  local review, err = drafts.review_load(drafts.target_of(session))
   if not review then
     return nil, err or "no review file"
   end
@@ -288,7 +278,7 @@ local show
 ---@param key string
 ---@return fathom.ThreadItem|nil
 local function item_fresh(key)
-  local items = signs.session_items(require("fathom.pr").session)
+  local items = signs.session_items(require("fathom.drafts").session_active())
   for _, item in ipairs(items) do
     if item.key == key then
       return item
@@ -303,7 +293,7 @@ end
 ---@param code_win integer|nil
 local function after_change(key, code_win)
   pcall(function()
-    require("fathom.marks").refresh()
+    signs.refresh()
   end)
   if not key then
     return
@@ -414,36 +404,31 @@ local function reply(current)
   end)
 end
 
----Edit one of your drafts: one from the comment store in the comment popup,
----one only the review file holds (a reply) in the compose float.
+---Edit one of your drafts: one on lines or a file in the comment popup (its
+---type and text), a reply in the compose float.
 ---@param draft fathom.Draft
 ---@param key string|nil the item to show again afterwards
 ---@param code_win integer|nil
 function M.draft_open(draft, key, code_win)
-  local session = require("fathom.pr").session
-  if not session then
+  local drafts = require("fathom.drafts")
+  local session = drafts.session_active()
+  local target = session and drafts.target_of(session) or drafts.target_current()
+  if not target then
     return
   end
-  if draft.source == "store" and draft.store_id then
-    local store = require("fathom.store")
-    store.load()
-    local comment = store.get(draft.store_id)
-    if not comment then
-      notify("That draft is gone", vim.log.levels.WARN)
-      return
-    end
-    require("fathom.popup").open(comment.type, comment.text, function(new_type, text)
-      if new_type and text then
-        store.update(comment.id, text, new_type)
-        after_change(key, code_win)
-      end
+  if not draft.reply_to then
+    drafts.draft_edit_open(draft, target, function()
+      after_change(key, code_win)
     end)
     return
   end
+  if not session then
+    return
+  end
   M.compose({
-    title = draft.reply_to and "Edit reply" or "Edit draft",
+    title = "Edit reply",
     text = draft.body,
-    name = string.format("fathom://pr-%d/draft/%s", session.number, draft.id),
+    name = string.format("fathom://%s/draft/%s", session.number and ("pr-" .. session.number) or "local", draft.id),
   }, function(text)
     local result, err = M.draft_edit(session, draft.id, text)
     if not result then
@@ -487,9 +472,9 @@ end
 ---]n / [n: the next or previous draft or thread, from the one shown when the
 ---float is open.
 ---@param delta integer
----@return boolean handled false outside a PR review
+---@return boolean handled false outside a review
 function M.navigate(delta)
-  local session = require("fathom.pr").session
+  local session = require("fathom.drafts").session_active()
   if not session then
     return false
   end
@@ -522,6 +507,7 @@ show = function(item, code_win, line)
   frame.highlights_setup()
   local session = require("fathom.pr").session
   local viewer = session and type(session.snapshot) == "table" and session.snapshot.viewer or nil
+  local draft_label = signs.draft_label()
   if not line then
     local cursor = vim.api.nvim_win_get_cursor(code_win)[1]
     line = (cursor >= item.line and cursor <= item.line_end) and cursor or item.line
@@ -534,7 +520,7 @@ show = function(item, code_win, line)
   end
   local width = math.max(footer_width + 2, math.min(M.WIDTH_MAX, code_width - M.COL - 4))
   width = math.min(width, math.max(20, vim.o.columns - 4))
-  local canvas = M.render(item, width, { viewer = viewer })
+  local canvas = M.render(item, width, { viewer = viewer, draft_label = draft_label })
   local winline = vim.api.nvim_win_call(code_win, function()
     local ok, pos = pcall(vim.fn.screenpos, code_win, line, 1)
     local top = vim.fn.win_screenpos(code_win)[1]
@@ -611,9 +597,9 @@ M.show = show
 
 ---<leader>vt: open the float for the thread or draft on the cursor line.
 function M.open()
-  local session = require("fathom.pr").session
+  local session = require("fathom.drafts").session_active()
   if not session then
-    notify("Not in a pull request review", vim.log.levels.WARN)
+    notify("Not in a review", vim.log.levels.WARN)
     return
   end
   local position = signs.cursor_position()
@@ -630,31 +616,27 @@ function M.open()
   show(here[1], vim.api.nvim_get_current_win(), position.line)
 end
 
----e in the diff: a draft in the comment store on the cursor line through the
----comment popup as before; else, in a PR review, a reply (or another draft
----only the review file holds) on a thread on the line.
+---e in the diff: the draft on the cursor line in the comment popup; else, in
+---a PR review, your reply draft on a thread on the line in the compose float.
 function M.edit_at_cursor()
+  local drafts = require("fathom.drafts")
+  local draft = drafts.draft_under_cursor()
+  if draft then
+    M.draft_open(draft, nil, vim.api.nvim_get_current_win())
+    return
+  end
   local session = require("fathom.pr").session
-  if session then
-    local hooks = require("fathom.hooks")
-    local store = require("fathom.store")
-    local file, line, side = hooks.get_cursor_position()
-    store.load()
-    local in_store = file and line and (store.get_at_line(file, line, side) or (line == 1 and store.get_file_comment(file)))
-    if file and line and not in_store then
-      local position = signs.cursor_position()
-      for _, item in ipairs(signs.items_at(signs.session_items(session), position.path, position.side, position.line)) do
-        for index = #item.drafts, 1, -1 do
-          local draft = item.drafts[index]
-          if draft.source ~= "store" then
-            M.draft_open(draft, item.key, vim.api.nvim_get_current_win())
-            return
-          end
-        end
+  local position = signs.cursor_position()
+  if session and position.path then
+    for _, item in ipairs(signs.items_at(signs.session_items(session), position.path, position.side, position.line)) do
+      local reply = item.drafts[#item.drafts]
+      if reply then
+        M.draft_open(reply, item.key, vim.api.nvim_get_current_win())
+        return
       end
     end
   end
-  require("fathom.comments").edit_at_cursor()
+  drafts.edit_at_cursor()
 end
 
 return M

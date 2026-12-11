@@ -361,18 +361,60 @@ local function state_with(files)
   return dir
 end
 
-T["counts"]["should count the comments of every file in comments.json"] = function()
-  local dir = state_with({
-    ["comments.json"] = { ["a.txt"] = { { text = "one" }, { text = "two" } }, ["b.txt"] = { { text = "three" } } },
-    ["reviewed.json"] = { ["a.txt"] = true },
-  })
-  eq(pr.counts(dir), { comments = 3, reviewed = 1, edits = 0 })
+---Core roots in a temp dir for one case; returns a function that restores them.
+local function core_roots_temp()
+  local core_storage = require("fathom.core.storage")
+  local root = vim.fn.tempname()
+  core_storage.roots_set(root .. "/data", root .. "/cache")
+  return function()
+    core_storage.roots_set(nil, nil)
+    vim.fn.delete(root, "rf")
+  end
 end
 
-T["counts"]["should count nothing when the state dir is empty or malformed"] = function()
-  eq(pr.counts(state_with({})), { comments = 0, reviewed = 0, edits = 0 })
-  eq(pr.counts(state_with({ ["comments.json"] = "not a table" })).comments, 0)
-  eq(pr.counts(state_with({ ["comments.json"] = { ["a.txt"] = "not a list" } })).comments, 0)
+T["counts"]["should count the drafts of the review file and the reviewed marks beside it"] = function()
+  local restore = core_roots_temp()
+  local core_review = require("fathom.core.review")
+  local core_storage = require("fathom.core.storage")
+  local review = assert(core_review.review_new({ repo = "o/r", pr = 3, commit = "abc" }))
+  for _, body in ipairs({ "one", "two", "three" }) do
+    assert(core_review.review_draft_add(review, { anchor = { path = "a.txt", side = "RIGHT", line = 1 }, body = body }))
+  end
+  assert(core_review.review_save(review))
+  local marks = core_storage.review_pr_path("o/r", 3):gsub("%.json$", ".reviewed.json")
+  assert(core_storage.json_write(marks, { marks = { ["x y a.txt"] = 1 } }, 1))
+  local ok, err = pcall(function()
+    eq(pr.counts("o/r", 3, state_with({})), { comments = 3, reviewed = 1, edits = 0 })
+  end)
+  restore()
+  assert(ok, err)
+end
+
+T["counts"]["should ignore the comment store an earlier fathom left in the state dir"] = function()
+  local restore = core_roots_temp()
+  local dir = state_with({
+    ["comments.json"] = { ["a.txt"] = { { text = "one" } } },
+    ["reviewed.json"] = { ["a.txt"] = true },
+  })
+  local ok, err = pcall(function()
+    eq(pr.counts("o/r", 3, dir), { comments = 0, reviewed = 0, edits = 0 })
+  end)
+  restore()
+  assert(ok, err)
+end
+
+T["counts"]["should count nothing when the review file is damaged or the repo is not owner/name"] = function()
+  local restore = core_roots_temp()
+  local path = require("fathom.core.storage").review_pr_path("o/r", 4)
+  vim.fn.mkdir(vim.fs.dirname(path), "p")
+  vim.fn.writefile({ "{" }, path)
+  local ok, err = pcall(function()
+    eq(pr.counts("o/r", 4, state_with({})), { comments = 0, reviewed = 0, edits = 0 })
+    eq(pr.counts("weird", 4, state_with({})), { comments = 0, reviewed = 0, edits = 0 })
+  end)
+  restore()
+  assert(ok, err)
+  eq(vim.fn.filereadable(path), 0) -- the temp root is gone, nothing else touched it
 end
 
 T["moved_message"] = MiniTest.new_set()
@@ -446,6 +488,33 @@ T["restore_items"]["should label this pr's deleted drafts and archived reviews, 
   end
 end
 
+T["restore_items"]["should list a local review's archive by its file stem, not a branch whose name starts the same"] = function()
+  local core_storage = require("fathom.core.storage")
+  local core_review = require("fathom.core.review")
+  local root = vim.fn.tempname()
+  core_storage.roots_set(root .. "/data", root .. "/cache")
+  local ok, err = pcall(function()
+    local slug = "local/app-1234abcd"
+    local main = assert(core_review.review_new({ repo = slug, branch = "main", commit = "WORKTREE" }))
+    local draft = assert(core_review.review_draft_add(main, { body = "on main", anchor = { path = "a.lua", side = "RIGHT", line = 2 } }))
+    assert(core_review.review_draft_archive(main, draft))
+    local other = assert(core_review.review_new({ repo = slug, branch = "main-x", commit = "WORKTREE" }))
+    local other_draft = assert(core_review.review_draft_add(other, { body = "on main-x", anchor = { path = "a.lua", side = "RIGHT", line = 2 } }))
+    assert(core_review.review_draft_archive(other, other_draft))
+    local labels = vim.tbl_map(function(item) return item.label end, pr.restore_items(slug, "local-main"))
+    eq(#labels, 1)
+    expect_match(labels[1], "^note a%.lua:2 %- on main %(deleted ")
+    eq(#pr.restore_items(slug, "local-main-x"), 1)
+    eq(pr.restore_items(slug, ""), {})
+    eq(pr.restore_items(slug, nil), {})
+  end)
+  core_storage.roots_set(nil, nil)
+  vim.fn.delete(root, "rf")
+  if not ok then
+    error(err, 0)
+  end
+end
+
 T["forward"] = MiniTest.new_set()
 
 T["forward"]["should refuse outside a review and with an unknown option"] = function()
@@ -463,7 +532,7 @@ T["forward"]["should refuse outside a review and with an unknown option"] = func
   vim.notify = notify
   eq(notes, {
     "Not in a pull request review",
-    "Not in a pull request review",
+    "Not in a review",
     "Unknown forward option: sideways (try :Fathom forward force)",
     "Nothing to move: press m on a draft on the finish screen first",
   })

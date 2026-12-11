@@ -24,30 +24,30 @@ local subcommands = {
     desc = "Put the draft picked with m on the finish screen on the cursor line (or :'<,'>Fathom move)",
   },
   overview = { fn = function() require("fathom.ui.overview").open() end, desc = "Open the PR overview: description, checks and conversation; c comments" },
-  restore = { fn = function() require("fathom.pr").restore() end, desc = "Bring back a draft deleted with D, or a review archived with x, in the PR review" },
+  restore = { fn = function() require("fathom.pr").restore() end, desc = "Bring back a draft deleted, or a review archived with x, in the review open now" },
   open = { fn = function() require("fathom").open() end, desc = "Open codediff with review" },
   commits = { fn = function(args) require("fathom").open_commits(args[1], args[2]) end, desc = "Select commits to review (optional: SHA or rev1 rev2)" },
   branch = { fn = function(args) require("fathom").open_branch(args[1], args[2]) end, desc = "Review a branch against its base (TARGET [BASE], or pick target and optionally base)" },
-  close = { fn = function() require("fathom").close() end, desc = "Close and export to clipboard" },
-  export = { fn = function() require("fathom").export() end, desc = "Export comments to clipboard" },
+  close = { fn = function() require("fathom").close() end, desc = "Finish the review on the finish screen" },
+  export = { fn = function() require("fathom").export() end, desc = "Copy the drafts to the clipboard" },
   preview = { fn = function() require("fathom").preview() end, desc = "Preview exported markdown" },
-  sidekick = { fn = function() require("fathom.export").to_sidekick() end, desc = "Send comments to sidekick.nvim" },
-  clear = { fn = function() require("fathom").clear() end, desc = "Clear all comments" },
-  list = { fn = function() require("fathom.comments").list() end, desc = "List all comments" },
+  sidekick = { fn = function() require("fathom.drafts").to_sidekick() end, desc = "Send comments to sidekick.nvim" },
+  clear = { fn = function() require("fathom").clear() end, desc = "Archive all comments (:Fathom restore brings them back)" },
+  list = { fn = function() require("fathom.drafts").list() end, desc = "List all comments" },
   toggle = { fn = function() require("fathom").toggle_readonly() end, desc = "Toggle readonly/edit mode" },
   note = {
     fn = function(_, opts)
-      local comments = require("fathom.comments")
+      local drafts = require("fathom.drafts")
       if opts.range > 0 then
-        comments.add_for_range(nil, opts.line1, opts.line2)
+        drafts.add_for_range(nil, opts.line1, opts.line2)
       else
-        comments.add_with_menu()
+        drafts.add_with_menu()
       end
     end,
     desc = "Add a comment on the current line (or :'<,'>Fathom note for a range) in any file",
   },
-  edit = { fn = function() require("fathom.comments").edit_at_cursor() end, desc = "Edit the comment at the cursor" },
-  delete = { fn = function() require("fathom.comments").delete_at_cursor() end, desc = "Delete the comment at the cursor" },
+  edit = { fn = function() require("fathom.ui.thread").edit_at_cursor() end, desc = "Edit the comment at the cursor" },
+  delete = { fn = function() require("fathom.drafts").delete_at_cursor() end, desc = "Delete the comment at the cursor (into the archive)" },
 }
 
 local subcommand_names = vim.tbl_keys(subcommands)

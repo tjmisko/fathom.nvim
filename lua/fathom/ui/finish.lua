@@ -67,6 +67,7 @@ M.DESTINATIONS = {
 ---@class fathom.FinishState
 ---@field review fathom.Review body, decision and drafts
 ---@field has_prompt boolean :Fathom was called from a buffer detected as an agent's prompt
+---@field has_github boolean a PR review: GitHub is offered (a local review hides it)
 ---@field agent string|nil the detected agent; nil when unknown
 ---@field send table<string, boolean> destinations switched on
 ---@field cursor integer 0 is the review body; 1.. the drafts
@@ -104,10 +105,13 @@ local function decision_of(id)
   return M.DECISIONS[1]
 end
 
----@param opts { review: fathom.Review, has_prompt: boolean|nil, agent: string|nil, threads: table[]|nil }
+---A PR review sends to GitHub by default, unless opened from an agent's
+---prompt; a local review, which has no GitHub, copies to the clipboard then.
+---@param opts { review: fathom.Review, has_prompt: boolean|nil, has_github: boolean|nil, agent: string|nil, threads: table[]|nil }
 ---@return fathom.FinishState
 function M.state_new(opts)
   local has_prompt = opts.has_prompt == true
+  local has_github = opts.has_github ~= false
   local drafts = #opts.review.drafts
   local threads = {}
   for _, thread in ipairs(type(opts.threads) == "table" and opts.threads or {}) do
@@ -118,8 +122,9 @@ function M.state_new(opts)
   return {
     review = opts.review,
     has_prompt = has_prompt,
+    has_github = has_github,
     agent = opts.agent,
-    send = { prompt = has_prompt, github = not has_prompt, clipboard = false },
+    send = { prompt = has_prompt, github = has_github and not has_prompt, clipboard = not has_github and not has_prompt },
     cursor = drafts > 0 and 1 or 0,
     expanded = drafts > 0 and { [1] = true } or {},
     sending = nil,
@@ -156,13 +161,28 @@ function M.state_reply_target(state, draft)
   return { author = author, location = location }
 end
 
+---Is a destination offered: the agent prompt only when detected, GitHub
+---only in a PR review.
+---@param state fathom.FinishState
+---@param id string
+---@return boolean
+function M.state_offers(state, id)
+  if id == "prompt" then
+    return state.has_prompt
+  end
+  if id == "github" then
+    return state.has_github ~= false
+  end
+  return true
+end
+
 ---Destinations that are on, in header order.
 ---@param state fathom.FinishState
 ---@return fathom.FinishDestination[]
 function M.state_destinations(state)
   local out = {}
   for _, destination in ipairs(M.DESTINATIONS) do
-    if state.send[destination.id] and (destination.id ~= "prompt" or state.has_prompt) then
+    if state.send[destination.id] and M.state_offers(state, destination.id) then
       table.insert(out, destination)
     end
   end
@@ -243,7 +263,14 @@ end
 function M.state_blocker(state)
   local destinations = M.state_destinations(state)
   if #destinations == 0 then
-    return state.has_prompt and "Choose where it goes: p, g or y" or "Choose where it goes: g or y"
+    local keys = {}
+    for _, destination in ipairs(M.DESTINATIONS) do
+      if M.state_offers(state, destination.id) then
+        table.insert(keys, destination.key)
+      end
+    end
+    local list = #keys == 1 and keys[1] or (table.concat(keys, ", ", 1, #keys - 1) .. " or " .. keys[#keys])
+    return "Choose where it goes: " .. list
   end
   if M.state_issue_busy(state) then
     return "Creating an issue; wait for GitHub to answer"
@@ -358,10 +385,7 @@ function M.state_toggle(state, id)
   if state.sending then
     return false
   end
-  if id == "prompt" and not state.has_prompt then
-    return false
-  end
-  if state.send[id] == nil then
+  if state.send[id] == nil or not M.state_offers(state, id) then
     return false
   end
   state.send[id] = not state.send[id]
@@ -504,8 +528,7 @@ end
 
 ---Move a draft into the review body (b). Refused while sending, and while a
 ---submit is interrupted unless GitHub refused this draft (it was never
----posted). The caller drops it from the comment store when it came from
----there.
+---posted).
 ---@param state fathom.FinishState
 ---@param id string
 ---@return fathom.Draft|nil draft the draft that moved
@@ -620,14 +643,17 @@ function M.state_issue_busy(state)
   return false
 end
 
----Start making a draft into an issue (I). Refused while sending, while a
----submit is recorded (drafts are frozen), and while this draft is already
----on its way.
+---Start making a draft into an issue (I). Refused in a local review (no
+---pull request), while sending, while a submit is recorded (drafts are
+---frozen), and while this draft is already on its way.
 ---@param state fathom.FinishState
 ---@param id string
 ---@return fathom.Draft|nil
 ---@return string|nil err
 function M.state_issue_begin(state, id)
+  if state.has_github == false then
+    return nil, "issues are made from a pull request review"
+  end
   if state.sending then
     return nil, "sending"
   end
@@ -653,7 +679,7 @@ end
 ---@param id string
 ---@param err string|nil
 ---@param issue fathom.CreatedIssue|nil
----@return fathom.Draft|nil draft the draft that left the review (the caller drops it from the comment store)
+---@return fathom.Draft|nil draft the draft that left the review
 function M.state_issue_settle(state, id, err, issue)
   state.issues = state.issues or {}
   state.issued = state.issued or {}
@@ -777,192 +803,6 @@ function M.clipboard_copy(markdown)
   return nil
 end
 
--- Drafts from the existing comment store --------------------------------------
-
----Is `draft` a usable draft read from a review file?
----@param draft any
----@return boolean
-local function core_draft_usable(draft)
-  if type(draft) ~= "table" or type(draft.id) ~= "string" or draft.id == "" then
-    return false
-  end
-  if not core_review.DRAFT_TYPES[draft.type] or type(draft.body) ~= "string" or vim.trim(draft.body) == "" then
-    return false
-  end
-  if draft.anchor ~= nil then
-    return core_review.anchor_validate(draft.anchor) == true
-  end
-  return type(draft.reply_to) == "string" and draft.reply_to ~= ""
-end
-
----A core review for a PR session: drafts adapted from the comment store
----(marked `source = "store"`, with the comment's id as `store_id`), then the
----drafts only the review file can hold (replies) from `saved`. Body and
----decision come from `saved` (the review last saved for this PR) when there
----is one. Comments without text are left out; a comment whose lines are not
----usable becomes a file-level draft. A comment marked outdated stays
----outdated.
----@param session { repo: { slug: string }, number: integer, pr_oid: string|nil, head: string|nil, base: string|nil }
----@param comments Comment[]
----@param saved fathom.Review|nil
----@return fathom.Review review
----@return boolean persistable false when the review cannot be saved (no usable repo or commit)
-function M.review_from_comments(session, comments, saved)
-  local commit = (session.pr_oid and session.pr_oid ~= "") and session.pr_oid or "unknown"
-  local persistable = true
-  local review = core_review.review_new({
-    repo = session.repo.slug,
-    pr = session.number,
-    commit = commit,
-    base = session.base,
-    head = session.head,
-  })
-  if not review then
-    persistable = false
-    review = {
-      kind = "pr",
-      repo = session.repo.slug,
-      pr = session.number,
-      commit = commit,
-      base = session.base,
-      head = session.head,
-      body = "",
-      decision = "comment",
-      drafts = {},
-      draft_id_next = 1,
-      created = os.time(),
-      updated = os.time(),
-    }
-  end
-  if type(saved) == "table" then
-    if type(saved.body) == "string" then
-      review.body = saved.body
-    end
-    if core_review.DECISIONS[saved.decision] then
-      review.decision = saved.decision
-    end
-  end
-
-  -- The review file's drafts first, for their ids; they are listed last.
-  local ids = {}
-  local core_drafts = {}
-  local saved_drafts = type(saved) == "table" and type(saved.drafts) == "table" and saved.drafts or {}
-  local id_next = type(saved) == "table" and tonumber(saved.draft_id_next) or 1
-  id_next = math.max(1, math.floor(id_next or 1))
-  for _, draft in ipairs(saved_drafts) do
-    if core_draft_usable(draft) and not ids[draft.id] then
-      local copy = vim.deepcopy(draft)
-      copy.source, copy.store_id = nil, nil
-      ids[copy.id] = true
-      table.insert(core_drafts, copy)
-      local number = tonumber(copy.id:match("^d(%d+)$"))
-      if number and number >= id_next then
-        id_next = number + 1
-      end
-    end
-  end
-
-  local now = os.time()
-  for _, comment in ipairs(comments or {}) do
-    local text = type(comment.text) == "string" and comment.text or ""
-    local path = type(comment.file) == "string" and comment.file or ""
-    if vim.trim(text) ~= "" and path ~= "" then
-      local draft_type = core_review.DRAFT_TYPES[comment.type] and comment.type or "note"
-      local anchor = { commit = commit, path = path }
-      local line = tonumber(comment.line)
-      if line and line >= 1 then
-        anchor.side = comment.side == "old" and "LEFT" or "RIGHT"
-        anchor.line = math.floor(line)
-        local line_end = tonumber(comment.line_end)
-        if line_end and line_end > anchor.line then
-          anchor.line_end = math.floor(line_end)
-        end
-      end
-      if not core_review.anchor_validate(anchor) then
-        anchor = { commit = commit, path = path }
-      end
-      local store_id = type(comment.id) == "string" and comment.id ~= "" and comment.id or nil
-      local id = store_id
-      if not id or ids[id] then
-        id = "d" .. id_next
-        id_next = id_next + 1
-      end
-      ids[id] = true
-      local created = tonumber(comment.created_at) or now
-      table.insert(review.drafts, {
-        id = id,
-        type = draft_type,
-        anchor = anchor,
-        body = text,
-        created = created,
-        updated = created,
-        outdated = comment.outdated == true or nil,
-        source = "store",
-        store_id = store_id,
-      })
-    end
-  end
-  vim.list_extend(review.drafts, core_drafts)
-  review.draft_id_next = id_next
-  -- An interrupted (or unrecorded-as-archived) submit comes back with the
-  -- review, after the drafts, which it freezes (rule 5).
-  if type(saved) == "table" and type(saved.submission) == "table" then
-    local state = saved.submission.state
-    if state == "submitting" or state == "done" then
-      review.submission = vim.deepcopy(saved.submission)
-    end
-  end
-  return review, persistable
-end
-
----The review as the review file keeps it: without the drafts that live in
----the comment store.
----@param review fathom.Review
----@return fathom.Review
-function M.review_for_file(review)
-  local copy = vim.deepcopy(review)
-  copy.drafts = vim.tbl_filter(function(draft)
-    return draft.source ~= "store"
-  end, copy.drafts)
-  return copy
-end
-
----Write the store drafts' anchors and outdated marks back to the comment
----store (after moving the review forward). Only comments that changed are
----written.
----@param review fathom.Review
----@param store table the comment store module
----@return integer written
-function M.review_store_apply(review, store)
-  local written = 0
-  for _, draft in ipairs(review.drafts) do
-    local comment = draft.source == "store" and draft.store_id and store.get(draft.store_id) or nil
-    if comment and draft.anchor then
-      local anchor = draft.anchor
-      local fields = {
-        file = anchor.path,
-        line = anchor.line or 0,
-        line_end = anchor.line_end,
-        side = anchor.side == "LEFT" and "old" or "new",
-        outdated = draft.outdated == true,
-      }
-      local changed = comment.file ~= fields.file
-        or comment.line ~= fields.line
-        or (comment.line_end or comment.line) ~= (fields.line_end or fields.line)
-        or (anchor.line and (comment.side or "new") ~= fields.side)
-        or (comment.outdated == true) ~= fields.outdated
-      if changed then
-        if not anchor.line then
-          fields.side = nil
-        end
-        store.relocate(draft.store_id, fields)
-        written = written + 1
-      end
-    end
-  end
-  return written
-end
-
 -- Drawing -----------------------------------------------------------------------
 
 ---@param draft fathom.Draft
@@ -1070,10 +910,10 @@ local function status_line(state, canvas, frame_count)
 end
 
 ---@class fathom.FinishHeaderInfo
----@field number integer
+---@field number integer|nil the PR's number; nil for a local review
 ---@field title string
 ---@field repo string
----@field commit string
+---@field commit string the commit, or "working tree"
 ---@field branch string
 
 ---The header: what is reviewed, the decision, where it goes, the send line.
@@ -1087,13 +927,16 @@ function M.render_header(state, info, width, frame_count)
   local pad = { frame.spaces(PAD), nil }
   local inner = width - PAD * 2
 
-  local number = "#" .. info.number
-  local title = frame.text_truncate(info.title or "", inner - #number - 1)
+  local number = info.number and ("#" .. info.number) or "Local review"
+  local title = frame.text_truncate(info.title or "", inner - frame.text_width(number) - 1)
   canvas.line({ pad, { number, "FathomMuted" }, { title ~= "" and " " or "", nil }, { title, "FathomTitle" } })
 
   local drafts = #state.review.drafts
   local count = drafts == 1 and "1 comment" or (drafts .. " comments")
-  local commit = (info.commit or ""):sub(1, 7)
+  local commit = info.commit or ""
+  if commit:match("^%x+$") then
+    commit = commit:sub(1, 7)
+  end
   local unpushed = state.unpushed and ("  " .. state.unpushed.count .. " unpushed") or ""
   local branch = frame.text_truncate(info.branch or "", math.max(8, inner - frame.text_width(info.repo) - #commit - #unpushed - #count - 8))
   local left = info.repo .. "  " .. commit .. unpushed .. " ← " .. branch
@@ -1125,7 +968,7 @@ function M.render_header(state, info, width, frame_count)
 
   chunks = { pad, { "Send to  ", "FathomMuted" }, { " ", nil } }
   for _, destination in ipairs(M.DESTINATIONS) do
-    if destination.id ~= "prompt" or state.has_prompt then
+    if M.state_offers(state, destination.id) then
       local on = state.send[destination.id]
       table.insert(chunks, { destination.key, "FathomKey" })
       table.insert(chunks, { " ", nil })
@@ -1280,7 +1123,7 @@ end
 
 ---@class fathom.FinishScreen
 ---@field state fathom.FinishState
----@field session FathomPrSession
+---@field session table a PR session (FathomPrSession), or a local one (FathomLocalSession, kind "local")
 ---@field frame fathom.Frame
 ---@field info fathom.FinishHeaderInfo
 ---@field items table<integer, integer>
@@ -1310,9 +1153,25 @@ local function timer_stop(screen)
   end
 end
 
----Body, decision, the submission record and the drafts the comment store
----cannot hold, saved so a pause keeps them. The comment store keeps its own
----drafts until step 7.
+---Is the screen a PR review's (else a local review's)?
+---@param screen fathom.FinishScreen
+---@return boolean
+local function screen_is_pr(screen)
+  return screen.session.kind ~= "local"
+end
+
+---"#18", or "the local review", for messages.
+---@param session table
+---@return string
+local function session_name(session)
+  if session.kind == "local" then
+    return "the local review"
+  end
+  return "#" .. tostring(session.number)
+end
+
+---The review with its body, decision, submission record and drafts, saved
+---so a pause keeps them.
 ---@param screen fathom.FinishScreen
 ---@return boolean|nil ok
 ---@return string|nil err
@@ -1320,7 +1179,7 @@ local function review_save(screen)
   if not screen.persistable then
     return nil, "the review cannot be saved (no owner/name repo or commit)"
   end
-  local ok, err = core_review.review_save(M.review_for_file(screen.state.review))
+  local ok, err = core_review.review_save(screen.state.review)
   if not ok then
     notify("Could not save the review: " .. tostring(err), vim.log.levels.WARN)
     return nil, err
@@ -1354,8 +1213,25 @@ local function git_out(screen, args)
   return result.stdout
 end
 
----The code a draft is anchored to: the working tree for the new side, the
----merge base for the old side. Local only; cached per draft.
+---The revision the old side shows: a PR's merge base with its base, a local
+---review's base. Read once.
+---@param screen fathom.FinishScreen
+---@return string|nil
+local function old_revision(screen)
+  if screen.merge_base == nil then
+    if screen_is_pr(screen) then
+      local out = git_out(screen, { "merge-base", screen.session.base or "HEAD", "HEAD" })
+      screen.merge_base = out and vim.trim(out) or false
+    else
+      screen.merge_base = screen.session.base or false
+    end
+  end
+  return screen.merge_base or nil
+end
+
+---The code a draft is anchored to: the working tree for the new side (or a
+---local review's commit), the old side's revision for the old side. Local
+---only; cached per draft.
 ---@param screen fathom.FinishScreen
 ---@param draft fathom.Draft
 ---@return { lines: string[], lang: string|nil }
@@ -1369,12 +1245,13 @@ local function code_read(screen, draft)
     return screen.code_cache[key]
   end
   local lines = nil
+  local new_commit = not screen_is_pr(screen) and screen.state.review.commit or nil
   if anchor.side == "LEFT" then
-    if screen.merge_base == nil then
-      local out = git_out(screen, { "merge-base", screen.session.base or "HEAD", "HEAD" })
-      screen.merge_base = out and vim.trim(out) or false
-    end
-    local out = screen.merge_base and git_out(screen, { "show", screen.merge_base .. ":" .. anchor.path })
+    local revision = old_revision(screen)
+    local out = revision and git_out(screen, { "show", revision .. ":" .. anchor.path })
+    lines = out and vim.split(out, "\n", { plain = true }) or nil
+  elseif new_commit and new_commit ~= require("fathom.review_local").WORKTREE then
+    local out = git_out(screen, { "show", new_commit .. ":" .. anchor.path })
     lines = out and vim.split(out, "\n", { plain = true }) or nil
   else
     local path = screen.session.worktree .. "/" .. anchor.path
@@ -1422,20 +1299,29 @@ local function close(screen)
   frame.frame_close(screen.frame)
 end
 
----End the round for the comment store: archive the comments, clear marks
----and reviewed files, close the review. Edits in the PR's checkout stay
----uncommitted; the state dir is kept when there are any, so the next open
----treats them as yours.
----@param session FathomPrSession
+---End the round (the review file is archived already): clear the reviewed
+---marks and the signs, close the review. Edits in a PR's checkout stay
+---uncommitted; its worktree record is kept when there are any, so the next
+---open treats them as yours. Only what fathom writes is removed from the
+---PR's state dir: files the earlier fathom left there stay.
+---@param session table
 ---@param message string
 local function session_end(session, message)
-  require("fathom.store").archive_and_clear()
-  require("fathom.marks").clear_all()
-  require("fathom.storage").clear_reviewed()
+  require("fathom.reviewed").clear()
+  pcall(function()
+    require("fathom.ui.signs").clear_all()
+  end)
+  if session.kind == "local" then
+    notify(message)
+    require("fathom.review_local").session_close()
+    return
+  end
   local pr = require("fathom.pr")
   local edits = session.worktree and vim.fn.isdirectory(session.worktree) == 1 and pr.edit_count(session.worktree) or 0
   if edits == 0 then
-    vim.fn.delete(session.state, "rf")
+    vim.fn.delete(session.state .. "/worktree")
+    -- Only when empty: an earlier fathom's files are left alone.
+    vim.fn.delete(session.state, "d")
   else
     message = message .. string.format("; kept your edits to %d file(s) uncommitted in %s", edits, session.worktree)
   end
@@ -1443,9 +1329,14 @@ local function session_end(session, message)
   pr.close_session()
 end
 
----Pause: keep the comments, reviewed files and edits; close the review.
----@param session FathomPrSession
+---Pause: keep the drafts, reviewed files and edits; close the review.
+---@param session table
 local function session_pause(session)
+  if session.kind == "local" then
+    notify("Paused the local review; drafts kept. The same :Fathom command resumes it")
+    require("fathom.review_local").session_close()
+    return
+  end
   notify(string.format("Paused #%d; drafts kept. Resume with :Fathom %d", session.number, session.number))
   require("fathom.pr").close_session()
 end
@@ -1480,7 +1371,10 @@ local function settle(screen, id, err)
   for _, sending in ipairs(screen.state.sending) do
     table.insert(done, M.state_verb(screen.state, sending.id, true))
   end
-  local message = M.sentence(done) .. " (#" .. screen.session.number .. ")"
+  local message = M.sentence(done)
+  if screen_is_pr(screen) then
+    message = message .. " (#" .. screen.session.number .. ")"
+  end
   vim.defer_fn(function()
     round_end(screen, message)
   end, M.CLOSE_DELAY_MS)
@@ -1654,13 +1548,17 @@ end
 
 ---Make the draft under the cursor into a GitHub issue at once (I): it is
 ---marked "creating issue" until GitHub answers; then it leaves the review
----(and the comment store) and is listed as "issue #N", or stays marked with
----the reason for another try.
+---and is listed as "issue #N", or stays marked with the reason for another
+---try. Only in a PR review.
 ---@param screen fathom.FinishScreen
 local function issue_create(screen)
   local state, session = screen.state, screen.session
   local draft = state.review.drafts[state.cursor]
   if not draft then
+    return
+  end
+  if not screen_is_pr(screen) then
+    notify("Issues are made from a pull request review", vim.log.levels.WARN)
     return
   end
   local begun, err = M.state_issue_begin(state, draft.id)
@@ -1671,11 +1569,7 @@ local function issue_create(screen)
   local snapshot = session.snapshot or {}
   local old_commit = nil
   if draft.anchor and draft.anchor.side == "LEFT" then
-    if screen.merge_base == nil then
-      local out = git_out(screen, { "merge-base", session.base or "HEAD", "HEAD" })
-      screen.merge_base = out and vim.trim(out) or false
-    end
-    old_commit = screen.merge_base or nil
+    old_commit = old_revision(screen)
   end
   local url = type(snapshot.url) == "string" and snapshot.url ~= "" and snapshot.url or nil
   if not screen.timer then
@@ -1708,9 +1602,6 @@ local function issue_create(screen)
     }, nil, function(create_err, created)
       local left = M.state_issue_settle(state, id, create_err, created)
       if left then
-        if left.store_id then
-          require("fathom.store").delete(left.store_id)
-        end
         review_save(screen)
         notify(string.format("Created issue #%d from the draft on %s", created.number, draft_describe(left)))
       end
@@ -1730,7 +1621,7 @@ local function body_edit(screen)
   end
   local buf = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(screen.state.review.body or "", "\n", { plain = true }))
-  pcall(vim.api.nvim_buf_set_name, buf, "fathom://review-body/" .. screen.session.number)
+  pcall(vim.api.nvim_buf_set_name, buf, "fathom://review-body/" .. (screen.session.number or "local"))
   vim.bo[buf].buftype = "acwrite"
   vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].filetype = "markdown"
@@ -1895,9 +1786,6 @@ local function keys_setup(screen)
       notify("Could not move the draft into the body: " .. tostring(err), vim.log.levels.WARN)
       return
     end
-    if moved.store_id then
-      require("fathom.store").delete(moved.store_id)
-    end
     review_save(screen)
     draw(screen)
   end)
@@ -1910,7 +1798,7 @@ local function keys_setup(screen)
       notify("The review is being submitted; drafts are frozen", vim.log.levels.WARN)
       return
     end
-    screen.session.move_pending = { id = draft.id, store_id = draft.store_id }
+    screen.session.move_pending = { id = draft.id }
     draft_open(screen)
     local keys = (require("fathom.config").get().keymaps or {}).move_draft
     local key = type(keys) == "string" and keys ~= "" and (keys .. " or ") or ""
@@ -1941,9 +1829,6 @@ local function keys_setup(screen)
       notify("Could not delete the draft: " .. tostring(err), vim.log.levels.WARN)
       return
     end
-    if deleted.store_id then
-      require("fathom.store").delete(deleted.store_id)
-    end
     review_save(screen)
     notify(string.format("Deleted the %s; :Fathom restore brings it back", draft_describe(deleted)))
     draw(screen)
@@ -1961,7 +1846,7 @@ local function keys_setup(screen)
       return
     end
     local count = #state.review.drafts
-    local message = string.format("Archived %d draft%s of #%d", count, count == 1 and "" or "s", screen.session.number)
+    local message = string.format("Archived %d draft%s of %s", count, count == 1 and "" or "s", session_name(screen.session))
     round_end(screen, message)
   end)
   -- Back to the review without ending it.
@@ -1996,6 +1881,9 @@ end
 ---@param screen fathom.FinishScreen
 local function unpushed_detect(screen)
   local session = screen.session
+  if not screen_is_pr(screen) then
+    return
+  end
   local pinned = session.pr_oid
   if type(pinned) ~= "string" or pinned == "" or not session.worktree or not session.repo.remote then
     return
@@ -2026,7 +1914,7 @@ end
 
 ---The buffer :Fathom was called from, as a prompt target, when it is
 ---detected as an agent's prompt; nil otherwise (the destination is hidden).
----@param session FathomPrSession
+---@param session table
 ---@return fathom.PromptTarget|nil
 ---@return string|nil agent
 local function prompt_target(session)
@@ -2045,26 +1933,52 @@ local function prompt_target(session)
   return { buf = buf, path = name }, detected
 end
 
----Open the finish screen for a PR review session.
----@param session FathomPrSession
+---What the header names: the commit (or "working tree") and the branch.
+---@param session table
+---@param review fathom.Review
+---@return fathom.FinishHeaderInfo
+local function header_info(session, review)
+  if session.kind ~= "local" then
+    return {
+      number = session.number,
+      title = session.title or "",
+      repo = session.repo.slug,
+      commit = session.pr_oid or "",
+      branch = session.head or "",
+    }
+  end
+  local worktree = review.commit == require("fathom.review_local").WORKTREE
+  return {
+    number = nil,
+    title = session.title or "",
+    repo = session.repo.name or session.repo.slug,
+    commit = worktree and "working tree" or review.commit,
+    branch = session.target.key or "",
+  }
+end
+
+---Open the finish screen for a review session: a PR's, or a local one
+---(GitHub hidden). The drafts come from the review file only.
+---@param session table
 function M.open(session)
   if current and frame.frame_is_open(current.frame) then
     vim.api.nvim_set_current_win(current.frame.list_win)
     return
   end
-  local store = require("fathom.store")
-  store.load()
-  local saved, saved_err = core_review.review_load_pr(session.repo.slug, session.number)
-  if saved_err then
-    notify("Starting a new review body: " .. saved_err, vim.log.levels.WARN)
+  local drafts = require("fathom.drafts")
+  local review, review_err = drafts.review_load_or_new(drafts.target_of(session))
+  if not review then
+    notify("Could not read the review, so it is left as it is: " .. tostring(review_err), vim.log.levels.ERROR)
+    return
   end
-  local review, persistable = M.review_from_comments(session, store.get_all(), saved)
+  local is_pr = session.kind ~= "local"
   local prompt, prompt_agent = prompt_target(session)
   local state = M.state_new({
     review = review,
     has_prompt = prompt ~= nil,
+    has_github = is_pr,
     agent = prompt_agent,
-    threads = type(session.snapshot) == "table" and session.snapshot.threads or nil,
+    threads = is_pr and type(session.snapshot) == "table" and session.snapshot.threads or nil,
   })
 
   frame.highlights_setup()
@@ -2072,32 +1986,31 @@ function M.open(session)
   local screen = {
     state = state,
     session = session,
-    info = {
-      number = session.number,
-      title = session.title or "",
-      repo = session.repo.slug,
-      commit = session.pr_oid or "",
-      branch = session.head or "",
-    },
+    info = header_info(session, review),
     items = {},
-    persistable = persistable,
+    persistable = true,
     prompt = prompt,
     frame_count = 0,
     code_cache = {},
   }
+  local footer = {
+    { " space ", "FathomKey" }, { "expand  ", "FathomMuted" },
+    { "o ", "FathomKey" }, { "open  ", "FathomMuted" },
+    { "m ", "FathomKey" }, { "move  ", "FathomMuted" },
+    { "b ", "FathomKey" }, { "body  ", "FathomMuted" },
+    { "D ", "FathomKey" }, { "delete  ", "FathomMuted" },
+  }
+  if is_pr then
+    vim.list_extend(footer, { { "I ", "FathomKey" }, { "issue  ", "FathomMuted" } })
+  end
+  vim.list_extend(footer, {
+    { "q ", "FathomKey" }, { "pause  ", "FathomMuted" },
+    { "x ", "FathomKey" }, { "archive ", "FathomMuted" },
+  })
   screen.frame = frame.frame_open({
     title = "Finish review",
     width = M.WIDTH,
-    footer = {
-      { " space ", "FathomKey" }, { "expand  ", "FathomMuted" },
-      { "o ", "FathomKey" }, { "open  ", "FathomMuted" },
-      { "m ", "FathomKey" }, { "move  ", "FathomMuted" },
-      { "b ", "FathomKey" }, { "body  ", "FathomMuted" },
-      { "D ", "FathomKey" }, { "delete  ", "FathomMuted" },
-      { "I ", "FathomKey" }, { "issue  ", "FathomMuted" },
-      { "q ", "FathomKey" }, { "pause  ", "FathomMuted" },
-      { "x ", "FathomKey" }, { "archive ", "FathomMuted" },
-    },
+    footer = footer,
     on_resize = function()
       draw(screen)
     end,
@@ -2109,7 +2022,7 @@ function M.open(session)
       -- Drafts may have changed here (deleted, moved to the body, made issues).
       vim.schedule(function()
         pcall(function()
-          require("fathom.marks").refresh()
+          require("fathom.ui.signs").refresh()
         end)
       end)
     end,

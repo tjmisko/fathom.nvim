@@ -1,18 +1,27 @@
--- Threads in the diff: signs (and, with ui.virtual_text, virtual lines) for
--- your drafts and for GitHub's review threads on codediff's buffers, from
--- the PR's cached snapshot and the drafts. The snapshot and the drafts are
--- the source of truth: everything here is drawn again from them whenever
--- codediff (re)creates its buffers or they change; the extmarks are never
--- read back as state.
+-- Drafts and threads in the diff: signs (and, with ui.virtual_text, virtual
+-- lines) for your drafts, in PR and local reviews, and for GitHub's review
+-- threads from a PR's cached snapshot, on codediff's buffers and on ordinary
+-- file buffers (notes). The review file and the snapshot are the source of
+-- truth: everything here is drawn again from them whenever codediff
+-- (re)creates its buffers or they change. The one thing read back is where
+-- a note's lines went after its file was edited and written
+-- (sync_positions), for working-tree reviews only.
 --
--- The item functions (items_*, nav_*, item_*) are plain data in, data out,
--- and tested directly; refresh() draws them. Nothing here waits on the
+-- The item functions (items_*, nav_*, item_*, pad_*) are plain data in, data
+-- out, and tested directly; refresh() draws them. Nothing here waits on the
 -- network.
 local M = {}
 
 local ns = vim.api.nvim_create_namespace("fathom_threads")
+local ns_padding = vim.api.nvim_create_namespace("fathom_padding")
+local ns_track = vim.api.nvim_create_namespace("fathom_track")
 
 M.namespace = ns
+M.namespace_padding = ns_padding
+
+-- What a draft is called under its author in a PR review, and in a local one.
+M.DRAFT_LABEL_PR = "draft, sent with the review"
+M.DRAFT_LABEL_LOCAL = "draft"
 
 ---@class fathom.ThreadSign
 ---@field text string
@@ -404,8 +413,9 @@ end
 ---@param width integer
 ---@param now integer|nil
 ---@param viewer string|nil
+---@param draft_label string|nil what a draft says next to its author; DRAFT_LABEL_PR when nil
 ---@return table[] virt_lines
-function M.item_virt_lines(item, width, now, viewer)
+function M.item_virt_lines(item, width, now, viewer, draft_label)
   local frame = require("fathom.ui.frame")
   now = now or os.time()
   local sign = M.SIGNS[item.state] or M.SIGNS.open
@@ -421,7 +431,7 @@ function M.item_virt_lines(item, width, now, viewer)
     if entry.type then
       table.insert(head, { "  " .. entry.type, "FathomType" .. entry.type:sub(1, 1):upper() .. entry.type:sub(2) })
     end
-    local right = entry.draft and "draft, sent with the review" or M.when_text(entry.created_at, now)
+    local right = entry.draft and (draft_label or M.DRAFT_LABEL_PR) or M.when_text(entry.created_at, now)
     if right ~= "" then
       table.insert(head, { "  " .. right, "FathomMuted" })
     end
@@ -459,40 +469,40 @@ function M.virtual_text_enabled()
   return type(ui) == "table" and ui.virtual_text == true
 end
 
----The review's drafts for a PR session: the comment store's, adapted, and
----the ones only the review file holds (replies).
----@param session FathomPrSession
----@return fathom.Review
-function M.session_review(session)
-  local store = require("fathom.store")
-  store.load()
-  local core_review = require("fathom.core.review")
-  local saved = core_review.review_load_pr(session.repo.slug, session.number)
-  local review = require("fathom.ui.finish").review_from_comments(session, store.get_all(), saved)
-  return review
-end
-
----The items for a PR session from its snapshot and drafts.
----@param session FathomPrSession|nil
+---The items for a review session (a PR's or a local one) from its review
+---file and, for a PR, its snapshot; with no session, the drafts of the
+---review notes go to (the working tree).
+---@param session table|nil
 ---@return fathom.ThreadItem[]
 ---@return string|nil viewer
 function M.session_items(session)
-  if not session then
+  local drafts = require("fathom.drafts")
+  local target = session and drafts.target_of(session) or drafts.target_current()
+  if not target then
     return {}, nil
   end
-  local review = M.session_review(session)
-  local snapshot = session.snapshot
+  local review = drafts.review_load(target)
+  local snapshot = drafts.session_is_pr(session) and session.snapshot or nil
   local viewer = type(snapshot) == "table" and snapshot.viewer or nil
-  return M.items_build(snapshot, review.drafts, { commit = review.commit }), viewer
+  return M.items_build(snapshot, review and review.drafts or {}, { commit = review and review.commit or nil }), viewer
+end
+
+---What a draft says next to its author in the open review.
+---@return string
+function M.draft_label()
+  local drafts = require("fathom.drafts")
+  local session = drafts.session_active()
+  return drafts.session_is_pr(session) and M.DRAFT_LABEL_PR or M.DRAFT_LABEL_LOCAL
 end
 
 ---Draw the items of `path` on `side` on a buffer: a sign on each item's
----first line, and with virtual text a thread's comments under its last line.
+---first line, and with virtual text each item's comments and drafts under
+---its last line.
 ---@param buf integer
 ---@param items fathom.ThreadItem[]
 ---@param path string|nil
 ---@param side "LEFT"|"RIGHT"
----@param opts { virtual_text: boolean, width: integer, viewer: string|nil, now: integer|nil }
+---@param opts { virtual_text: boolean, width: integer, viewer: string|nil, now: integer|nil, draft_label: string|nil }
 ---@return table<integer, integer> heights virtual lines added, by 0-based row
 function M.draw(buf, items, path, side, opts)
   local heights = {}
@@ -512,9 +522,9 @@ function M.draw(buf, items, path, side, opts)
       sign_hl_group = sign.hl,
       priority = item.kind == "thread" and 20 or 30,
     })
-    if opts.virtual_text and item.kind == "thread" then
+    if opts.virtual_text then
       local last = math.min(item.line_end, count) - 1
-      local virt_lines = M.item_virt_lines(item, opts.width, opts.now, opts.viewer)
+      local virt_lines = M.item_virt_lines(item, opts.width, opts.now, opts.viewer, opts.draft_label)
       local ok = pcall(vim.api.nvim_buf_set_extmark, buf, ns, last, 0, { virt_lines = virt_lines })
       if ok then
         heights[last] = (heights[last] or 0) + #virt_lines
@@ -524,8 +534,59 @@ function M.draw(buf, items, path, side, opts)
   return heights
 end
 
+---Blank virtual lines that keep the two panes aligned where one side has
+---more virtual lines under a row than the other: { side, row, count } with
+---side the pane that gets them.
+---@param left table<integer, integer> virtual lines by 0-based row on the old side
+---@param right table<integer, integer> on the new side
+---@return { side: "LEFT"|"RIGHT", row: integer, count: integer }[] sorted by row
+function M.pad_plan(left, right)
+  local rows = {}
+  for row in pairs(left or {}) do
+    rows[row] = true
+  end
+  for row in pairs(right or {}) do
+    rows[row] = true
+  end
+  local out = {}
+  for row in pairs(rows) do
+    local diff = (left[row] or 0) - (right[row] or 0)
+    if diff ~= 0 then
+      table.insert(out, { side = diff > 0 and "RIGHT" or "LEFT", row = row, count = math.abs(diff) })
+    end
+  end
+  table.sort(out, function(a, b)
+    return a.row < b.row
+  end)
+  return out
+end
+
+---Pad the panes (see pad_plan); the padding drawn before is cleared first.
+---@param orig_buf integer|nil
+---@param mod_buf integer|nil
+---@param left table<integer, integer>
+---@param right table<integer, integer>
+function M.pad(orig_buf, mod_buf, left, right)
+  for _, buf in ipairs({ orig_buf or -1, mod_buf or -1 }) do
+    if vim.api.nvim_buf_is_valid(buf) then
+      vim.api.nvim_buf_clear_namespace(buf, ns_padding, 0, -1)
+    end
+  end
+  if not (orig_buf and mod_buf and vim.api.nvim_buf_is_valid(orig_buf) and vim.api.nvim_buf_is_valid(mod_buf)) then
+    return
+  end
+  for _, pad in ipairs(M.pad_plan(left, right)) do
+    local buf = pad.side == "LEFT" and orig_buf or mod_buf
+    local blank = {}
+    for _ = 1, pad.count do
+      table.insert(blank, { { "", "Normal" } })
+    end
+    pcall(vim.api.nvim_buf_set_extmark, buf, ns_padding, pad.row, 0, { virt_lines = blank })
+  end
+end
+
 ---Virtual-line heights the last draw added on `path`'s `side`, by 0-based
----row, so the panes can be padded to stay aligned.
+---row.
 ---@param path string|nil
 ---@param side "LEFT"|"RIGHT"
 ---@return table<integer, integer>
@@ -545,17 +606,98 @@ local function width_for(buf)
   return M.VIRT_WIDTH_MAX
 end
 
----Draw again on the review's two panes from the session's snapshot and
----drafts. Outside a PR review, clears what was drawn.
-function M.refresh()
-  local session = require("fathom.pr").session
-  local hooks = require("fathom.hooks")
-  local orig_buf, mod_buf = hooks.get_buffers()
-  if not session then
-    drawn = { items = {}, viewer = nil, heights = {} }
-    M.clear_all()
+---@type table<integer, table<string, { start: integer, stop: integer|nil }>> tracking extmarks by buffer and draft id
+local tracked = {}
+
+---Draw the current review's drafts on an ordinary file buffer (notes outside
+---a diff), on the new side, and remember where each draft starts and ends
+---so sync_positions can follow edits.
+---@param buf integer|nil
+function M.render_plain_buffer(buf)
+  buf = buf or vim.api.nvim_get_current_buf()
+  if not vim.api.nvim_buf_is_valid(buf) then
     return
   end
+  local hooks = require("fathom.hooks")
+  local file = hooks.plain_buffer_file(buf)
+  vim.api.nvim_buf_clear_namespace(buf, ns_track, 0, -1)
+  tracked[buf] = nil
+  if not file then
+    vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+    return
+  end
+  local ok, items = pcall(M.session_items, require("fathom.drafts").session_active())
+  if not ok then
+    items = {}
+  end
+  require("fathom.ui.frame").highlights_setup()
+  M.draw(buf, items, file, "RIGHT", {
+    virtual_text = M.virtual_text_enabled(),
+    width = width_for(buf),
+    now = os.time(),
+    draft_label = M.draft_label(),
+  })
+  local count = vim.api.nvim_buf_line_count(buf)
+  tracked[buf] = {}
+  for _, item in ipairs(M.items_of(items, file, "RIGHT")) do
+    local draft = item.kind == "draft" and item.drafts[1] or nil
+    if draft and not item.file and item.line <= count then
+      local start = vim.api.nvim_buf_set_extmark(buf, ns_track, item.line - 1, 0, {})
+      local stop = nil
+      if item.line_end > item.line and item.line_end <= count then
+        stop = vim.api.nvim_buf_set_extmark(buf, ns_track, item.line_end - 1, 0, {})
+      end
+      tracked[buf][draft.id] = { start = start, stop = stop }
+    end
+  end
+end
+
+---Edits move the extmarks; write the lines the drafts ended up on back to the
+---review, so notes keep pointing at the same code after lines are added or
+---removed above them. Only a working-tree review moves (drafts.drafts_relocate).
+---@param buf integer
+---@return integer moved
+function M.sync_positions(buf)
+  local marks = tracked[buf]
+  if not marks or not vim.api.nvim_buf_is_valid(buf) then
+    return 0
+  end
+  local drafts = require("fathom.drafts")
+  local review = drafts.review_current()
+  if not review then
+    return 0
+  end
+  local moves = {}
+  for id, ids in pairs(marks) do
+    local draft = require("fathom.core.review").review_draft_find(review, id)
+    local start = vim.api.nvim_buf_get_extmark_by_id(buf, ns_track, ids.start, {})
+    if draft and draft.anchor and draft.anchor.line and start and start[1] then
+      local stop = ids.stop and vim.api.nvim_buf_get_extmark_by_id(buf, ns_track, ids.stop, {}) or nil
+      local line = start[1] + 1
+      local line_end = (stop and stop[1]) and (stop[1] + 1) or nil
+      if line_end and line_end <= line then
+        line_end = nil
+      end
+      if line ~= draft.anchor.line or line_end ~= draft.anchor.line_end then
+        moves[id] = { line = line, line_end = line_end }
+      end
+    end
+  end
+  local moved = drafts.drafts_relocate(moves)
+  if moved > 0 then
+    M.render_plain_buffer(buf)
+  end
+  return moved
+end
+
+---Draw again on the review's two panes, and on the ordinary file buffers
+---shown in the current tab, from the review file and (for a PR) the
+---snapshot. Pads the panes so their virtual lines stay aligned.
+function M.refresh()
+  local drafts = require("fathom.drafts")
+  local hooks = require("fathom.hooks")
+  local session = drafts.session_active()
+  local orig_buf, mod_buf = hooks.get_buffers()
   require("fathom.ui.frame").highlights_setup()
   local ok, items, viewer = pcall(M.session_items, session)
   if not ok then
@@ -565,6 +707,8 @@ function M.refresh()
   local orig_path, mod_path = hooks.get_paths()
   local virtual_text = M.virtual_text_enabled()
   local now = os.time()
+  local label = M.draft_label()
+  local heights_by_side = { LEFT = {}, RIGHT = {} }
   for _, pane in ipairs({ { orig_buf, orig_path, "LEFT" }, { mod_buf, mod_path, "RIGHT" } }) do
     local buf, path, side = pane[1], pane[2], pane[3]
     if buf then
@@ -573,19 +717,32 @@ function M.refresh()
         width = width_for(buf),
         viewer = viewer,
         now = now,
+        draft_label = label,
       })
+      heights_by_side[side] = heights
       if path then
         drawn.heights[path .. "\0" .. side] = heights
       end
+    end
+  end
+  M.pad(orig_buf, mod_buf, heights_by_side.LEFT, heights_by_side.RIGHT)
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    local buf = vim.api.nvim_win_get_buf(win)
+    if buf ~= orig_buf and buf ~= mod_buf and hooks.plain_buffer_file(buf) then
+      M.render_plain_buffer(buf)
     end
   end
 end
 
 ---Clear every buffer of what was drawn.
 function M.clear_all()
+  tracked = {}
+  drawn = { items = {}, viewer = nil, heights = {} }
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_valid(buf) then
       vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+      vim.api.nvim_buf_clear_namespace(buf, ns_padding, 0, -1)
+      vim.api.nvim_buf_clear_namespace(buf, ns_track, 0, -1)
     end
   end
 end
@@ -696,7 +853,7 @@ function M.item_show(session, item, on_done)
   vim.defer_fn(poll, 20)
 end
 
----]n / [n in a PR review: the next or previous draft or thread, across
+---]n / [n in a review: the next or previous draft or thread, across
 ---files in file-panel order. From an item (`current_key`, the thread
 ---float's) its neighbour; else from the cursor. `on_done(item)` once the
 ---cursor is on it.
@@ -705,7 +862,7 @@ end
 ---@param on_done fun(item: fathom.ThreadItem)|nil
 ---@return boolean moved
 function M.jump(delta, current_key, on_done)
-  local session = require("fathom.pr").session
+  local session = require("fathom.drafts").session_active()
   if not session then
     return false
   end

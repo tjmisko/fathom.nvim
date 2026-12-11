@@ -125,17 +125,15 @@ local function open_review()
 end
 
 local function count()
-  return child.lua_get([[require("fathom.store").count()]])
+  return child.lua_get([[require("fathom.drafts").count()]])
 end
 
 local function comment_summary()
-  return child.lua_get([[table.concat(vim.tbl_map(function(c)
-    return c.type .. "@" .. c.file .. ":" .. c.line
-  end, require("fathom.store").get_all()), ",")]])
+  return child.lua_get(E.DRAFT_SUMMARY)
 end
 
 local function extmark_count()
-  return child.lua_get([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("fathom"), 0, -1, {})]])
+  return child.lua_get([[#vim.api.nvim_buf_get_extmarks(0, require("fathom.ui.signs").namespace, 0, -1, {})]])
 end
 
 
@@ -149,7 +147,7 @@ local function add_comment(line, tabs, text)
     child.type_keys("<Tab>")
   end
   child.type_keys(text, "<C-s>")
-  wait_for(string.format([[require("fathom.store").count() == %d]], before + 1), "comment stored")
+  wait_for(string.format([[require("fathom.drafts").count() == %d]], before + 1), "comment stored")
   wait_for(BACK_IN_DIFF, "focus back in diff")
 end
 
@@ -187,13 +185,13 @@ T["adds comments through the popup"] = function()
   wait_for(IN_POPUP, "comment popup")
   expect.reference_screenshot(screenshot(), nil, SCREENSHOT_OPTS)
   child.type_keys("error() here swallows the status code, return it too", "<C-s>")
-  wait_for([[require("fathom.store").count() == 1]], "first comment stored")
+  wait_for([[require("fathom.drafts").count() == 1]], "first comment stored")
   wait_for(BACK_IN_DIFF, "focus back in diff")
 
   add_comment(12, 3, "nice, pcall around decode is the right call")
 
   eq(comment_summary(), "issue@api.lua:5,note@api.lua:12")
-  wait_for([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("fathom"), 0, -1, {}) >= 2]], "marks rendered")
+  wait_for([[#vim.api.nvim_buf_get_extmarks(0, require("fathom.ui.signs").namespace, 0, -1, {}) >= 2]], "marks rendered")
   expect.reference_screenshot(screenshot(), nil, SCREENSHOT_OPTS)
 end
 
@@ -204,13 +202,13 @@ T["switches files with Tab and deletes with confirmation"] = function()
 
   add_comment(4, 0, "should this return nil instead of empty string?")
   eq(comment_summary(), "issue@utils.lua:4")
-  wait_for([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("fathom"), 0, -1, {}) >= 1]], "mark rendered")
+  wait_for([[#vim.api.nvim_buf_get_extmarks(0, require("fathom.ui.signs").namespace, 0, -1, {}) >= 1]], "mark rendered")
 
   -- `d` asks through vim.ui.select (inputlist by default): pick "1: Yes".
   child.type_keys("4G", "d")
   child.type_keys("1<CR>")
-  wait_for([[require("fathom.store").count() == 0]], "comment deleted")
-  wait_for([[#vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("fathom"), 0, -1, {}) == 0]], "marks cleared")
+  wait_for([[require("fathom.drafts").count() == 0]], "comment deleted")
+  wait_for([[#vim.api.nvim_buf_get_extmarks(0, require("fathom.ui.signs").namespace, 0, -1, {}) == 0]], "marks cleared")
   expect.reference_screenshot(screenshot(), nil, SCREENSHOT_OPTS)
 end
 
@@ -233,11 +231,10 @@ T["exports to clipboard and closes"] = function()
   add_comment(5, 0, "error() here swallows the status code, return it too")
   add_comment(12, 3, "nice, pcall around decode is the right call")
 
-  -- on_export runs for C and again for q
   child.lua([[
     _G.EXPORTS = {}
-    require("fathom.config").get().export.on_export = function(markdown, comments)
-      table.insert(_G.EXPORTS, { markdown = markdown, count = #comments })
+    require("fathom.config").get().export.on_export = function(markdown, drafts)
+      table.insert(_G.EXPORTS, { markdown = markdown, count = #drafts })
     end
   ]])
 
@@ -248,28 +245,25 @@ T["exports to clipboard and closes"] = function()
   local exported = child.fn.getreg("+")
   expect_match(exported, "1%. %*%*%[ISSUE%]%*%* `api%.lua:5` %- error%(%) here swallows")
   expect_match(exported, "2%. %*%*%[NOTE%]%*%* `api%.lua:12` %- nice, pcall")
+  eq(child.lua_get([[#_G.EXPORTS]]), 1)
+  eq(child.lua_get([[_G.EXPORTS[1].count]]), 2)
+  eq(child.lua_get([[_G.EXPORTS[1].markdown]]), exported)
+  eq(count(), 2) -- C exports, never clears
 
   child.type_keys("q") -- close the preview split
   wait_for(READY, "focus back on modified pane")
   child.fn.setreg("+", "")
 
-  eq(child.lua_get([[#_G.EXPORTS]]), 1)
-  eq(child.lua_get([[_G.EXPORTS[1].count]]), 2)
-  eq(child.lua_get([[_G.EXPORTS[1].markdown]]), exported)
-
-  eq(child.lua_get([[require("fathom.store").count()]]), 2) -- C exports, never clears
-
-  child.type_keys("q") -- close the review: export again, then archive and clear
+  -- q finishes the review on the finish screen: GitHub hidden, the clipboard on.
+  child.type_keys("q")
+  wait_for([[vim.bo.filetype == "fathom_finish"]], "the finish screen")
+  child.type_keys("<CR>")
   wait_for([[vim.fn.tabpagenr("$") == 1]], "review tab closed")
   expect_match(child.fn.getreg("+"), "%*%*%[ISSUE%]%*%* `api%.lua:5`")
-  eq(child.lua_get([[#_G.EXPORTS]]), 2)
   eq(child.lua_get([[require("fathom.hooks").get_current_tabpage()]]), vim.NIL)
-  eq(child.lua_get([[require("fathom.store").count()]]), 0)
-  -- this repo's live file is gone and exactly one archive of it exists
-  -- (other cases in this file have their own repos, hence their own files)
-  local live = child.lua_get([[require("fathom.storage").get_storage_path()]])
-  eq(vim.fn.filereadable(live), 0)
-  local archived = vim.fn.glob(sandbox .. "/data/nvim/fathom/archive/" .. vim.fn.fnamemodify(live, ":t:r") .. "-*.json", false, true)
+  eq(count(), 0)
+  -- The review file went to the archive, whole.
+  local archived = child.lua_get([[require("fathom.core.review").review_archive_list(require("fathom.drafts").target_current().repo)]])
   eq(#archived, 1)
   expect_match(table.concat(vim.fn.readfile(archived[1]), "\n"), "pcall around decode", true)
 end

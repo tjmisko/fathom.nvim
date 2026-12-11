@@ -82,6 +82,18 @@ return function(child)
     E.wait_for(pred, "review keymaps on modified pane showing " .. file, 15000)
   end
 
+  -- The current review's drafts, in the child: a Lua expression for a list.
+  E.DRAFTS = [[((require("fathom.drafts").review_current() or { drafts = {} }).drafts)]]
+  -- The draft with id `id` (a Lua expression), or an empty table.
+  function E.draft_expr(id)
+    return string.format([[(require("fathom.core.review").review_draft_find(require("fathom.drafts").review_current() or { drafts = {} }, %s) or {})]], id)
+  end
+  -- "type@path:line[-end]" for every draft, in order.
+  E.DRAFT_SUMMARY = [[table.concat(vim.tbl_map(function(d)
+    local a = d.anchor or {}
+    return d.type .. "@" .. (a.path or "?") .. ":" .. (a.line or 0) .. (a.line_end and ("-" .. a.line_end) or "")
+  end, ((require("fathom.drafts").review_current() or { drafts = {} }).drafts)), ",")]]
+
   E.IN_POPUP = [[vim.api.nvim_win_get_config(0).relative ~= "" and vim.fn.mode() == "i"]]
   E.BACK_IN_DIFF = [[vim.api.nvim_win_get_config(0).relative == "" and vim.fn.mode() == "n"]]
 

@@ -119,7 +119,7 @@ T["a mark drops when the file changes"] = function()
 
   -- The next save drops the stale mark of a.lua
   child.type_keys("r")
-  E.wait_for([[vim.tbl_count(require("fathom.storage").load_reviewed()) == 1]], "stale mark pruned")
+  E.wait_for([[require("fathom.reviewed").count() == 1]], "stale mark pruned")
   eq(reviewed_rows(), "b.lua")
 end
 
@@ -232,13 +232,15 @@ T["r on the last file says all files are reviewed, and :Fathom clear drops the m
   E.wait_for([[vim.fn.execute("messages"):find("Reviewed marks cleared", 1, true) ~= nil]], "clear message")
 end
 
-T["q clears the marks even with no comments to export"] = function()
+T["x on the finish screen clears the marks even with no comments"] = function()
   open_review()
   child.type_keys("r")
   E.wait_ready("b.lua")
   child.type_keys("q")
+  E.wait_for([[vim.bo.filetype == "fathom_finish"]], "the finish screen")
+  child.type_keys("x")
   E.wait_for([[vim.fn.tabpagenr("$") == 1]], "review closed")
-  eq(child.lua_get([[vim.tbl_count(require("fathom.storage").load_reviewed())]]), 0)
+  eq(child.lua_get([[require("fathom.reviewed").count()]]), 0)
 
   open_review()
   eq(reviewed_rows(), "")
@@ -332,7 +334,7 @@ T["should ignore group rows when toggle_reviewed_stay is pressed on them in the 
   child.type_keys("<Space><Space>")
   vim.uv.sleep(200)
   eq(reviewed_rows(), "")
-  eq(child.lua_get([[vim.tbl_count(require("fathom.storage").load_reviewed())]]), 0)
+  eq(child.lua_get([[require("fathom.reviewed").count()]]), 0)
 end
 
 T["should mark the row under the cursor and open the next unreviewed file after it when mark_reviewed_next is pressed in the file panel"] = function()
@@ -385,7 +387,7 @@ local function open_editable_review()
 end
 
 local function mark_count()
-  return child.lua_get([[vim.tbl_count(require("fathom.storage").load_reviewed())]])
+  return child.lua_get([[require("fathom.reviewed").count()]])
 end
 
 T["should keep the mark when a reviewed file is edited and written in the review"] = function()

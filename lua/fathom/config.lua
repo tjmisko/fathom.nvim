@@ -13,8 +13,7 @@ local M = {}
 ---@class FathomExportConfig
 ---@field header string header block prepended to exported markdown
 ---@field clipboard boolean copy the markdown to the + and * registers
----@field on_export nil|fun(markdown: string, comments: Comment[]) called on every export
----@field clear_on_close boolean archive and clear comments when the review closes (q)
+---@field on_export nil|fun(markdown: string, drafts: fathom.Draft[]) called on every export (C, :Fathom export)
 
 ---@class CommentType
 ---@field key string
@@ -67,7 +66,7 @@ local M = {}
 ---@field readonly boolean
 
 ---@class FathomUiConfig
----@field virtual_text boolean show threads (and drafts) as virtual lines under their lines in a PR review, not only signs
+---@field virtual_text boolean show threads and drafts as virtual lines under their lines, not only signs (PR and local reviews)
 
 ---@class FathomFocusConfig
 ---@field enabled boolean order the file panel by the PR's review focus
@@ -144,8 +143,7 @@ M.defaults = {
       "Lines prefixed with ~ refer to the old (left) side of the diff.",
     }, "\n"),
     clipboard = true, -- copy exported markdown to the clipboard
-    on_export = nil, -- function(markdown, comments) for tmux, an agent, a file...
-    clear_on_close = true, -- q exports, archives and clears; C only exports
+    on_export = nil, -- function(markdown, drafts) for tmux, an agent, a file...
   },
   codediff = {
     readonly = true,
@@ -156,7 +154,7 @@ M.defaults = {
     first_open_wait_ms = 300, -- a PR never opened before waits this long for gh to name its branches before fetching
   },
   ui = {
-    virtual_text = false, -- PR reviews: threads and drafts as virtual lines under their lines; signs only when false
+    virtual_text = false, -- threads and drafts as virtual lines under their lines; signs only when false
   },
   focus = {
     enabled = false, -- Core files first, then Peripheral, each with its intent

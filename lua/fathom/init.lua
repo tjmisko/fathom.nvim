@@ -4,10 +4,7 @@ local config = require("fathom.config")
 local highlights = require("fathom.highlights")
 local hooks = require("fathom.hooks")
 local keymaps = require("fathom.keymaps")
-local storage = require("fathom.storage")
-local store = require("fathom.store")
-local export = require("fathom.export")
-local comments = require("fathom.comments")
+local drafts = require("fathom.drafts")
 
 local initialized = false
 local augroup = nil
@@ -73,27 +70,23 @@ function M.setup(opts)
   vim.api.nvim_create_autocmd("BufWinEnter", {
     group = augroup,
     callback = function(ev)
-      local file = hooks.plain_buffer_file(ev.buf)
-      if not file then
+      if not hooks.plain_buffer_file(ev.buf) then
         return
       end
       local orig_buf, mod_buf = hooks.get_buffers()
       if ev.buf == orig_buf or ev.buf == mod_buf then
         return -- the session hooks render these
       end
-      store.load()
-      if #store.get_for_file(file) > 0 then
-        require("fathom.marks").render_for_buffer(ev.buf, "new", file)
-      end
+      require("fathom.ui.signs").render_plain_buffer(ev.buf)
     end,
   })
 
-  -- Edits move the marks; on write, move the stored lines with them
+  -- Edits move the signs; on write, move the drafts' lines with them
   vim.api.nvim_create_autocmd("BufWritePost", {
     group = augroup,
     callback = function(ev)
       if hooks.plain_buffer_file(ev.buf) then
-        require("fathom.marks").sync_positions(ev.buf)
+        require("fathom.ui.signs").sync_positions(ev.buf)
       end
     end,
   })
@@ -131,6 +124,16 @@ function M._check_codediff_session()
     return
   end
 
+  -- The tab a local review asked codediff for: start its session.
+  local review_local = require("fathom.review_local")
+  local pending = review_local.pending
+  if pending and not review_local.session then
+    review_local.pending = nil
+    if vim.uv.now() - pending.at < review_local.PENDING_TIMEOUT_MS then
+      review_local.session_start(tabpage, pending)
+    end
+  end
+
   -- Set up hooks
   hooks.on_session_created(tabpage)
 
@@ -139,25 +142,21 @@ function M._check_codediff_session()
   require("fathom.reviewed").attach(tabpage)
 end
 
----Comments made on another branch are still in the per-repo store; say so
----once so they don't end up in an export by surprise.
-local function notify_other_branch_comments()
-  local counts = store.count_from_other_branches(storage.git_branch())
-  local parts = {}
-  for branch, count in pairs(counts) do
-    table.insert(parts, string.format("%d from %s", count, branch))
+---The file buffer :Fathom was called from; the finish screen offers it as
+---the agent prompt when agent.agent_detect names its agent.
+---@return integer|nil
+local function prompt_buffer()
+  local buf = vim.api.nvim_get_current_buf()
+  if vim.bo[buf].buftype == "" and vim.api.nvim_buf_get_name(buf) ~= "" then
+    return buf
   end
-  if #parts > 0 then
-    table.sort(parts)
-    vim.notify(
-      "Comments made on other branches: " .. table.concat(parts, ", ") .. ". :Fathom clear archives and drops them.",
-      vim.log.levels.WARN,
-      { title = "fathom.nvim" }
-    )
-  end
+  return nil
 end
 
----@param opts { args: string[] } :CodeDiff arguments
+---Open codediff on `opts.args` in a tab of its own. Unless `opts.session` is
+---false (a PR review opens its diff this way), the tab is a local review:
+---its drafts go to the review file of what it shows.
+---@param opts { args: string[], session: boolean|nil } :CodeDiff arguments
 local function open_codediff(opts)
   local ok, _ = pcall(require, "codediff")
   if not ok then
@@ -165,8 +164,38 @@ local function open_codediff(opts)
     return
   end
 
-  store.load()
-  notify_other_branch_comments()
+  local review_local = require("fathom.review_local")
+  review_local.pending = nil
+  if opts.session ~= false then
+    local root = require("fathom.utils").git_root()
+    local local_target, err = nil, "Not in a git repository"
+    if root then
+      local_target, err = review_local.target_for_args(root, opts.args)
+    end
+    if not local_target then
+      vim.notify(tostring(err), vim.log.levels.ERROR, { title = "fathom.nvim" })
+      return
+    end
+    review_local.setup()
+    local pr_session = require("fathom.pr").session
+    if pr_session and vim.api.nvim_tabpage_is_valid(pr_session.tab) then
+      vim.api.nvim_set_current_tabpage(pr_session.tab)
+      vim.notify("Already reviewing #" .. pr_session.number .. "; :wqa to finish it first", vim.log.levels.WARN, { title = "fathom.nvim" })
+      return
+    end
+    if review_local.session and vim.api.nvim_tabpage_is_valid(review_local.session.tab) then
+      vim.api.nvim_set_current_tabpage(review_local.session.tab)
+      vim.notify("Already in a local review; finish it first (q)", vim.log.levels.WARN, { title = "fathom.nvim" })
+      return
+    end
+    review_local.pending = {
+      local_target = local_target,
+      root = root,
+      prompt_buf = prompt_buffer(),
+      quit_after = vim.v.vim_did_enter == 0,
+      at = vim.uv.now(),
+    }
+  end
 
   vim.cmd({ cmd = "CodeDiff", args = opts.args })
 
@@ -249,11 +278,13 @@ end
 
 ---Review a branch against a base. With the checked-out branch as target the
 ---diff is `base...` (merge base vs working tree, so uncommitted work counts);
----with any other branch it's `base...target`, no checkout needed. Comments are
----stored per (base, target) pair, so they survive new commits.
+---with any other branch it's `base...target`, no checkout needed. Drafts are
+---kept per branch reviewed.
 ---@param target? string branch to review; opens the configured picker flow when omitted
 ---@param base? string direct-invocation base; defaults to config.branch.base, main, or master
-function M.open_branch(target, base)
+---@param opts? { session: boolean|nil } session false: no local review (a PR review's diff)
+function M.open_branch(target, base, opts)
+  local session = not (opts and opts.session == false)
   local function open(chosen, chosen_base)
     local resolved_base = chosen_base or default_base()
     if not resolved_base then
@@ -265,7 +296,7 @@ function M.open_branch(target, base)
       return
     end
     local arg = is_current_branch(chosen) and (resolved_base .. "...") or (resolved_base .. "..." .. chosen)
-    open_codediff({ args = { arg } })
+    open_codediff({ args = { arg }, session = session })
   end
 
   if target then
@@ -310,67 +341,65 @@ function M.open_commits(rev1, rev2)
   end)
 end
 
----Close the review: export, then (by default) archive and clear the comments
----so the next review starts empty. C and :Fathom export never clear.
+---Finish the review: the finish screen, a PR's or a local review's (q in
+---the diff, :Fathom close). Outside a review, says so.
 function M.close()
-  local markdown, count = export.deliver()
-  local message = markdown and export.delivered_message(count) or nil
-
-  vim.cmd("tabclose")
-  hooks.on_session_closed()
-
-  if config.get().export.clear_on_close ~= false then
-    if markdown then
-      store.archive_and_clear()
-      require("fathom.marks").clear_all()
-      message = message .. ", archived and cleared"
-    else
-      -- Nothing to export, but the round still ends: drop the reviewed marks
-      storage.clear_reviewed()
-      require("fathom.reviewed").reset()
-    end
+  local session = drafts.session_active()
+  if not session then
+    vim.notify("Not in a review", vim.log.levels.WARN, { title = "fathom.nvim" })
+    return
   end
-  if message then
-    vim.notify(message, vim.log.levels.INFO, { title = "fathom.nvim" })
-  end
+  require("fathom.pr").exit(false)
 end
 
+---Copy the drafts to the clipboard and show them (C); nothing is cleared.
 function M.export()
-  export.to_clipboard()
+  drafts.export_clipboard()
 end
 
 function M.preview()
-  export.preview()
+  drafts.preview()
 end
 
+---Archive the current review and its reviewed marks (:Fathom clear). The
+---drafts go to the archive; :Fathom restore brings them back.
 function M.clear()
-  local had_marks = next(storage.load_reviewed()) ~= nil
-  local archived = store.archive_and_clear()
-  require("fathom.marks").clear_all()
+  local reviewed = require("fathom.reviewed")
+  local had_marks = reviewed.count() > 0
+  local archived, err = drafts.review_archive_current()
+  if err then
+    vim.notify("Could not archive the review: " .. err, vim.log.levels.WARN, { title = "fathom.nvim" })
+    return
+  end
+  reviewed.clear()
+  pcall(function()
+    require("fathom.ui.signs").refresh()
+  end)
   local message = archived and "All comments archived and cleared"
     or had_marks and "Reviewed marks cleared"
     or "No comments to clear"
   vim.notify(message, vim.log.levels.INFO, { title = "fathom.nvim" })
 end
 
+---@return integer drafts in the current review
 function M.count()
-  return store.count()
+  return drafts.count()
 end
 
 function M.add_note()
-  comments.add_at_cursor("note")
+  drafts.add_at_cursor("note")
 end
 
 function M.add_suggestion()
-  comments.add_at_cursor("suggestion")
+  drafts.add_at_cursor("suggestion")
 end
 
 function M.add_issue()
-  comments.add_at_cursor("issue")
+  drafts.add_at_cursor("issue")
 end
 
 function M.add_praise()
-  comments.add_at_cursor("praise")
+  drafts.add_at_cursor("praise")
 end
 
 function M.toggle_readonly()

@@ -180,12 +180,11 @@ T["reply_add"]["should refuse while a submit is recorded, since drafts are froze
   expect_match(err, "frozen")
 end
 
-T["reply_add"]["should go into the submit plan as a reply, next to the comment store's drafts"] = function()
+T["reply_add"]["should go into the submit plan as a reply, next to the line drafts in the same file"] = function()
+  local drafts = require("fathom.drafts")
+  assert(drafts.draft_add({ path = "a.lua", line = 2, type = "issue", body = "line two" }, drafts.target_of(SESSION)))
   assert(thread_view.reply_add(SESSION, "PRRT_7", "a reply from fathom"))
-  local saved = assert(core_review.review_load_pr("o/r", 18))
-  local review = finish.review_from_comments(SESSION, {
-    { id = "c1", file = "a.lua", line = 2, type = "issue", text = "line two" },
-  }, saved)
+  local review = assert(core_review.review_load_pr("o/r", 18))
   local diff = table.concat({
     "diff --git a/a.lua b/a.lua",
     "--- a/a.lua",
@@ -198,7 +197,7 @@ T["reply_add"]["should go into the submit plan as a reply, next to the comment s
     "",
   }, "\n")
   local plan = assert(core_review.review_submit_plan(review, diff))
-  eq(plan.replies, { { key = "d1", thread_id = "PRRT_7", body = "a reply from fathom" } })
+  eq(plan.replies, { { key = "d2", thread_id = "PRRT_7", body = "a reply from fathom" } })
   eq(#plan.threads, 1)
   eq(plan.threads[1].body, "**[ISSUE]** line two")
 end

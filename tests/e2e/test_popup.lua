@@ -51,11 +51,11 @@ local function open_popup()
 end
 
 local function count()
-  return child.lua_get([[require("fathom.store").count()]])
+  return child.lua_get([[require("fathom.drafts").count()]])
 end
 
 local function stored_type()
-  return child.lua_get([[(require("fathom.store").get_all()[1] or {}).type]])
+  return child.lua_get(E.DRAFTS .. "[1].type")
 end
 
 ---The type and comment windows (not nui's border windows), top first: { row, col, width, height }.
@@ -107,9 +107,9 @@ end
 T["should submit the comment when :wq is typed"] = function()
   open_popup()
   child.type_keys("looks off", "<Esc>", ":wq<CR>")
-  E.wait_for([[require("fathom.store").count() == 1]], "comment stored")
+  E.wait_for([[require("fathom.drafts").count() == 1]], "comment stored")
   E.wait_for(E.BACK_IN_DIFF, "focus back in diff")
-  eq(child.lua_get([[require("fathom.store").get_all()[1].text]]), "looks off")
+  eq(child.lua_get([[require("fathom.drafts").review_current().drafts[1].body]]), "looks off")
   eq(child.lua_get(POPUP_WINS), {})
 end
 
@@ -120,7 +120,7 @@ T["should keep the popup open and store nothing when :w is typed"] = function()
   eq(count(), 0)
   eq(#child.lua_get(POPUP_WINS), 2)
   child.type_keys(":q<CR>") -- written, so :q submits what was written
-  E.wait_for([[require("fathom.store").count() == 1]], "comment stored")
+  E.wait_for([[require("fathom.drafts").count() == 1]], "comment stored")
 end
 
 T["should refuse :q and keep the popup when the text is not written"] = function()
@@ -144,7 +144,7 @@ end
 T["should cycle the type backwards when <S-Tab> is pressed"] = function()
   open_popup()
   child.type_keys("<S-Tab>", "fyi", "<C-s>")
-  E.wait_for([[require("fathom.store").count() == 1]], "comment stored")
+  E.wait_for([[require("fathom.drafts").count() == 1]], "comment stored")
   eq(stored_type(), "note")
 end
 
@@ -172,14 +172,14 @@ end
 T["should default to an issue when the popup opens"] = function()
   open_popup()
   child.type_keys("broken", "<C-s>")
-  E.wait_for([[require("fathom.store").count() == 1]], "comment stored")
+  E.wait_for([[require("fathom.drafts").count() == 1]], "comment stored")
   eq(stored_type(), "issue")
 end
 
 T["should offer issue, suggestion, question and note, in that order, when cycling with <Tab>"] = function()
   open_popup()
   child.type_keys("<Tab><Tab>", "why this?", "<C-s>")
-  E.wait_for([[require("fathom.store").count() == 1]], "comment stored")
+  E.wait_for([[require("fathom.drafts").count() == 1]], "comment stored")
   eq(stored_type(), "question")
 end
 

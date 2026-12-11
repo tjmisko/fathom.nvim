@@ -202,7 +202,7 @@ local T = MiniTest.new_set({
 T["should draw signs for a draft and for cached threads, and walk them with ]n and [n across files"] = function()
   start()
   open_review()
-  child.lua([[require("fathom.store").add("a.txt", 1, "issue", "Draft on a") require("fathom.marks").refresh()]])
+  child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "issue", body = "Draft on a" }) require("fathom.ui.signs").refresh()]])
   signs_wait({ { 0, "●" } }, "the draft's sign")
   child.api.nvim_win_set_cursor(0, { 1, 0 })
   child.type_keys("]n")
@@ -221,7 +221,7 @@ end
 T["should open the thread on the line with <leader>vt and reply with r, the reply reaching the finish screen"] = function()
   start()
   open_review()
-  child.lua([[require("fathom.store").add("a.txt", 1, "note", "Draft on a") require("fathom.marks").refresh()]])
+  child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "note", body = "Draft on a" }) require("fathom.ui.signs").refresh()]])
   child.api.nvim_win_set_cursor(0, { 1, 0 })
   child.type_keys("]n")
   at("b.txt", 2)
@@ -275,7 +275,7 @@ T["should edit a reply draft with e in the float and show threads as virtual lin
   child.lua([[
     local session = require("fathom.pr").session
     assert(require("fathom.ui.thread").reply_add(session, "PRRT_b", "first words"))
-    require("fathom.marks").refresh()
+    require("fathom.ui.signs").refresh()
   ]])
   child.type_keys("]n")
   at("b.txt", 2)
@@ -317,7 +317,7 @@ T["should edit your reply draft with r instead of adding a second one"] = functi
   child.lua([[
     local session = require("fathom.pr").session
     assert(require("fathom.ui.thread").reply_add(session, "PRRT_b", "first words"))
-    require("fathom.marks").refresh()
+    require("fathom.ui.signs").refresh()
   ]])
   child.type_keys("]n")
   at("b.txt", 2)

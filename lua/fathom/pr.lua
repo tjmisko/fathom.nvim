@@ -8,8 +8,6 @@
 local M = {}
 
 local config = require("fathom.config")
-local storage = require("fathom.storage")
-local store = require("fathom.store")
 local focus = require("fathom.focus")
 local git = require("fathom.git")
 local github = require("fathom.github")
@@ -33,6 +31,7 @@ end
 ---@field slug string owner/name
 
 ---@class FathomPrSession
+---@field kind "pr"
 ---@field number integer
 ---@field repo FathomPrRepo
 ---@field title string
@@ -54,7 +53,7 @@ end
 ---@field worktree_commits_own boolean|nil the review's commit has commits no PR head fathom saw has; only then does following a rewritten head need force
 ---@field head_oid_fetching string|nil a head GitHub named that a background fetch is getting
 ---@field forward_running boolean|nil :Fathom forward is moving the review
----@field move_pending { id: string, store_id: string|nil }|nil the draft m on the finish screen picked; :Fathom move puts it on the cursor line
+---@field move_pending { id: string }|nil the draft m on the finish screen picked; :Fathom move puts it on the cursor line
 ---@field refresh_running boolean|nil a pull from GitHub is running (the open's, or R in the overview)
 ---@field refreshed_at integer|nil when a pull last landed in this session
 ---@field comment_posts table[]|nil PR comments posted from the overview this session (ui/overview.lua)
@@ -330,22 +329,22 @@ function M.edit_count(dir)
   return #vim.split(vim.trim(result.stdout), "\n", { trimempty = true })
 end
 
----Comments, reviewed files and your edits in a PR's state dir.
----@param state string
+---Drafts, reviewed files and your edits of a PR's review: the drafts in its
+---review file, the reviewed marks beside it, and the edits in the worktree
+---its state dir names. A file that cannot be read counts nothing.
+---@param slug string owner/name
+---@param number integer
+---@param state string the PR's state dir
 ---@param opts? { skip_edits: boolean } skip_edits: count no edits, without running git status
 ---@return { comments: integer, reviewed: integer, edits: integer }
-function M.counts(state, opts)
-  local comments = read_json(state .. "/comments.json")
-  local reviewed = read_json(state .. "/reviewed.json")
+function M.counts(slug, number, state, opts)
+  local review = require("fathom.core.review").review_load_pr(slug, number)
+  local review_path = require("fathom.core.storage").review_pr_path(slug, number)
+  local reviewed_path = review_path and review_path:gsub("%.json$", ".reviewed.json") or nil
   local worktree = not (opts and opts.skip_edits) and read_line(state .. "/worktree") or nil
-  -- comments.json maps each file to its list of comments.
-  local comment_count = 0
-  for _, file_comments in pairs(type(comments) == "table" and comments or {}) do
-    comment_count = comment_count + (type(file_comments) == "table" and #file_comments or 0)
-  end
   return {
-    comments = comment_count,
-    reviewed = type(reviewed) == "table" and vim.tbl_count(reviewed) or 0,
+    comments = review and #review.drafts or 0,
+    reviewed = vim.tbl_count(require("fathom.reviewed").marks_load(reviewed_path)),
     edits = worktree and vim.fn.isdirectory(worktree) == 1 and M.edit_count(worktree) or 0,
   }
 end
@@ -644,11 +643,12 @@ end
 ---Paused reviews first, in list order.
 ---@param items FathomPrItem[]
 ---@param root string state root
+---@param slug string owner/name
 ---@return FathomPrItem[]
-function M.order(items, root)
+function M.order(items, root, slug)
   local paused, rest = {}, {}
   for _, item in ipairs(items) do
-    local counts = M.counts(root .. "/pr-" .. item.number)
+    local counts = M.counts(slug, item.number, root .. "/pr-" .. item.number)
     item.paused = has_work(counts) and M.describe(counts) or nil
     table.insert(item.paused and paused or rest, item)
   end
@@ -770,7 +770,7 @@ local function pick(repo)
     elseif not items then
       fail("gh pr list failed: " .. err)
     end
-    local choice = select(M.order(items, root), {
+    local choice = select(M.order(items, root, repo.slug), {
       prompt = "Pull request",
       format_item = function(item)
         return (display(item))
@@ -788,7 +788,7 @@ local function pick(repo)
 
   local function finder(items)
     return finders.new_table({
-      results = M.order(items, root),
+      results = M.order(items, root, repo.slug),
       entry_maker = function(item)
         return {
           value = item,
@@ -940,7 +940,7 @@ end
 ---True when closing the current window would leave no review window open.
 ---@return boolean
 local function in_last_review_window()
-  local windows = M.review_windows(M.session)
+  local windows = M.review_windows(M.session or require("fathom.review_local").session)
   local current = vim.api.nvim_get_current_win()
   if not vim.tbl_contains(windows, current) then
     return false
@@ -960,7 +960,8 @@ function M.cmdline_enter()
     return "<CR>"
   end
   if not command.all and not in_last_review_window() then
-    if command.writes and vim.tbl_contains(M.review_windows(M.session), vim.api.nvim_get_current_win()) then
+    local session = M.session or require("fathom.review_local").session
+    if command.writes and vim.tbl_contains(M.review_windows(session), vim.api.nvim_get_current_win()) then
       -- The base side is a revision, not a file: :wq there would stop at E382.
       return vim.bo.buftype == "" and "<C-u>update | quit<CR>" or "<C-u>quit<CR>"
     end
@@ -989,15 +990,17 @@ local function unmap_enter()
   saved_enter = nil
 end
 
+-- A local review maps :q and :wq the same way.
+M._enter_map = map_enter
+M._enter_unmap = unmap_enter
+
 local function reset_review_state()
   unmap_enter()
   pcall(function()
     require("fathom.ui.thread").close()
     require("fathom.ui.signs").clear_all()
   end)
-  storage.set_dir(nil)
   focus.set(nil)
-  store.reset()
   require("fathom.reviewed").reset()
 end
 
@@ -1057,7 +1060,7 @@ local function open_review_tab(worktree, head, base)
   -- buffer :Fathom was called from may be outside it: start from a blank tab.
   vim.cmd("tabnew")
   local scratch_tab = vim.api.nvim_get_current_tabpage()
-  require("fathom").open_branch(head, base)
+  require("fathom").open_branch(head, base, { session = false })
   -- codediff opens its tab once git answers.
   local tab = wait_for_review_tab(existing)
   if vim.api.nvim_tabpage_is_valid(scratch_tab) and scratch_tab ~= tab then
@@ -1185,6 +1188,54 @@ function M._names_first_open(repo, number, refresh)
   return names_guess(repo, number, fetch_names.base)
 end
 
+---A review saved on another commit than the one it opens on (the worktree
+---got commits, or was reset, since): carry its drafts to that commit as
+---:Fathom forward would, marking what cannot be carried outdated. Left alone
+---while a submit is recorded. Local git only. In a coroutine.
+---@param slug string
+---@param number integer
+---@param worktree string
+---@param commit string the commit the review opens on
+---@return string|nil message when drafts became outdated or the review could not be saved
+function M._review_carry_to_head(slug, number, worktree, commit)
+  local core_review = require("fathom.core.review")
+  local review = core_review.review_load_pr(slug, number)
+  if not review or review.commit == commit or review.submission then
+    return nil
+  end
+  local diff_err, diff = await(git.diff_text, worktree, review.commit, commit, nil)
+  local result
+  if diff_err then
+    -- The review's commit is gone: nothing can be carried.
+    result = { carried = {}, outdated = {} }
+    for _, draft in ipairs(review.drafts) do
+      if draft.anchor then
+        draft.outdated = true
+        table.insert(result.outdated, draft.id)
+      end
+    end
+    review.commit = commit
+  else
+    result = core_review.review_carry(review, commit, diff)
+  end
+  if not result then
+    return nil
+  end
+  local ok, save_err = core_review.review_save(review)
+  if not ok then
+    return "Could not save the review: " .. tostring(save_err)
+  end
+  if #result.outdated == 0 then
+    return nil
+  end
+  return string.format(
+    "#%d's review moved to %s, the worktree's commit: %d outdated (fix them on the finish screen before GitHub)",
+    number,
+    commit:sub(1, 7),
+    #result.outdated
+  )
+end
+
 ---@param repo FathomPrRepo
 ---@param number integer
 ---@param opts { prompt_buf: integer|nil, quit_after: boolean }
@@ -1238,7 +1289,7 @@ local function open_pr(repo, number, opts)
     fail(worktree .. " has uncommitted changes; commit or stash them first")
   end
   -- A paused review resumes until it is abandoned on the finish screen.
-  local counts = M.counts(state, { skip_edits = true })
+  local counts = M.counts(repo.slug, number, state, { skip_edits = true })
   counts.edits = resuming and edits or 0
   if has_work(counts) then
     notify("Resuming #" .. number .. ": " .. M.describe(counts))
@@ -1272,12 +1323,14 @@ local function open_pr(repo, number, opts)
 
   vim.fn.mkdir(state, "p")
   vim.fn.writefile({ worktree }, state .. "/worktree")
+  local carry_message = M._review_carry_to_head(repo.slug, number, worktree, pr_oid)
+  if carry_message then
+    notify(carry_message, vim.log.levels.WARN)
+  end
   progress.stop()
 
   local snapshot = refresh.snapshot or cached
-  storage.set_dir(state)
   focus.set(focus.parse_body(snapshot and snapshot.body or ""))
-  store.reset()
   require("fathom.reviewed").reset()
 
   local tab = open_review_tab(worktree, head, remote .. "/" .. names.base)
@@ -1288,6 +1341,7 @@ local function open_pr(repo, number, opts)
 
   map_enter()
   local session = {
+    kind = "pr",
     number = number,
     repo = repo,
     title = snapshot and snapshot.title or "",
@@ -1408,7 +1462,7 @@ function M._refresh_apply(session, refresh)
   session.title = snapshot.title
   -- Threads in the diff are drawn from the snapshot.
   pcall(function()
-    require("fathom.marks").refresh()
+    require("fathom.ui.signs").refresh()
   end)
   if not previous or previous.body ~= snapshot.body then
     -- Applies to the file panel from its next attach (the next open or
@@ -1603,12 +1657,19 @@ local function setup()
   })
 end
 
----True in a window of the review tab, outside floats (the comment popup and
----the finish screen keep :q and :wq).
+---The open review: the PR review, else the local review.
+---@return table|nil
+local function session_active()
+  return M.session or require("fathom.review_local").session
+end
+
+---True in a window of the review tab (a PR's or a local one), outside
+---floats (the comment popup and the finish screen keep :q and :wq).
 ---@return boolean
 function M.in_review()
-  return M.session ~= nil
-    and vim.api.nvim_get_current_tabpage() == M.session.tab
+  local session = session_active()
+  return session ~= nil
+    and vim.api.nvim_get_current_tabpage() == session.tab
     and vim.api.nvim_win_get_config(0).relative == ""
 end
 
@@ -1660,15 +1721,17 @@ function M.close_session()
   end
 end
 
----:wq / :q in the review tab: save if asked, then show the finish screen.
+---:wq / :q in the review tab (a PR's or a local one): save if asked, then
+---show the finish screen.
 ---@param write boolean
 function M.exit(write)
   if M.session and M.session.view_reopening then
     notify("The review is reopening; finish it once the diff shows", vim.log.levels.WARN)
     return
   end
-  if not M.session or vim.api.nvim_get_current_tabpage() ~= M.session.tab then
-    notify("Not in a pull request review", vim.log.levels.WARN)
+  local session = session_active()
+  if not session or vim.api.nvim_get_current_tabpage() ~= session.tab then
+    notify("Not in a review", vim.log.levels.WARN)
     return
   end
   if write then
@@ -1684,7 +1747,7 @@ function M.exit(write)
     notify("Unsaved changes in " .. table.concat(unsaved, ", ") .. " (:wq saves, :qa! drops them)", vim.log.levels.ERROR)
     return
   end
-  require("fathom.ui.finish").open(M.session)
+  require("fathom.ui.finish").open(session)
 end
 
 -- Moving the review forward ------------------------------------------------------
@@ -1766,7 +1829,9 @@ function M.forward(arg)
         new:sub(1, 7)
       ))
     end
-    local diff_err, head_diff = await(git.diff_text, worktree, pinned, new, nil)
+    -- From the review's own commit: the same as pinned once the open carried it.
+    local from = saved and saved.commit or pinned
+    local diff_err, head_diff = await(git.diff_text, worktree, from, new, nil)
     if diff_err then
       fail("Could not read the new commits: " .. diff_err)
     end
@@ -1782,9 +1847,11 @@ function M.forward(arg)
       base_diff = text
     end
 
-    local finish = require("fathom.ui.finish")
-    store.load()
-    local review, persistable = finish.review_from_comments(session, store.get_all(), saved)
+    local review = saved
+      or core_review.review_new({ repo = repo.slug, pr = number, commit = pinned, base = session.base, head = session.head })
+    if not review then
+      fail("Could not start a review for #" .. number)
+    end
     local result, carry_err = core_review.review_carry(review, new, head_diff, nil, { base_diff = base_diff })
     if not result then
       fail("Could not move the drafts: " .. tostring(carry_err))
@@ -1795,9 +1862,8 @@ function M.forward(arg)
     else
       must({ "git", "-C", worktree, "merge", "--ff-only", "--quiet", new })
     end
-    finish.review_store_apply(review, store)
-    if persistable then
-      local ok, save_err = core_review.review_save(finish.review_for_file(review))
+    if saved then
+      local ok, save_err = core_review.review_save(review)
       if not ok then
         notify("Could not save the review: " .. tostring(save_err), vim.log.levels.WARN)
       end
@@ -1826,11 +1892,13 @@ end
 
 ---Put the draft picked with m on the finish screen on the cursor line, or
 ---on `range` (:'<,'>Fathom move). This is how an outdated draft is fixed.
+---In a PR review or a local one.
 ---@param range { [1]: integer, [2]: integer }|nil first and last line
 function M.draft_move(range)
-  local session = M.session
+  local drafts = require("fathom.drafts")
+  local session = session_active()
   if not session then
-    notify("Not in a pull request review", vim.log.levels.WARN)
+    notify("Not in a review", vim.log.levels.WARN)
     return
   end
   local pending = session.move_pending
@@ -1848,41 +1916,19 @@ function M.draft_move(range)
   if range then
     first, last = math.min(range[1], range[2]), math.max(range[1], range[2])
   end
-  local line_end = last ~= first and last or nil
-  if pending.store_id then
-    store.load()
-    if not store.relocate(pending.store_id, { file = file, line = first, line_end = line_end, side = side or "new" }) then
+  local moved, move_err = drafts.draft_move(pending.id, drafts.anchor_of(file, side, first, last), drafts.target_of(session))
+  if not moved then
+    if move_err and move_err:match("^no draft") then
       session.move_pending = nil
       notify("That draft is gone", vim.log.levels.WARN)
       return
     end
-  else
-    local core_review = require("fathom.core.review")
-    local review, err = core_review.review_load_pr(session.repo.slug, session.number)
-    if not review then
-      notify("Could not read the review: " .. tostring(err or "there is none"), vim.log.levels.WARN)
-      return
-    end
-    review.commit = session.pr_oid
-    local moved, move_err = core_review.review_draft_move(review, pending.id, {
-      path = file,
-      side = side == "old" and "LEFT" or "RIGHT",
-      line = first,
-      line_end = line_end,
-    })
-    if not moved then
-      notify("Could not move the draft: " .. tostring(move_err), vim.log.levels.WARN)
-      return
-    end
-    local ok, save_err = core_review.review_save(review)
-    if not ok then
-      notify("Could not save the review: " .. tostring(save_err), vim.log.levels.WARN)
-      return
-    end
+    notify("Could not move the draft: " .. tostring(move_err), vim.log.levels.WARN)
+    return
   end
   session.move_pending = nil
   pcall(function()
-    require("fathom.marks").refresh()
+    require("fathom.ui.signs").refresh()
   end)
   notify(string.format("Moved the draft to %s:%d", file, first))
 end
@@ -1891,19 +1937,39 @@ end
 ---@field path string the archived file
 ---@field label string what the picker shows
 
----The archived drafts and reviews of PR `number`, newest first, labelled for
----a picker: "issue a.txt:4 - first line (deleted 2026-12-11 09:00)" for a
----draft D deleted, "review, 3 drafts (archived …)" for a whole review.
----Files that cannot be read are left out.
+---The archive file name stem of a review: "pr-<n>" for a PR, else the local
+---review's file name without ".json".
+---@param slug string
+---@param which integer|string a PR number, or a stem
+---@return string|nil
+local function archive_stem(slug, which)
+  if type(which) == "number" then
+    return "pr-" .. which
+  end
+  return type(which) == "string" and which ~= "" and which or nil
+end
+
+---The archived drafts and reviews of one review (PR `which`, or the local
+---review whose file stem is `which`), newest first, labelled for a picker:
+---"issue a.txt:4 - first line (deleted 2026-12-11 09:00)" for a draft
+---deleted, "review, 3 drafts (archived …)" for a whole review. Files that
+---cannot be read, and other reviews' files, are left out.
 ---@param slug string owner/name
----@param number integer
+---@param which integer|string
 ---@return FathomPrArchiveItem[]
-function M.restore_items(slug, number)
+function M.restore_items(slug, which)
   local core_review = require("fathom.core.review")
+  local stem = archive_stem(slug, which)
   local items = {}
+  if not stem then
+    return items
+  end
   for _, path in ipairs(core_review.review_archive_list(slug)) do
     local name = vim.fs.basename(path)
-    if name:find("pr-" .. number .. "-", 1, true) == 1 then
+    local rest = name:sub(#stem + 1)
+    local ours = name:sub(1, #stem) == stem
+      and (rest:match("^%-draft%-%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d") or rest:match("^%-%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d"))
+    if ours then
       local archived = core_review.review_archive_read(path)
       if archived then
         local when = os.date("%Y-%m-%d %H:%M", archived.updated or 0)
@@ -1929,32 +1995,41 @@ function M.restore_items(slug, number)
   return items
 end
 
----:Fathom restore: pick a draft D deleted, or a review x archived, of the PR
----under review and bring it back. A draft joins the live review; a whole
----review comes back only when there is no live one. Not while the finish
----screen is open: its copy of the review would overwrite the restored draft.
+---:Fathom restore: pick a draft deleted (D, d, :Fathom delete), or a review
+---x archived, of the review open now (a PR's or a local one), and bring it
+---back. A draft joins the live review; a whole review comes back only when
+---there is no live one. Not while the finish screen is open: its copy of
+---the review would overwrite the restored draft.
 function M.restore()
-  local session = M.session
+  local session = session_active()
   if not session then
-    notify("Open the PR's review first, then :Fathom restore", vim.log.levels.WARN)
+    notify("Open the review first, then :Fathom restore", vim.log.levels.WARN)
     return
   end
   if require("fathom.ui.finish")._current() then
     notify("Close the finish screen (Esc) first, then :Fathom restore", vim.log.levels.WARN)
     return
   end
-  local items = M.restore_items(session.repo.slug, session.number)
+  local name = session.kind == "local" and "the local review" or ("#" .. session.number)
+  local which = session.number
+  local slug = session.repo.slug
+  if session.kind == "local" then
+    local path = require("fathom.core.storage").review_local_path(session.target.repo, session.target.key)
+    which = path and vim.fn.fnamemodify(path, ":t:r") or nil
+    slug = session.target.repo
+  end
+  local items = M.restore_items(slug, which)
   if #items == 0 then
-    notify(string.format("Nothing archived for #%d", session.number))
+    notify("Nothing archived for " .. name)
     return
   end
   vim.ui.select(items, {
-    prompt = string.format("Restore into #%d", session.number),
+    prompt = "Restore into " .. name,
     format_item = function(item)
       return item.label
     end,
   }, function(choice)
-    if not choice or M.session ~= session then
+    if not choice or session_active() ~= session then
       return
     end
     local restored, err = require("fathom.core.review").review_restore(choice.path)
@@ -1963,7 +2038,7 @@ function M.restore()
       return
     end
     pcall(function()
-      require("fathom.marks").refresh()
+      require("fathom.ui.signs").refresh()
     end)
     notify("Restored " .. choice.label)
   end)

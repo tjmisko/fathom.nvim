@@ -3,8 +3,7 @@ local M = {}
 local hooks = require("fathom.hooks")
 
 local config = require("fathom.config")
-local comments = require("fathom.comments")
-local export = require("fathom.export")
+local drafts = require("fathom.drafts")
 local reviewed = require("fathom.reviewed")
 
 -- Track which buffers have keymaps set and what keys were mapped
@@ -149,7 +148,7 @@ local function show_help()
   entry("send_sidekick", "Send to sidekick", action_entries)
   entry("clear_comments", "Clear all", action_entries)
   entry("toggle_readonly", "Toggle readonly/edit", action_entries)
-  entry("close", "Export & close review", action_entries)
+  entry("close", "Finish the review", action_entries)
   entry("show_help", "This help", action_entries)
   table.insert(action_entries, { key = "t", desc = "Toggle layout" })
   table.insert(action_entries, { key = "g?", desc = "Codediff help" })
@@ -295,37 +294,37 @@ local function set_buffer_keymaps(bufnr)
 
   if readonly then
     -- READONLY MODE: Full review keymaps
-    set(km.readonly_add, function() comments.add_with_menu() end, "Add comment (pick type)")
-    set_visual(km.readonly_add, ":<C-u>lua require('fathom.comments').add_for_range()<CR>", "Add comment for selection")
-    set(km.readonly_add_file, function() comments.file_comment() end, "File comment")
-    set(km.readonly_delete, function() comments.delete_at_cursor() end, "Delete comment")
+    set(km.readonly_add, function() drafts.add_with_menu() end, "Add comment (pick type)")
+    set_visual(km.readonly_add, ":<C-u>lua require('fathom.drafts').add_for_range()<CR>", "Add comment for selection")
+    set(km.readonly_add_file, function() drafts.file_comment() end, "File comment")
+    set(km.readonly_delete, function() drafts.delete_at_cursor() end, "Delete comment")
     set(km.readonly_edit, function() require("fathom.ui.thread").edit_at_cursor() end, "Edit comment")
     set(km.readonly_toggle_reviewed, toggle_reviewed, "Toggle file reviewed")
-    set(km.list_comments, function() comments.list() end, "List all comments")
-    set(km.export_clipboard, function() export.to_clipboard() end, "Export to clipboard")
-    set(km.send_sidekick, function() export.to_sidekick() end, "Send to sidekick")
+    set(km.list_comments, function() drafts.list() end, "List all comments")
+    set(km.export_clipboard, function() drafts.export_clipboard() end, "Export to clipboard")
+    set(km.send_sidekick, function() drafts.to_sidekick() end, "Send to sidekick")
     set(km.clear_comments, function() require("fathom").clear() end, "Clear all comments")
-    -- In a PR review, drafts and threads across files; else this file's comments.
+    -- In a review, drafts and threads across files; else this file's comments.
     set(km.next_comment, function()
-      if not require("fathom.ui.thread").navigate(1) then comments.goto_next() end
+      if not require("fathom.ui.thread").navigate(1) then drafts.goto_next() end
     end, "Next comment")
     set(km.prev_comment, function()
-      if not require("fathom.ui.thread").navigate(-1) then comments.goto_prev() end
+      if not require("fathom.ui.thread").navigate(-1) then drafts.goto_prev() end
     end, "Previous comment")
   else
     -- EDIT MODE: Typed add keymaps with visual mode support
-    set(km.add_comment, function() comments.add_with_menu() end, "Add comment (pick type)")
-    set_visual(km.add_comment, ":<C-u>lua require('fathom.comments').add_for_range()<CR>", "Add comment for selection")
-    set(km.add_note, function() comments.add_at_cursor("note") end, "Add note")
-    set_visual(km.add_note, ":<C-u>lua require('fathom.comments').add_for_range('note')<CR>", "Add note for selection")
-    set(km.add_suggestion, function() comments.add_at_cursor("suggestion") end, "Add suggestion")
-    set_visual(km.add_suggestion, ":<C-u>lua require('fathom.comments').add_for_range('suggestion')<CR>", "Add suggestion for selection")
-    set(km.add_issue, function() comments.add_at_cursor("issue") end, "Add issue")
-    set_visual(km.add_issue, ":<C-u>lua require('fathom.comments').add_for_range('issue')<CR>", "Add issue for selection")
-    set(km.add_praise, function() comments.add_at_cursor("praise") end, "Add praise")
-    set_visual(km.add_praise, ":<C-u>lua require('fathom.comments').add_for_range('praise')<CR>", "Add praise for selection")
-    set(km.add_file_comment, function() comments.file_comment() end, "File comment")
-    set(km.delete_comment, function() comments.delete_at_cursor() end, "Delete comment")
+    set(km.add_comment, function() drafts.add_with_menu() end, "Add comment (pick type)")
+    set_visual(km.add_comment, ":<C-u>lua require('fathom.drafts').add_for_range()<CR>", "Add comment for selection")
+    set(km.add_note, function() drafts.add_at_cursor("note") end, "Add note")
+    set_visual(km.add_note, ":<C-u>lua require('fathom.drafts').add_for_range('note')<CR>", "Add note for selection")
+    set(km.add_suggestion, function() drafts.add_at_cursor("suggestion") end, "Add suggestion")
+    set_visual(km.add_suggestion, ":<C-u>lua require('fathom.drafts').add_for_range('suggestion')<CR>", "Add suggestion for selection")
+    set(km.add_issue, function() drafts.add_at_cursor("issue") end, "Add issue")
+    set_visual(km.add_issue, ":<C-u>lua require('fathom.drafts').add_for_range('issue')<CR>", "Add issue for selection")
+    set(km.add_praise, function() drafts.add_at_cursor("praise") end, "Add praise")
+    set_visual(km.add_praise, ":<C-u>lua require('fathom.drafts').add_for_range('praise')<CR>", "Add praise for selection")
+    set(km.add_file_comment, function() drafts.file_comment() end, "File comment")
+    set(km.delete_comment, function() drafts.delete_at_cursor() end, "Delete comment")
     set(km.edit_comment, function() require("fathom.ui.thread").edit_at_cursor() end, "Edit comment")
     set(km.toggle_reviewed, toggle_reviewed, "Toggle file reviewed")
   end

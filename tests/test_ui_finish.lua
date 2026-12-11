@@ -417,28 +417,6 @@ T["outdated"]["should mark outdated drafts in the list"] = function()
   end
 end
 
-T["outdated"]["should write carried anchors and outdated marks back to the comment store"] = function()
-  local store = require("fathom.store")
-  store.clear()
-  local moved = store.add("a.lua", 2, "note", "moves")
-  local stale = store.add("a.lua", 4, "issue", "stale", 5)
-  local same = store.add("b.lua", 0, "praise", "file")
-  local review = finish.review_from_comments({ repo = { slug = "o/r" }, number = 7, pr_oid = "abc123" }, store.get_all())
-  local by_store = {}
-  for _, draft in ipairs(review.drafts) do
-    by_store[draft.store_id] = draft
-  end
-  by_store[moved.id].anchor = { commit = "new", path = "c.lua", side = "LEFT", line = 9 }
-  by_store[stale.id].outdated = true
-  eq(finish.review_store_apply(review, store), 2)
-  eq({ store.get(moved.id).file, store.get(moved.id).line, store.get(moved.id).side }, { "c.lua", 9, "old" })
-  eq({ store.get(stale.id).line, store.get(stale.id).line_end, store.get(stale.id).outdated }, { 4, 5, true })
-  eq(store.get(same.id).line, 0)
-  -- Again, nothing changed.
-  eq(finish.review_store_apply(review, store), 0)
-  store.clear()
-end
-
 T["clipboard"] = MiniTest.new_set()
 
 T["clipboard"]["should copy and report no error when a provider is present"] = function()
@@ -487,129 +465,63 @@ T["cursor"]["should move by item and stay between the body and the last draft"] 
   eq(state.cursor, 0)
 end
 
-T["review_from_comments"] = MiniTest.new_set()
+T["local"] = MiniTest.new_set()
 
-local SESSION = { repo = { slug = "o/r" }, number = 7, pr_oid = "abc123", head = "feature", base = "origin/main" }
-
-T["review_from_comments"]["should adapt store comments into drafts pinned to the session commit"] = function()
-  local review = finish.review_from_comments(SESSION, {
-    { id = "c1", file = "a.lua", line = 3, line_end = 5, side = "new", type = "issue", text = "x" },
-    { id = "c2", file = "b.lua", line = 2, side = "old", type = "question", text = "y" },
-    { id = "c3", file = "c.lua", line = 0, type = "praise", text = "z" },
-  })
-  eq(review.commit, "abc123")
-  eq(review.pr, 7)
-  eq(#review.drafts, 3)
-  eq(review.drafts[1].anchor, { commit = "abc123", path = "a.lua", side = "RIGHT", line = 3, line_end = 5 })
-  eq(review.drafts[2].anchor, { commit = "abc123", path = "b.lua", side = "LEFT", line = 2 })
-  eq(review.drafts[3].anchor, { commit = "abc123", path = "c.lua" })
-  eq(vim.tbl_map(function(d) return d.type end, review.drafts), { "issue", "question", "praise" })
-  eq(core_review.review_validate(review), true)
+local function local_state(opts)
+  opts = opts or {}
+  local review = assert(core_review.review_new({ repo = "local/app-1234abcd", branch = "main", commit = "WORKTREE" }))
+  for i = 1, opts.drafts or 0 do
+    assert(core_review.review_draft_add(review, { anchor = { path = "a.lua", side = "RIGHT", line = i }, body = "Draft " .. i }))
+  end
+  return finish.state_new({ review = review, has_prompt = opts.has_prompt, has_github = false, agent = opts.agent })
 end
 
-T["review_from_comments"]["should leave out comments without text or a file and fix unknown types"] = function()
-  local review = finish.review_from_comments(SESSION, {
-    { file = "a.lua", line = 1, type = "issue", text = "" },
-    { file = "a.lua", line = 1, type = "issue", text = "   " },
-    { file = "", line = 1, type = "issue", text = "no file" },
-    { line = 1, type = "issue", text = "no file at all" },
-    { file = "a.lua", line = 1, type = "rant", text = "odd type" },
-  })
-  eq(#review.drafts, 1)
-  eq(review.drafts[1].type, "note")
+T["local"]["should hide GitHub and copy to the clipboard by default when not opened from an agent's prompt"] = function()
+  local state = local_state({ drafts = 1 })
+  eq(state.send, { prompt = false, github = false, clipboard = true })
+  eq(vim.tbl_map(function(d) return d.id end, finish.state_destinations(state)), { "clipboard" })
+  eq(finish.state_sentence(state), "Copy to the clipboard")
 end
 
-T["review_from_comments"]["should make a file draft when the lines are not usable"] = function()
-  local review = finish.review_from_comments(SESSION, {
-    { file = "a.lua", line = -3, type = "note", text = "negative" },
-    { file = "a.lua", line = "x", type = "note", text = "not a number" },
-    { file = "a.lua", line = 4, line_end = 2, type = "note", text = "end before start" },
-  })
-  eq(review.drafts[1].anchor, { commit = "abc123", path = "a.lua" })
-  eq(review.drafts[2].anchor, { commit = "abc123", path = "a.lua" })
-  eq(review.drafts[3].anchor, { commit = "abc123", path = "a.lua", side = "RIGHT", line = 4 })
+T["local"]["should send to the agent prompt alone by default when opened from one"] = function()
+  local state = local_state({ drafts = 1, has_prompt = true, agent = "Codex" })
+  eq(state.send, { prompt = true, github = false, clipboard = false })
+  eq(finish.state_sentence(state), "Send to Codex")
 end
 
-T["review_from_comments"]["should mark store drafts with their comment id and keep an outdated mark"] = function()
-  local review = finish.review_from_comments(SESSION, {
-    { id = "c1", file = "a.lua", line = 3, type = "issue", text = "x" },
-    { id = "c2", file = "a.lua", line = 5, type = "note", text = "y", outdated = true },
-  })
-  eq(vim.tbl_map(function(d) return { d.id, d.store_id, d.source, d.outdated } end, review.drafts), {
-    { "c1", "c1", "store" },
-    { "c2", "c2", "store", true },
-  })
+T["local"]["should never turn GitHub on, even when asked to"] = function()
+  local state = local_state({ drafts = 1 })
+  eq(finish.state_toggle(state, "github"), false)
+  state.send.github = true -- even a forced flag is not a destination
+  eq(vim.tbl_map(function(d) return d.id end, finish.state_destinations(state)), { "clipboard" })
 end
 
-T["review_from_comments"]["should add the review file's drafts after the store's, keeping their ids"] = function()
-  local saved = review_with(0, "")
-  saved.drafts = {
-    { id = "d4", type = "note", reply_to = "PRRT_1", body = "a reply", created = 1, updated = 1 },
-    { id = "d5", type = "issue", anchor = { commit = "old", path = "b.lua", side = "RIGHT", line = 2 }, body = "kept", outdated = true, created = 1, updated = 1 },
-  }
-  saved.draft_id_next = 6
-  local review = finish.review_from_comments(SESSION, {
-    { id = "c1", file = "a.lua", line = 3, type = "issue", text = "x" },
-  }, saved)
-  eq(vim.tbl_map(function(d) return d.id end, review.drafts), { "c1", "d4", "d5" })
-  eq(review.drafts[2].source, nil)
-  eq(review.drafts[3].anchor.commit, "old")
-  eq(review.drafts[3].outdated, true)
-  eq(review.draft_id_next, 6)
-  eq(core_review.review_validate(review), true)
+T["local"]["should name only the keys it offers when nothing is chosen"] = function()
+  local state = local_state({ drafts = 1 })
+  finish.state_toggle(state, "clipboard")
+  eq(finish.state_blocker(state), "Choose where it goes: y")
+  local prompted = local_state({ drafts = 1, has_prompt = true })
+  finish.state_toggle(prompted, "prompt")
+  eq(finish.state_blocker(prompted), "Choose where it goes: p or y")
 end
 
-T["review_from_comments"]["should skip damaged or duplicate review file drafts and never reuse an id"] = function()
-  local saved = review_with(0, "")
-  saved.drafts = {
-    { id = "d2", type = "note", reply_to = "PRRT_1", body = "ok" },
-    { id = "d2", type = "note", reply_to = "PRRT_2", body = "duplicate id" },
-    { id = "", type = "note", reply_to = "PRRT_1", body = "no id" },
-    { id = "d7", type = "rant", reply_to = "PRRT_1", body = "bad type" },
-    { id = "d8", type = "note", body = "no anchor or thread" },
-    { id = "d9", type = "note", reply_to = "PRRT_1", body = "   " },
-    { id = "d10", type = "note", anchor = { commit = "A", path = "a.lua", line = 0, side = "RIGHT" }, body = "bad line" },
-    "not a table",
-  }
-  saved.draft_id_next = "x"
-  local review = finish.review_from_comments(SESSION, {
-    { file = "a.lua", line = 1, type = "note", text = "no comment id" },
-  }, saved)
-  eq(vim.tbl_map(function(d) return d.id end, review.drafts), { "d3", "d2" })
-  eq(review.draft_id_next, 4)
+T["local"]["should refuse to make an issue without a pull request"] = function()
+  local state = local_state({ drafts = 1 })
+  eq({ finish.state_issue_begin(state, "d1") }, { nil, "issues are made from a pull request review" })
 end
 
-T["review_from_comments"]["should keep only the review file's drafts when saving"] = function()
-  local saved = review_with(0, "")
-  saved.drafts = { { id = "d1", type = "note", reply_to = "PRRT_1", body = "a reply" } }
-  saved.draft_id_next = 2
-  local review = finish.review_from_comments(SESSION, { { id = "c1", file = "a.lua", line = 3, type = "issue", text = "x" } }, saved)
-  local copy = finish.review_for_file(review)
-  eq(vim.tbl_map(function(d) return d.id end, copy.drafts), { "d1" })
-  eq(#review.drafts, 2)
+T["local"]["should not send an empty review to the clipboard"] = function()
+  eq(finish.state_blocker(local_state()), "Nothing to send yet: write a review body (e) or add comments")
 end
 
-T["review_from_comments"]["should take the body and decision from the saved review"] = function()
-  local saved = review_with(0, "Saved body")
-  saved.decision = "changes"
-  local review = finish.review_from_comments(SESSION, {}, saved)
-  eq(review.body, "Saved body")
-  eq(review.decision, "changes")
-end
-
-T["review_from_comments"]["should ignore a saved decision it does not know"] = function()
-  local review = finish.review_from_comments(SESSION, {}, { body = 3, decision = "merge" })
-  eq(review.body, "")
-  eq(review.decision, "comment")
-end
-
-T["review_from_comments"]["should still build an unsaveable review when the repo is not owner/name"] = function()
-  local review, persistable = finish.review_from_comments({ repo = { slug = "weird" }, number = 7, pr_oid = "" }, {
-    { file = "a.lua", line = 1, type = "note", text = "kept" },
-  })
-  eq(persistable, false)
-  eq(review.commit, "unknown")
-  eq(#review.drafts, 1)
+T["local"]["should head the screen with what is reviewed and leave GitHub out of the destinations"] = function()
+  local state = local_state({ drafts = 2 })
+  local header = finish.render_header(state, { title = "working tree of main", repo = "app", commit = "working tree", branch = "main" }, 84)
+  expect_match(header.lines[1], "Local review working tree of main", true)
+  expect_match(header.lines[2], "app  working tree ← main", true)
+  expect_match(header.lines[2], "2 comments$")
+  expect_no_match(header.lines[4], "GitHub", true)
+  expect_match(header.lines[4], "y ● Clipboard", true)
 end
 
 T["render"] = MiniTest.new_set()
