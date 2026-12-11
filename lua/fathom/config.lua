@@ -6,7 +6,6 @@ local M = {}
 ---@field keymaps FathomKeymaps
 ---@field branch { base: string|nil, pick_base: boolean }
 ---@field export FathomExportConfig
----@field codediff FathomCodediffConfig
 ---@field focus FathomFocusConfig
 ---@field ui FathomUiConfig
 
@@ -21,47 +20,45 @@ local M = {}
 ---@field icon string
 ---@field hl string
 
----@class FathomKeymaps
----@field add_comment string|false
----@field add_note string|false
----@field add_suggestion string|false
----@field add_issue string|false
----@field add_praise string|false
----@field delete_comment string|false
----@field edit_comment string|false
----@field next_comment string|false
----@field prev_comment string|false
----@field list_comments string|false
----@field export_clipboard string|false
----@field clear_comments string|false
----@field close string|false
----@field toggle_readonly string|false
----@field next_file string|string[]|false
----@field prev_file string|string[]|false
----@field toggle_file_panel string|false
----@field readonly_add string|false
----@field readonly_delete string|false
----@field readonly_edit string|false
----@field readonly_add_file string|false
----@field add_file_comment string|false
----@field popup_submit string|false
----@field popup_cancel string|false
----@field show_help string|false
----@field popup_cycle_type string|false
----@field popup_cycle_type_prev string|false
----@field toggle_reviewed string|false
----@field readonly_toggle_reviewed string|false
----@field toggle_reviewed_stay string|false
----@field mark_reviewed_next string|false
----@field next_hunk string|false
----@field prev_hunk string|false
----@field forward string|false move a PR review to the PR's new head
----@field move_draft string|false put the draft picked with m on the finish screen on the cursor line
----@field overview string|false open the PR overview
----@field thread_open string|false open the thread or draft on the cursor line in a float
+---Every action takes a key, a list of keys, or false to turn it off. The
+---review-buffer keys are buffer-local to the review's diff buffers (the file
+---panel for the reviewed marks and file navigation) and are removed when the
+---review closes. No default is one of Vim's own commands or Neovim's default
+---mappings (tests/test_keymaps.lua checks).
+---@alias FathomKey string|string[]|false
 
----@class FathomCodediffConfig
----@field readonly boolean
+---@class FathomKeymaps
+---@field add_comment FathomKey comment on the line, or the selection (n, x); the popup picks the type
+---@field add_note FathomKey a note on the line or selection (n, x)
+---@field add_suggestion FathomKey a suggestion on the line or selection (n, x)
+---@field add_issue FathomKey an issue on the line or selection (n, x)
+---@field add_praise FathomKey a praise on the line or selection (n, x)
+---@field add_file_comment FathomKey comment on the whole file
+---@field edit_comment FathomKey edit the draft at the cursor
+---@field delete_comment FathomKey delete the draft at the cursor (into the archive)
+---@field list_comments FathomKey list the drafts
+---@field export_clipboard FathomKey copy the export to the clipboard and show it
+---@field clear_comments FathomKey archive all drafts
+---@field toggle_reviewed FathomKey mark the file reviewed and go to the next unreviewed file (again to unmark)
+---@field toggle_reviewed_stay FathomKey toggle the file's reviewed mark and stay (also in the file panel)
+---@field mark_reviewed_next FathomKey mark the file reviewed and go to the next unreviewed file (also in the file panel)
+---@field toggle_file_panel FathomKey show or hide the file panel
+---@field overview FathomKey open the PR overview
+---@field thread_open FathomKey open the thread or draft on the cursor line in a float
+---@field forward FathomKey move a PR review to the PR's new head
+---@field move_draft FathomKey put the draft picked with m on the finish screen on the cursor line (n, x)
+---@field close FathomKey finish the review on the finish screen
+---@field show_help FathomKey list fathom's keys
+---@field next_comment FathomKey next draft or thread, across files
+---@field prev_comment FathomKey previous draft or thread, across files
+---@field next_file FathomKey next unreviewed file (also in the file panel)
+---@field prev_file FathomKey previous unreviewed file (also in the file panel)
+---@field next_hunk FathomKey next hunk
+---@field prev_hunk FathomKey previous hunk
+---@field popup_submit FathomKey submit the comment popup (its own window)
+---@field popup_cancel FathomKey cancel the comment popup, normal mode (its own window)
+---@field popup_cycle_type FathomKey next comment type in the popup (its own window)
+---@field popup_cycle_type_prev FathomKey previous comment type in the popup (its own window)
 
 ---@class FathomUiConfig
 ---@field virtual_text boolean show threads and drafts as virtual lines under their lines, not only signs (PR and local reviews)
@@ -82,47 +79,35 @@ M.defaults = {
   -- The comment popup's types, in <Tab> order; the first is the default.
   comment_order = { "issue", "suggestion", "question", "note" },
   keymaps = {
-    -- Edit mode (leader-based)
-    add_comment = "<localleader>cc",
-    add_note = "<localleader>cn",
-    add_suggestion = "<localleader>cs",
-    add_issue = "<localleader>ci",
-    add_praise = "<localleader>cp",
-    add_file_comment = "<localleader>cf",
-    toggle_reviewed = "<localleader>cr",
-    delete_comment = "<localleader>cd",
-    edit_comment = "<localleader>ce",
-    -- Navigation
-    next_hunk = false,
-    prev_hunk = false,
-    next_comment = "]n",
-    prev_comment = "[n",
-    next_file = "<Tab>",
-    prev_file = "<S-Tab>",
-    toggle_file_panel = "f",
-    -- Common actions
-    list_comments = "c",
-    export_clipboard = "C",
-    clear_comments = "<C-r>",
-    close = "q",
-    toggle_readonly = "R",
-    -- Readonly mode (simple keys)
-    readonly_add = "i",
-    readonly_delete = "d",
-    readonly_edit = "e",
-    readonly_add_file = "F",
-    readonly_toggle_reviewed = "r",
-    -- Both modes and the file panel (off by default)
+    -- Review buffers. A key, a list of keys, or false.
+    add_comment = "<leader>va",
+    add_note = false,
+    add_suggestion = false,
+    add_issue = false,
+    add_praise = false,
+    add_file_comment = "<leader>vF",
+    edit_comment = "<leader>ve",
+    delete_comment = "<leader>vd",
+    list_comments = "<leader>vl",
+    export_clipboard = "<leader>vy",
+    clear_comments = false,
+    toggle_reviewed = "<leader>vr",
     toggle_reviewed_stay = false,
     mark_reviewed_next = false,
-    -- Pull request reviews
-    forward = "<leader>vf",
-    move_draft = "<leader>vm",
+    toggle_file_panel = "<leader>vb",
     overview = "<leader>vo",
     thread_open = "<leader>vt",
-    -- Help
-    show_help = "?",
-    -- Popup keymaps
+    forward = "<leader>vf",
+    move_draft = "<leader>vm",
+    close = "<leader>vq",
+    show_help = "<leader>v?",
+    next_comment = "]n",
+    prev_comment = "[n",
+    next_file = "]F",
+    prev_file = "[F",
+    next_hunk = false,
+    prev_hunk = false,
+    -- The comment popup, a window of fathom's own
     popup_submit = "<C-s>",
     popup_cancel = "q",
     popup_cycle_type = "<Tab>",
@@ -141,9 +126,6 @@ M.defaults = {
     }, "\n"),
     clipboard = true, -- copy exported markdown to the clipboard
     on_export = nil, -- function(markdown, drafts) for tmux, an agent, a file...
-  },
-  codediff = {
-    readonly = true,
   },
   pr = {
     repo_dirs = {}, -- where :Fathom owner/repo#18 looks for a checkout of owner/repo
@@ -171,6 +153,22 @@ function M.setup(opts)
   if opts and opts.comment_order then
     M.config.comment_order = vim.deepcopy(opts.comment_order)
   end
+end
+
+---A key option as a list of keys: one key, several for one action, or none
+---when the option is false, nil or empty.
+---@param key FathomKey|nil
+---@return string[]
+function M.keys(key)
+  if type(key) == "table" then
+    return vim.tbl_filter(function(each)
+      return type(each) == "string" and each ~= ""
+    end, key)
+  end
+  if type(key) ~= "string" or key == "" then
+    return {}
+  end
+  return { key }
 end
 
 ---@return FathomConfig

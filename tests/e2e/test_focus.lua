@@ -138,9 +138,9 @@ T["should skip to the next unreviewed file in focus order when marking"] = funct
   enable_focus()
   child.cmd("Fathom open")
   E.wait_ready("src/session.rs")
-  child.type_keys("r")
+  child.type_keys("\\vr")
   E.wait_ready("src/agent.rs")
-  child.type_keys("r")
+  child.type_keys("\\vr")
   E.wait_ready("docs/x.md")
 end
 

@@ -72,7 +72,7 @@ end
 
 local function add_comment(line, text)
   local before = child.lua_get([[require("fathom.drafts").count()]])
-  child.type_keys(line .. "G", "i")
+  child.type_keys(line .. "G", "\\va")
   E.wait_for(E.IN_POPUP, "comment popup")
   child.type_keys(text, "<C-s>")
   E.wait_for(string.format([[require("fathom.drafts").count() == %d]], before + 1), "the draft saved")
@@ -120,16 +120,16 @@ T["should keep drafts in the local review file, edit, delete to the archive, res
   expect_match(table.concat(vim.fn.readfile(file), "\n"), "first words", true)
   E.wait_for("vim.deep_equal(" .. SIGN_ROWS .. ", { 3 })", "the draft's sign")
 
-  -- e edits it in the popup.
-  child.type_keys("4G", "e")
+  -- <leader>ve edits it in the popup.
+  child.type_keys("4G", "\\ve")
   E.wait_for(E.IN_POPUP, "edit popup")
   child.type_keys("<Esc>", "ggdG", "i", "better words", "<C-s>")
   E.wait_for("(" .. E.DRAFTS .. "[1] or {}).body == 'better words'", "the draft edited")
   E.wait_for(E.BACK_IN_DIFF, "focus back in diff")
 
-  -- d deletes it into the archive; :Fathom restore brings it back.
+  -- <leader>vd deletes it into the archive; :Fathom restore brings it back.
   answers("Yes")
-  child.type_keys("4G", "d")
+  child.type_keys("4G", "\\vd")
   E.wait_for([[require("fathom.drafts").count() == 0]], "the draft deleted")
   E.wait_for("vim.deep_equal(" .. SIGN_ROWS .. ", {})", "the sign gone")
   expect_match(notes(), "Comment deleted; :Fathom restore brings it back", true)
@@ -139,8 +139,8 @@ T["should keep drafts in the local review file, edit, delete to the archive, res
   expect_match(notes(), "Restored issue api.lua:4 - better words", true)
   E.wait_for("vim.deep_equal(" .. SIGN_ROWS .. ", { 3 })", "the sign back")
 
-  -- q: the finish screen, GitHub hidden, the clipboard on; Enter copies and ends.
-  child.type_keys("q")
+  -- <leader>vq: the finish screen, GitHub hidden, the clipboard on; Enter copies and ends.
+  child.type_keys("\\vq")
   E.wait_for(ON_FINISH, "the finish screen")
   local text = finish_text()
   expect_match(text, "Local review working tree of main", true)
@@ -165,7 +165,7 @@ T["should send to a detected agent prompt and quit when opened from it"] = funct
   child.cmd("edit " .. prompt)
   open_review()
   add_comment(5, "return 2 is wrong")
-  child.type_keys("q")
+  child.type_keys("\\vq")
   E.wait_for(ON_FINISH, "the finish screen")
   local text = finish_text()
   expect_match(text, "p ● Agent prompt", true)
@@ -182,7 +182,7 @@ end
 T["should pause on q in the finish screen and resume the drafts on the next open"] = function()
   open_review()
   add_comment(4, "keep me")
-  child.type_keys("q")
+  child.type_keys("\\vq")
   E.wait_for(ON_FINISH, "the finish screen")
   child.type_keys("q")
   E.wait_for(NO_LOCAL, "the pause")
@@ -202,9 +202,9 @@ end
 T["should archive the drafts and the reviewed marks with x"] = function()
   open_review()
   add_comment(4, "gone soon")
-  child.type_keys("r") -- mark api.lua reviewed
+  child.type_keys("\\vr") -- mark api.lua reviewed
   E.wait_for([[require("fathom.reviewed").count() == 1]], "the reviewed mark")
-  child.type_keys("q")
+  child.type_keys("\\vq")
   E.wait_for(ON_FINISH, "the finish screen")
   child.type_keys("x")
   E.wait_for(NO_LOCAL, "the review to end")
@@ -247,7 +247,7 @@ T["should keep a commit range's drafts on its new commit, apart from the working
   eq(target.commit, head)
   expect_match(target.key, "%.%." .. head .. "$")
   eq(child.lua_get(E.DRAFTS .. "[1].anchor.commit"), head)
-  child.type_keys("q")
+  child.type_keys("\\vq")
   E.wait_for(ON_FINISH, "the finish screen")
   expect_match(finish_text(), head:sub(1, 7) .. " ← ", true)
   child.type_keys("q")

@@ -91,7 +91,7 @@ T["notes appear in the review and in the export"] = function()
   child.cmd("Fathom open")
   E.wait_ready("api.lua")
   E.wait_for([[#vim.api.nvim_buf_get_extmarks(0, require("fathom.ui.signs").namespace, 0, -1, {}) >= 1]], "note on the diff pane")
-  child.type_keys("C")
+  child.type_keys("\\vy")
   E.wait_for([[vim.bo.filetype == "markdown"]], "preview")
   expect_match(child.fn.getreg("+"), "%*%*%[ISSUE%]%*%* `api%.lua:4` %- seen from the diff too")
 end

@@ -141,7 +141,7 @@ end
 -- (issue -> suggestion -> question -> note), `<C-s>` submits.
 local function add_comment(line, tabs, text)
   local before = count()
-  child.type_keys(line .. "G", "i")
+  child.type_keys(line .. "G", "\\va")
   wait_for(IN_POPUP, "comment popup")
   for _ = 1, tabs do
     child.type_keys("<Tab>")
@@ -181,7 +181,7 @@ end
 T["adds comments through the popup"] = function()
   open_review()
 
-  child.type_keys("5G", "i")
+  child.type_keys("5G", "\\va")
   wait_for(IN_POPUP, "comment popup")
   expect.reference_screenshot(screenshot(), nil, SCREENSHOT_OPTS)
   child.type_keys("error() here swallows the status code, return it too", "<C-s>")
@@ -195,17 +195,17 @@ T["adds comments through the popup"] = function()
   expect.reference_screenshot(screenshot(), nil, SCREENSHOT_OPTS)
 end
 
-T["switches files with Tab and deletes with confirmation"] = function()
+T["switches files with ]F and deletes with confirmation"] = function()
   open_review()
-  child.type_keys("<Tab>")
+  child.type_keys("]F")
   wait_ready("utils.lua")
 
   add_comment(4, 0, "should this return nil instead of empty string?")
   eq(comment_summary(), "issue@utils.lua:4")
   wait_for([[#vim.api.nvim_buf_get_extmarks(0, require("fathom.ui.signs").namespace, 0, -1, {}) >= 1]], "mark rendered")
 
-  -- `d` asks through vim.ui.select (inputlist by default): pick "1: Yes".
-  child.type_keys("4G", "d")
+  -- <leader>vd asks through vim.ui.select (inputlist by default): pick "1: Yes".
+  child.type_keys("4G", "\\vd")
   child.type_keys("1<CR>")
   wait_for([[require("fathom.drafts").count() == 0]], "comment deleted")
   wait_for([[#vim.api.nvim_buf_get_extmarks(0, require("fathom.ui.signs").namespace, 0, -1, {}) == 0]], "marks cleared")
@@ -238,7 +238,7 @@ T["exports to clipboard and closes"] = function()
     end
   ]])
 
-  child.type_keys("C")
+  child.type_keys("\\vy")
   wait_for([[vim.bo.filetype == "markdown"]], "export preview split")
   expect.reference_screenshot(screenshot(), nil, SCREENSHOT_OPTS)
 
@@ -248,14 +248,14 @@ T["exports to clipboard and closes"] = function()
   eq(child.lua_get([[#_G.EXPORTS]]), 1)
   eq(child.lua_get([[_G.EXPORTS[1].count]]), 2)
   eq(child.lua_get([[_G.EXPORTS[1].markdown]]), exported)
-  eq(count(), 2) -- C exports, never clears
+  eq(count(), 2) -- <leader>vy exports, never clears
 
   child.type_keys("q") -- close the preview split
   wait_for(READY, "focus back on modified pane")
   child.fn.setreg("+", "")
 
-  -- q finishes the review on the finish screen: GitHub hidden, the clipboard on.
-  child.type_keys("q")
+  -- <leader>vq finishes the review on the finish screen: GitHub hidden, the clipboard on.
+  child.type_keys("\\vq")
   wait_for([[vim.bo.filetype == "fathom_finish"]], "the finish screen")
   child.type_keys("<CR>")
   wait_for([[vim.fn.tabpagenr("$") == 1]], "review tab closed")

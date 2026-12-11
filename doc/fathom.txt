@@ -79,9 +79,9 @@ query refreshes it in the background. The first open, with no cache, waits
 for `git fetch` and at most `pr.first_open_wait_ms` for `gh` to name the
 branches.
 
-The review windows are the two diff panes and the file panel. `q` in the
-diff, `:q` or `:wq` in the last review window, or `:qa` and `:wqa` anywhere in
-the review tab open the finish screen (|fathom-finish|). `:q` and `:wq` in
+The review windows are the two diff panes and the file panel. `:q` or `:wq`
+in the last review window, `:qa` and `:wqa` anywhere in the review tab, or
+`<leader>vq` open the finish screen (|fathom-finish|). `:q` and `:wq` in
 other windows, such as fugitive's, keep their meaning. `:qa!` quits.
 
 PR OVERVIEW                                               *fathom-pr-overview*
@@ -267,7 +267,7 @@ All commands start with `:Fathom`. Pull requests: |:Fathom|,
 
                                                                *:Fathom-close*
 :Fathom close               Finish the review on the finish screen (the
-                            same as `q` in the diff).
+                            same as `<leader>vq` in the diff).
 
                                                              *:Fathom-restore*
 :Fathom restore             Bring back a deleted draft, or a review archived
@@ -299,9 +299,6 @@ All commands start with `:Fathom`. Pull requests: |:Fathom|,
                                                                *:Fathom-clear*
 :Fathom clear               Archive all drafts of the current review.
 
-                                                              *:Fathom-toggle*
-:Fathom toggle              Toggle read-only and edit mode.
-
 Headless: `nvim -l lua/fathom/cli.lua prefetch 18` fetches a pull request,
 creates its worktree and fills its cache, so the next `:Fathom 18` opens
 without waiting.
@@ -309,59 +306,57 @@ without waiting.
 ==============================================================================
 7. KEYMAPS                                                   *fathom-keymaps*
 
-Use `opts.keymaps` to change the keymaps. To disable a keymap, set it to
-`false`. The keymaps are local to the review's diff buffers.
+The review buffers are the real files and always editable: fix a line while
+you read it, write it with `:w`. fathom.nvim never maps one of Vim's own keys
+or Neovim's default mappings there; every review action is under
+`<leader>v`, plus `]n`/`[n` and `]F`/`[F`. The keys are local to the
+review's diff buffers (and the file panel, for marks and file navigation),
+and go away when the review closes. Single keys are used only in fathom's
+own windows: the finish screen, the overview, the thread float and the
+comment popup.
 
-REVIEW ACTIONS                                        *fathom-keymaps-actions*
+Every action is in `opts.keymaps`: a key, a list of keys, or `false` to turn
+it off. A test checks that no default is a command in Vim's |index| or one
+of Neovim's |default-mappings|.
 
-    Key            Description ~
-    `<leader>vo`     PR overview                                     |n|
-    `<leader>vt`     Thread or draft on this line, in a float        |n|
-    `<leader>vf`     Move the PR review to the PR's new head         |n|
-    `<leader>vm`     Put the draft picked with `m` here               |n, x|
+REVIEW BUFFERS                                       *fathom-keymaps-review*
 
-READONLY MODE (default)                              *fathom-keymaps-readonly*
+    Option              Default        Action ~
+    `add_comment`         `<leader>va`     Comment on the line, or the        |n, x|
+                                       selection; `<Tab>` in the popup
+                                       picks the type
+    `add_note`            off            A note                             |n, x|
+    `add_suggestion`      off            A suggestion                       |n, x|
+    `add_issue`           off            An issue                           |n, x|
+    `add_praise`          off            A praise                           |n, x|
+    `add_file_comment`    `<leader>vF`     Comment on the whole file          |n|
+    `edit_comment`        `<leader>ve`     Edit the draft at the cursor       |n|
+    `delete_comment`      `<leader>vd`     Delete it (into the archive)       |n|
+    `list_comments`       `<leader>vl`     List the drafts, go to one         |n|
+    `export_clipboard`    `<leader>vy`     Copy the export, show it           |n|
+    `clear_comments`      off            Archive all drafts                 |n|
+    `toggle_reviewed`     `<leader>vr`     Mark the file reviewed, go to the  |n|
+                                       next unreviewed (again to unmark)
+    `toggle_reviewed_stay` off           Toggle the mark, stay; file panel  |n|
+    `mark_reviewed_next`  off            Mark, go to the next unreviewed;   |n|
+                                       file panel too
+    `toggle_file_panel`   `<leader>vb`     Show or hide the file panel        |n|
+    `overview`            `<leader>vo`     PR overview                        |n|
+    `thread_open`         `<leader>vt`     Thread or draft on this line       |n|
+    `forward`             `<leader>vf`     Move the PR review to the new head |n|
+    `move_draft`          `<leader>vm`     Put the draft picked with `m` here  |n, x|
+    `close`               `<leader>vq`     Finish the review (also `:q`, `:wq`) |n|
+    `show_help`           `<leader>v?`     List these keys                    |n|
+    `next_comment`        `]n`             Next draft or thread, across files |n|
+    `prev_comment`        `[n`             Previous draft or thread           |n|
+    `next_file`           `]F`             Next unreviewed file; file panel   |n|
+    `prev_file`           `[F`             Previous unreviewed file           |n|
+    `next_hunk`           off            Next hunk                          |n|
+    `prev_hunk`           off            Previous hunk                      |n|
 
-These keymaps are active when `codediff.readonly = true`:
-
-    Key       Description ~
-    `i`         Add a comment (`<Tab>` in the popup picks the type)  |n, x|
-    `F`         Add a comment on the whole file                    |n|
-    `e`         Edit the draft at the cursor                       |n|
-    `d`         Delete the draft at the cursor                     |n|
-    `r`         Mark reviewed and go to the next file              |n|
-    `c`         List the drafts                                    |n|
-    `]n` `[n`     Next or previous draft or thread, across files   |n|
-    `C`         Copy the export to the clipboard and show it       |n|
-    `<C-r>`     Archive all drafts                                 |n|
-
-EDIT MODE                                               *fathom-keymaps-edit*
-
-These keymaps are active when `codediff.readonly = false`:
-
-    Key                  Description ~
-    `<localleader>cc`      Add a comment (pick the type)       |n, x|
-    `<localleader>cn`      Add a note                          |n, x|
-    `<localleader>cs`      Add a suggestion                    |n, x|
-    `<localleader>ci`      Add an issue                        |n, x|
-    `<localleader>cp`      Add a praise                        |n, x|
-    `<localleader>cf`      Add a comment on the whole file     |n|
-    `<localleader>cr`      Mark the file as reviewed           |n|
-    `<localleader>ce`      Edit the draft at the cursor        |n|
-    `<localleader>cd`      Delete the draft at the cursor      |n|
-
-NAVIGATION AND OTHERS                                    *fathom-keymaps-nav*
-
-    Key         Description ~
-    `<Tab>`       Next unreviewed file                            |n|
-    `<S-Tab>`     Previous unreviewed file                        |n|
-    `]f` `[f`       Next or previous file, all files (codediff)     |n|
-    `f`           Show or hide the file panel                     |n|
-    `q`           Finish the review on the finish screen          |n|
-    `R`           Toggle read-only and edit mode                  |n|
-    `?`           Show the help popup                             |n|
-    `t`           Toggle side-by-side and inline layout           |n|
-    `g?`          Show the codediff help                          |n|
+`]f` and `[f` (every file), `t` (layout) and `g?` (help) are codediff's own
+keys; set them in codediff's config. `]f` is also Vim's `gf`, and `<Tab>` is
+`CTRL-I`, so fathom does not use them by default; you may map them.
 
 POPUP                                                 *fathom-keymaps-popup*
 
@@ -383,7 +378,6 @@ example shows the defaults.
     require("fathom").setup({
       comment_order = { "issue", "suggestion", "question", "note" },
       keymaps = { ... },  -- see |fathom-keymaps|
-      codediff = { readonly = true },
       ui = { virtual_text = false },
       pr = { repo_dirs = {}, worktree_cmd = nil, first_open_wait_ms = 300 },
       branch = { base = nil, pick_base = false },
@@ -394,12 +388,6 @@ example shows the defaults.
 comment_order ~
     The comment popup's types in `<Tab>` order; the first is the default.
     The types are note, suggestion, issue, praise and question.
-
-                                                     *fathom-config-codediff*
-codediff.readonly ~
-    When true (default), the diff buffers are read-only and the single-key
-    keymaps are active. When false, the leader-based keymaps are active.
-    `R` toggles the mode.
 
                                                            *fathom-config-ui*
 ui.virtual_text ~
@@ -448,11 +436,11 @@ export.header ~
     instruction, the comment types and the `~` legend.
 
 export.clipboard ~
-    When true (default), `C` and `:Fathom export` copy the export to the `+`
+    When true (default), `<leader>vy` and `:Fathom export` copy the export to the `+`
     and `*` registers.
 
 export.on_export ~
-    A `function(markdown, drafts)` that runs on every `C` and
+    A `function(markdown, drafts)` that runs on every `<leader>vy` and
     `:Fathom export`. Defaults to nil.
 
 ==============================================================================
@@ -481,7 +469,7 @@ them after setup() or in a |ColorScheme| autocommand.
 ==============================================================================
 10. EXPORT FORMAT                                              *fathom-export*
 
-The agent prompt, the clipboard and `C` take the same markdown: >markdown
+The agent prompt, the clipboard and `<leader>vy` take the same markdown: >markdown
     I reviewed your code and have the following comments. Please address them.
 
     Comment types: ISSUE (problems to fix), SUGGESTION (improvements), QUESTION (please answer), NOTE (observations)
@@ -515,11 +503,11 @@ versions (the per-repository store) are not read, moved or deleted.
 ==============================================================================
 12. REVIEWED FILES                                           *fathom-reviewed*
 
-When you finish a file, press `r` (`<localleader>cr` in edit mode). The file
-gets a check mark in the file panel, and the review goes to the next
-unreviewed file. Press `r` on a reviewed file to remove the mark.
+When you finish a file, press `<leader>vr`. The file gets a check mark in the
+file panel, and the review goes to the next unreviewed file. Press it on a
+reviewed file to remove the mark.
 
-`<Tab>` and `<S-Tab>` skip reviewed files; `]f` and `[f` go to every file.
+`]F` and `[F` skip reviewed files; codediff's `]f` and `[f` go to every file.
 They also work in the file panel, unless codediff maps the same key there.
 
 A mark is for the exact contents of both sides of the diff. If one side

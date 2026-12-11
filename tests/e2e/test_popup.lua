@@ -46,7 +46,7 @@ local T = MiniTest.new_set({
 local function open_popup()
   child.cmd("Fathom open")
   E.wait_ready("api.lua")
-  child.type_keys("15G", "i")
+  child.type_keys("15G", "\\va")
   E.wait_for(E.IN_POPUP, "comment popup")
 end
 

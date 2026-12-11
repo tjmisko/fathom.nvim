@@ -33,7 +33,7 @@ end
 -- Fathom's buffer-local normal-mode mappings present in the current buffer.
 local REVIEW_MAPS = [[(function()
   local out = {}
-  for _, key in ipairs({ "i", "q", "c", "d", "e", "C", "]n" }) do
+  for _, key in ipairs({ "\\va", "\\vq", "\\vl", "\\vd", "\\ve", "\\vy", "]n" }) do
     local m = vim.fn.maparg(key, "n", false, true)
     if m.buffer == 1 and m.desc and (m.desc:find("omment") or m.desc == "Close" or m.desc:find("clipboard")) then
       out[#out + 1] = key
@@ -98,7 +98,7 @@ T["#31 switching files does not refocus the modified pane"] = function()
       return orig(...)
     end
   ]])
-  child.type_keys("<Tab>")
+  child.type_keys("]F")
   wait_for([[(require("fathom.hooks").get_cursor_position()) == "api.lua"]], "file switched", 10000)
   vim.uv.sleep(600) -- longer than review's deferred refocus (100ms + 150ms)
   eq(child.lua_get([[_G.FOCUS_CALLS]]), 0)
@@ -108,7 +108,7 @@ end
 
 T["#30 comment popup keeps its own keymaps"] = function()
   open_review()
-  child.type_keys("3G", "i")
+  child.type_keys("3G", "\\va")
   wait_for(IN_POPUP, "popup")
   eq(child.lua_get(REVIEW_MAPS), "")
   child.type_keys("<Tab>", "still works", "<C-s>")
@@ -132,11 +132,13 @@ T["#30 review does not fire FileType on the diff buffers it highlights"] = funct
   eq(child.lua_get([[vim.treesitter.highlighter.active[(require("codediff.ui.lifecycle").get_buffers(vim.api.nvim_get_current_tabpage()))] ~= nil]]), true)
 end
 
-T["#38 closing the review restores modifiable on the working-tree buffer"] = function()
+T["#38 should keep the working-tree buffer editable when reviewing and after the review closes"] = function()
   open_review()
   local mod_buf = child.lua_get([[select(2, require("codediff.ui.lifecycle").get_buffers(vim.api.nvim_get_current_tabpage()))]])
-  eq(child.api.nvim_get_option_value("modifiable", { buf = mod_buf }), false) -- readonly mode is on
-  child.type_keys("q") -- the finish screen; x ends the review
+  -- Review buffers are always editable: fixing a line while reading is part of reviewing.
+  eq(child.api.nvim_get_option_value("modifiable", { buf = mod_buf }), true)
+  eq(child.api.nvim_get_option_value("readonly", { buf = mod_buf }), false)
+  child.type_keys("\\vq") -- the finish screen; x ends the review
   wait_for([[vim.bo.filetype == "fathom_finish"]], "the finish screen")
   child.type_keys("x")
   wait_for([[vim.fn.tabpagenr("$") == 1]], "review closed")
@@ -150,7 +152,7 @@ T["#38 closing the review restores modifiable on the working-tree buffer"] = fun
   eq(child.lua_get([[vim.bo.readonly]]), false)
 end
 
-T["should focus a read-only modified pane when git shows the first file late"] = function()
+T["should focus the modified pane and map its keys when git shows the first file late"] = function()
   -- Under load, git answers after fathom's first focus. codediff then puts the
   -- cursor back in the file panel, where it was when the file began loading,
   -- and registers the file's buffers after fathom set up the placeholders.
@@ -170,14 +172,15 @@ T["should focus a read-only modified pane when git shows the first file late"] =
   end
   open_review()
   eq(child.lua_get([[vim.api.nvim_get_current_win() == select(2, require("codediff.ui.lifecycle").get_windows(vim.api.nvim_get_current_tabpage()))]]), true)
-  eq(child.lua_get([[vim.bo[select(2, require("codediff.ui.lifecycle").get_buffers(vim.api.nvim_get_current_tabpage()))].modifiable]]), false)
+  eq(child.lua_get([[vim.bo[select(2, require("codediff.ui.lifecycle").get_buffers(vim.api.nvim_get_current_tabpage()))].modifiable]]), true)
+  eq(child.lua_get([[vim.fn.maparg("]n", "n", false, true).buffer]]), 1)
   vim.fn.delete(bin, "rf")
 end
 
 T["should show no key hints in the popup titles when a submit key is configured"] = function()
   child.lua([[require("fathom.config").setup({ keymaps = { popup_submit = "<C-CR>" } })]])
   open_review()
-  child.type_keys("3G", "i")
+  child.type_keys("3G", "\\va")
   wait_for(IN_POPUP, "popup")
   local screen = table.concat(vim.tbl_map(function(line) return table.concat(line) end, child.get_screenshot().text), "\n")
   expect_match(screen, " Comment ", true)
@@ -210,21 +213,21 @@ T["should keep keymaps on a new file when codediff takes longer than review's fi
       vim.defer_fn(function() show(unpack(args)) end, 400)
     end
   ]])
-  child.type_keys("<Tab>")
+  child.type_keys("]F")
   E.wait_ready("api.lua")
-  eq(has_review_map(MOD_BUF, "i"), true)
-  eq(has_review_map(ORIG_BUF, "i"), true)
+  eq(has_review_map(MOD_BUF, "\\va"), true)
+  eq(has_review_map(ORIG_BUF, "\\va"), true)
   -- and again from the new file
-  child.type_keys("<S-Tab>")
+  child.type_keys("[F")
   E.wait_ready("README.md")
-  eq(has_review_map(MOD_BUF, "i"), true)
+  eq(has_review_map(MOD_BUF, "\\va"), true)
 end
 
 T["should keep keymaps when switching files from the file panel"] = function()
   open_review()
   child.api.nvim_set_current_win(child.lua_get(EXPLORER_WIN))
   vim.uv.sleep(300)
-  child.type_keys("<Tab>")
+  child.type_keys("]F")
   wait_for([[(function()
     local lifecycle = require("codediff.ui.lifecycle")
     local tab = vim.api.nvim_get_current_tabpage()
@@ -235,7 +238,7 @@ T["should keep keymaps when switching files from the file panel"] = function()
   wait_for(string.format([[(function()
     local buf = %s
     for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
-      if m.lhs == "i" then return true end
+      if m.lhs == "\\va" then return true end
     end
     return false
   end)()]], MOD_BUF), "keymaps on the new file", 5000)
@@ -251,9 +254,9 @@ T["should keep keymaps when another tab closes"] = function()
   vim.uv.sleep(300) -- TabEnter's deferred setup has run
   child.cmd("tabclose " .. child.fn.tabpagenr("$")) -- close the other tab from the review tab
   vim.uv.sleep(300)
-  eq(has_review_map(MOD_BUF, "i"), true)
+  eq(has_review_map(MOD_BUF, "\\va"), true)
   -- the BufEnter autocmd survived too: a file switch still gets keymaps
-  child.type_keys("<Tab>")
+  child.type_keys("]F")
   E.wait_ready("api.lua")
 end
 

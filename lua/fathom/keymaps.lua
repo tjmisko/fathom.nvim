@@ -9,24 +9,17 @@ local reviewed = require("fathom.reviewed")
 -- Track which buffers have keymaps set and what keys were mapped
 local keymapped_buffers = {}
 
---- Check if a keymap is enabled (not false, nil, or empty string)
----@param key string|false|nil
----@return boolean
-local function is_enabled(key)
-  if type(key) == "table" then
-    return #key > 0
-  end
-  return key ~= nil and key ~= false and key ~= ""
-end
-
 ---A keymap option as a list of keys: a key, or several for one action.
----@param key string|string[]|false|nil
+---@param key FathomKey|nil
 ---@return string[]
 local function keys_of(key)
-  if type(key) == "table" then
-    return vim.tbl_filter(is_enabled, key)
-  end
-  return is_enabled(key) and { key } or {}
+  return config.keys(key)
+end
+
+---@param key FathomKey|nil
+---@return boolean
+local function is_enabled(key)
+  return #keys_of(key) > 0
 end
 
 --- Delete a keymap from a buffer if it exists
@@ -93,9 +86,7 @@ local function show_help()
     return
   end
 
-  local cfg = config.get()
-  local km = cfg.keymaps
-  local readonly = cfg.codediff.readonly
+  local km = config.get().keymaps
 
   local comment_entries = {}
   local nav_entries = {}
@@ -107,25 +98,18 @@ local function show_help()
     table.insert(tbl, { key = table.concat(vim.tbl_map(format_key, keys_of(key)), " "), desc = desc })
   end
 
-  if readonly then
-    entry("readonly_add", "Add comment", comment_entries)
-    entry("readonly_edit", "Edit comment", comment_entries)
-    entry("readonly_delete", "Delete comment", comment_entries)
-    entry("readonly_add_file", "File-level comment", comment_entries)
-  else
-    entry("add_comment", "Add comment (pick type)", comment_entries)
-    entry("add_note", "Add note", comment_entries)
-    entry("add_suggestion", "Add suggestion", comment_entries)
-    entry("add_issue", "Add issue", comment_entries)
-    entry("add_praise", "Add praise", comment_entries)
-    entry("add_file_comment", "File comment", comment_entries)
-    entry("edit_comment", "Edit comment", comment_entries)
-    entry("delete_comment", "Delete comment", comment_entries)
-  end
+  entry("add_comment", "Add comment (pick type)", comment_entries)
+  entry("add_note", "Add note", comment_entries)
+  entry("add_suggestion", "Add suggestion", comment_entries)
+  entry("add_issue", "Add issue", comment_entries)
+  entry("add_praise", "Add praise", comment_entries)
+  entry("add_file_comment", "File comment", comment_entries)
+  entry("edit_comment", "Edit comment", comment_entries)
+  entry("delete_comment", "Delete comment", comment_entries)
 
   entry("next_comment", "Next comment", nav_entries)
   entry("prev_comment", "Previous comment", nav_entries)
-  entry(readonly and "readonly_toggle_reviewed" or "toggle_reviewed", "Mark file reviewed, go to next", nav_entries)
+  entry("toggle_reviewed", "Mark file reviewed, go to next", nav_entries)
   entry("toggle_reviewed_stay", "Toggle file reviewed", nav_entries)
   entry("mark_reviewed_next", "Mark file reviewed, go to next unreviewed", nav_entries)
   entry("next_hunk", "Next hunk", nav_entries)
@@ -135,22 +119,25 @@ local function show_help()
   local ok_cd, cd_config = pcall(require, "codediff.config")
   local view_keys = ok_cd and cd_config.options.keymaps and cd_config.options.keymaps.view or {}
   if is_enabled(view_keys.next_file) and is_enabled(view_keys.prev_file) then
-    table.insert(nav_entries, { key = view_keys.next_file .. " " .. view_keys.prev_file, desc = "Next/previous file (all files)" })
+    table.insert(nav_entries, { key = view_keys.next_file .. " " .. view_keys.prev_file, desc = "Next/previous file (all files, codediff)" })
   end
   entry("toggle_file_panel", "Toggle file panel", nav_entries)
   entry("list_comments", "List comments", nav_entries)
 
-  entry("forward", "Move a PR review to the PR's new head", action_entries)
-  entry("move_draft", "Put the draft picked on the finish screen here", action_entries)
   entry("overview", "PR overview: description and conversation", action_entries)
   entry("thread_open", "Thread or draft on this line", action_entries)
+  entry("forward", "Move a PR review to the PR's new head", action_entries)
+  entry("move_draft", "Put the draft picked on the finish screen here", action_entries)
   entry("export_clipboard", "Export to clipboard", action_entries)
   entry("clear_comments", "Clear all", action_entries)
-  entry("toggle_readonly", "Toggle readonly/edit", action_entries)
-  entry("close", "Finish the review", action_entries)
+  entry("close", "Finish the review (or :q, :wq)", action_entries)
   entry("show_help", "This help", action_entries)
-  table.insert(action_entries, { key = "t", desc = "Toggle layout" })
-  table.insert(action_entries, { key = "g?", desc = "Codediff help" })
+  if is_enabled(view_keys.toggle_layout) then
+    table.insert(action_entries, { key = view_keys.toggle_layout, desc = "Toggle layout (codediff)" })
+  end
+  if is_enabled(view_keys.show_help) then
+    table.insert(action_entries, { key = view_keys.show_help, desc = "Codediff help" })
+  end
 
   local all_entries = {}
   vim.list_extend(all_entries, comment_entries)
@@ -252,9 +239,7 @@ local function set_buffer_keymaps(bufnr)
   -- Clear existing keymaps first
   clear_buffer_keymaps(bufnr)
 
-  local cfg = config.get()
-  local km = cfg.keymaps
-  local readonly = cfg.codediff.readonly
+  local km = config.get().keymaps
   local mapped = {}
 
   local function set(keys, rhs, desc)
@@ -291,43 +276,31 @@ local function set_buffer_keymaps(bufnr)
     end
   end, "Mark file reviewed, go to next unreviewed")
 
-  if readonly then
-    -- READONLY MODE: Full review keymaps
-    set(km.readonly_add, function() drafts.add_with_menu() end, "Add comment (pick type)")
-    set_visual(km.readonly_add, ":<C-u>lua require('fathom.drafts').add_for_range()<CR>", "Add comment for selection")
-    set(km.readonly_add_file, function() drafts.file_comment() end, "File comment")
-    set(km.readonly_delete, function() drafts.delete_at_cursor() end, "Delete comment")
-    set(km.readonly_edit, function() require("fathom.ui.thread").edit_at_cursor() end, "Edit comment")
-    set(km.readonly_toggle_reviewed, toggle_reviewed, "Toggle file reviewed")
-    set(km.list_comments, function() drafts.list() end, "List all comments")
-    set(km.export_clipboard, function() drafts.export_clipboard() end, "Export to clipboard")
-    set(km.clear_comments, function() require("fathom").clear() end, "Clear all comments")
-    -- In a review, drafts and threads across files; else this file's comments.
-    set(km.next_comment, function()
-      if not require("fathom.ui.thread").navigate(1) then drafts.goto_next() end
-    end, "Next comment")
-    set(km.prev_comment, function()
-      if not require("fathom.ui.thread").navigate(-1) then drafts.goto_prev() end
-    end, "Previous comment")
-  else
-    -- EDIT MODE: Typed add keymaps with visual mode support
-    set(km.add_comment, function() drafts.add_with_menu() end, "Add comment (pick type)")
-    set_visual(km.add_comment, ":<C-u>lua require('fathom.drafts').add_for_range()<CR>", "Add comment for selection")
-    set(km.add_note, function() drafts.add_at_cursor("note") end, "Add note")
-    set_visual(km.add_note, ":<C-u>lua require('fathom.drafts').add_for_range('note')<CR>", "Add note for selection")
-    set(km.add_suggestion, function() drafts.add_at_cursor("suggestion") end, "Add suggestion")
-    set_visual(km.add_suggestion, ":<C-u>lua require('fathom.drafts').add_for_range('suggestion')<CR>", "Add suggestion for selection")
-    set(km.add_issue, function() drafts.add_at_cursor("issue") end, "Add issue")
-    set_visual(km.add_issue, ":<C-u>lua require('fathom.drafts').add_for_range('issue')<CR>", "Add issue for selection")
-    set(km.add_praise, function() drafts.add_at_cursor("praise") end, "Add praise")
-    set_visual(km.add_praise, ":<C-u>lua require('fathom.drafts').add_for_range('praise')<CR>", "Add praise for selection")
-    set(km.add_file_comment, function() drafts.file_comment() end, "File comment")
-    set(km.delete_comment, function() drafts.delete_at_cursor() end, "Delete comment")
-    set(km.edit_comment, function() require("fathom.ui.thread").edit_at_cursor() end, "Edit comment")
-    set(km.toggle_reviewed, toggle_reviewed, "Toggle file reviewed")
-  end
+  set(km.add_comment, function() drafts.add_with_menu() end, "Add comment (pick type)")
+  set_visual(km.add_comment, ":<C-u>lua require('fathom.drafts').add_for_range()<CR>", "Add comment for selection")
+  set(km.add_note, function() drafts.add_at_cursor("note") end, "Add note")
+  set_visual(km.add_note, ":<C-u>lua require('fathom.drafts').add_for_range('note')<CR>", "Add note for selection")
+  set(km.add_suggestion, function() drafts.add_at_cursor("suggestion") end, "Add suggestion")
+  set_visual(km.add_suggestion, ":<C-u>lua require('fathom.drafts').add_for_range('suggestion')<CR>", "Add suggestion for selection")
+  set(km.add_issue, function() drafts.add_at_cursor("issue") end, "Add issue")
+  set_visual(km.add_issue, ":<C-u>lua require('fathom.drafts').add_for_range('issue')<CR>", "Add issue for selection")
+  set(km.add_praise, function() drafts.add_at_cursor("praise") end, "Add praise")
+  set_visual(km.add_praise, ":<C-u>lua require('fathom.drafts').add_for_range('praise')<CR>", "Add praise for selection")
+  set(km.add_file_comment, function() drafts.file_comment() end, "File comment")
+  set(km.delete_comment, function() drafts.delete_at_cursor() end, "Delete comment")
+  set(km.edit_comment, function() require("fathom.ui.thread").edit_at_cursor() end, "Edit comment")
+  set(km.toggle_reviewed, toggle_reviewed, "Toggle file reviewed")
+  set(km.list_comments, function() drafts.list() end, "List all comments")
+  set(km.export_clipboard, function() drafts.export_clipboard() end, "Export to clipboard")
+  set(km.clear_comments, function() require("fathom").clear() end, "Clear all comments")
+  -- In a review, drafts and threads across files; else this file's comments.
+  set(km.next_comment, function()
+    if not require("fathom.ui.thread").navigate(1) then drafts.goto_next() end
+  end, "Next comment")
+  set(km.prev_comment, function()
+    if not require("fathom.ui.thread").navigate(-1) then drafts.goto_prev() end
+  end, "Previous comment")
 
-  -- Navigation and close - available in both modes (or edit mode only for nav)
   set(km.next_hunk, function() require("codediff").next_hunk() end, "Next hunk")
   set(km.prev_hunk, function() require("codediff").prev_hunk() end, "Previous hunk")
   set(km.next_file, navigate("next"), "Next file")
@@ -349,7 +322,6 @@ local function set_buffer_keymaps(bufnr)
   set(km.overview, function() require("fathom.ui.overview").open() end, "Open the PR overview")
   set(km.thread_open, function() require("fathom.ui.thread").open() end, "Open the thread on this line")
   set(km.close, function() require("fathom").close() end, "Close")
-  set(km.toggle_readonly, function() require("fathom").toggle_readonly() end, "Toggle readonly mode")
   set(km.show_help, show_help, "Show help")
 
   keymapped_buffers[bufnr] = mapped
@@ -499,6 +471,8 @@ end
 M.jump_to_first_hunk = jump_to_first_hunk
 
 M._test = {
+  set_buffer_keymaps = set_buffer_keymaps,
+  set_explorer_keymaps = set_explorer_keymaps,
   format_key = format_key,
   keys_of = keys_of,
   add_section = add_section,

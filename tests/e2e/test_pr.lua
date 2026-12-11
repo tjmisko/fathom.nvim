@@ -691,7 +691,7 @@ T["open"]["should refuse a pr review and keep drafts in the local review file wh
   eq(child.lua_get(NO_SESSION), true)
 
   E.wait_ready("a.txt")
-  child.type_keys("4G", "i")
+  child.type_keys("4G", "\\va")
   E.wait_for(E.IN_POPUP, "comment popup")
   child.type_keys("stays local", "<C-s>")
   E.wait_for([[require("fathom.drafts").count() == 1]], "the draft saved")
@@ -926,7 +926,7 @@ end
 T["exit"]["should leave :wq to the comment popup"] = function()
   start()
   open_review()
-  child.type_keys("1G", "i")
+  child.type_keys("1G", "\\va")
   E.wait_for(E.IN_POPUP, "the comment popup")
   child.type_keys("popup note", "<Esc>", ":wq<CR>")
   E.wait_for(E.BACK_IN_DIFF, "the diff")

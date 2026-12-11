@@ -237,7 +237,7 @@ end
 T["should keep the drafts made on another branch out of this branch's review"] = function()
   child.cmd("Fathom branch feature")
   E.wait_ready("api.lua")
-  child.type_keys("4G", "i")
+  child.type_keys("4G", "\\va")
   E.wait_for(E.IN_POPUP, "popup")
   child.type_keys("made on feature", "<C-s>")
   E.wait_for([[require("fathom.drafts").count() == 1]], "comment stored")

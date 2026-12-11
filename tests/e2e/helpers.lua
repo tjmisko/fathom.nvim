@@ -70,8 +70,7 @@ return function(child)
     local _, mod_buf = lifecycle.get_buffers(vim.api.nvim_get_current_tabpage())
     return mod_buf ~= nil
       and vim.api.nvim_get_current_buf() == mod_buf
-      and vim.fn.maparg("i", "n") ~= ""
-      and not vim.bo.modifiable
+      and vim.fn.maparg("]n", "n") ~= ""
       and vim.api.nvim_buf_line_count(0) > 1
   end)()]]
 

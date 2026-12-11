@@ -65,7 +65,7 @@ rename).
 | What | Where |
 |---|---|
 | Reviews | `~/.local/share/nvim/fathom/<repo>/pr-<n>.json`, `…/local-<branch>.json` |
-| Archived (x on the finish screen; D, `d` or `:Fathom delete` for one draft) | `…/<repo>/archive/` (`:Fathom restore`) |
+| Archived (x on the finish screen; D, `<leader>vd` or `:Fathom delete` for one draft) | `…/<repo>/archive/` (`:Fathom restore`) |
 | Reviewed-file marks | beside the review: `…/pr-<n>.reviewed.json`, `…/local-<branch>.reviewed.json` |
 | Cache | `~/.cache/fathom/<repo>/pr-<n>.json` |
 | Worktrees | wherever `pr.worktree_cmd` puts them; kept after a review |
@@ -260,7 +260,7 @@ full height), same two-window frame.
 are local reviews on the same core: drafts in `local-<key>.json`, the finish
 screen with GitHub hidden (agent prompt when detected, clipboard), signs,
 the thread float, `]n`/`[n`, `m`/`:Fathom move` and `:Fathom restore` as in a
-PR review. `:q`/`:wq` in the last review window and `q` in the diff open the
+PR review. `:q`/`:wq` in the last review window and `<leader>vq` open the
 finish screen; closing the tab another way pauses.
 
 - **Anchors.** The model is unchanged. A local review is pinned like a PR
@@ -305,10 +305,43 @@ finish screen; closing the tab another way pauses.
 
 ### Keys
 
-Review buffers keep every normal Neovim key; review actions are under
-`<leader>v`. New: `<leader>vo` overview, `<leader>vt` thread, `<leader>vf`
-move forward, `<leader>vm` move a picked draft. `K` stays LSP
-hover. Plain keys are used only inside fathom's own windows.
+Review buffers are the real files and always editable: fixing a line while
+reading is part of reviewing (the work is mostly an agent's, so fixing it on
+the spot beats asking its author). There is no read-only mode.
+
+fathom never shadows a native key in a review buffer: no default is a
+Normal or Visual mode command in Vim's `:help index`, a prefix of one, or one
+of Neovim's default mappings (`]q`, `]b`, `]<Space>`, `gcc`, `grn`, ...); a
+unit test checks the defaults against `$VIMRUNTIME/doc/index.txt` and
+`nvim --clean`. `K` stays LSP hover; `]f` (Vim's `gf`) and `<Tab>`
+(`CTRL-I`) are native, so they are not defaults.
+
+One flat `keymaps` table; every action takes a key, a list of keys, or
+`false`. Buffer-local in the review's diff buffers (and the file panel, for
+marks and file navigation), removed when the review closes.
+
+| Action | Default |
+|---|---|
+| comment on the line or selection (type picked in the popup) | `<leader>va` |
+| comment on the file | `<leader>vF` |
+| edit, delete the draft at the cursor | `<leader>ve`, `<leader>vd` |
+| list the drafts | `<leader>vl` |
+| export to the clipboard | `<leader>vy` |
+| mark reviewed, go to the next unreviewed file | `<leader>vr` |
+| file panel | `<leader>vb` |
+| overview | `<leader>vo` |
+| thread on this line | `<leader>vt` |
+| move forward | `<leader>vf` |
+| move a picked draft | `<leader>vm` |
+| finish (as `:q`/`:wq`) | `<leader>vq` |
+| help | `<leader>v?` |
+| next/previous draft or thread | `]n` / `[n` |
+| next/previous unreviewed file | `]F` / `[F` |
+
+Off by default: one key per comment type, archive all drafts, the reviewed
+toggles that stay, hunks. `:q`, `:wq`, `:qa` and `:wqa` in the review open
+the finish screen. Plain single keys are used only inside fathom's own
+windows (finish screen, overview, thread float, compose floats).
 
 ## Code layout
 

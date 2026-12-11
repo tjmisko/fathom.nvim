@@ -38,6 +38,10 @@ T["should complete the review subcommands when typing the first argument"] = fun
   eq(vim.tbl_contains(names, "overview"), true)
 end
 
+T["should not offer toggle when completing subcommands"] = function()
+  eq(vim.fn.getcompletion("Fathom tog", "cmdline"), {})
+end
+
 T["should not offer sidekick when completing subcommands"] = function()
   eq(vim.fn.getcompletion("Fathom sid", "cmdline"), {})
 end

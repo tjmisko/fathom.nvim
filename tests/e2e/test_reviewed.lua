@@ -1,4 +1,4 @@
--- Marking files as reviewed: r marks and moves on, <Tab> skips reviewed files,
+-- Marking files as reviewed: <leader>vr marks and moves on, ]F skips reviewed files,
 -- ]f still visits every file, and a mark drops when the file changes.
 local H = dofile("tests/helpers.lua")
 local eq, expect_match = H.eq, H.expect_match
@@ -78,24 +78,24 @@ local function open_review()
   E.wait_ready("a.lua")
 end
 
-T["r marks the file and moves to the next one"] = function()
+T["should mark the file and move to the next one when <leader>vr is pressed"] = function()
   open_review()
-  child.type_keys("r")
+  child.type_keys("\\vr")
   E.wait_ready("b.lua")
   E.wait_for(string.format([[(%s):find("✓", 1, true) ~= nil]], E.EXPLORER_TEXT), "check mark")
   eq(reviewed_rows(), "a.lua")
 end
 
-T["<Tab> skips reviewed files and ]f does not"] = function()
+T["should skip reviewed files with ]F and not with codediff's ]f"] = function()
   open_review()
   child.type_keys("]f")
   E.wait_ready("b.lua")
-  child.type_keys("r") -- marks b.lua, moves to c.lua
+  child.type_keys("\\vr") -- marks b.lua, moves to c.lua
   E.wait_ready("c.lua")
   child.type_keys("]f")
   E.wait_ready("a.lua")
 
-  child.type_keys("<Tab>")
+  child.type_keys("]F")
   E.wait_ready("c.lua")
   expect_match(explorer_cursor_row(), "c%.lua")
 
@@ -108,7 +108,7 @@ end
 
 T["a mark drops when the file changes"] = function()
   open_review()
-  child.type_keys("r")
+  child.type_keys("\\vr")
   E.wait_ready("b.lua")
   eq(reviewed_rows(), "a.lua")
 
@@ -118,7 +118,7 @@ T["a mark drops when the file changes"] = function()
   E.wait_for(string.format([[(%s):find("✓", 1, true) == nil]], E.EXPLORER_TEXT), "check mark gone")
 
   -- The next save drops the stale mark of a.lua
-  child.type_keys("r")
+  child.type_keys("\\vr")
   E.wait_for([[require("fathom.reviewed").count() == 1]], "stale mark pruned")
   eq(reviewed_rows(), "b.lua")
 end
@@ -134,7 +134,7 @@ end
 T["should pin the reviewed count in the panel's winbar when a file is marked"] = function()
   open_review()
   E.wait_for(string.format([[(%s):find("0/3", 1, true) ~= nil]], "vim.wo[require('fathom.hooks').get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar"), "0/3")
-  child.type_keys("r")
+  child.type_keys("\\vr")
   E.wait_ready("b.lua")
   E.wait_for(string.format([[(%s):find("1/3", 1, true) ~= nil]], "vim.wo[require('fathom.hooks').get_explorer(vim.api.nvim_get_current_tabpage()).winid].winbar"), "1/3")
   expect_match(winbar_text(), "^ Changes .*1/3   $")
@@ -162,7 +162,7 @@ end
 
 T["should open the first unreviewed file when a review with marks is resumed"] = function()
   open_review()
-  child.type_keys("r") -- marks a.lua
+  child.type_keys("\\vr") -- marks a.lua
   E.wait_ready("b.lua")
   child.cmd("tabclose")
   child.lua([[require("fathom.hooks").on_session_closed()]])
@@ -216,13 +216,13 @@ T["should move between files with every key when next_file and prev_file are lis
   E.wait_ready("c.lua")
 end
 
-T["r on the last file says all files are reviewed, and :Fathom clear drops the marks"] = function()
+T["should say all files are reviewed when <leader>vr marks the last, and :Fathom clear drops the marks"] = function()
   open_review()
-  child.type_keys("r")
+  child.type_keys("\\vr")
   E.wait_ready("b.lua")
-  child.type_keys("r")
+  child.type_keys("\\vr")
   E.wait_ready("c.lua")
-  child.type_keys("r")
+  child.type_keys("\\vr")
   E.wait_for([[vim.fn.execute("messages"):find("All files reviewed (3/3)", 1, true) ~= nil]], "all reviewed message")
   eq(child.lua_get([[require("fathom.hooks").get_cursor_position()]]), "c.lua")
   eq(reviewed_rows(), "a.lua,b.lua,c.lua")
@@ -234,9 +234,9 @@ end
 
 T["x on the finish screen clears the marks even with no comments"] = function()
   open_review()
-  child.type_keys("r")
+  child.type_keys("\\vr")
   E.wait_ready("b.lua")
-  child.type_keys("q")
+  child.type_keys("\\vq")
   E.wait_for([[vim.bo.filetype == "fathom_finish"]], "the finish screen")
   child.type_keys("x")
   E.wait_for([[vim.fn.tabpagenr("$") == 1]], "review closed")
@@ -248,7 +248,7 @@ end
 
 T["marks persist across restarts"] = function()
   open_review()
-  child.type_keys("r")
+  child.type_keys("\\vr")
   E.wait_ready("b.lua")
   E.restart(repo)
   child.cmd("Fathom open")
@@ -376,10 +376,6 @@ T["should keep working on each file and print nothing when mark_reviewed_next is
   eq(child.lua_get([[vim.trim(vim.fn.execute("messages"))]]), "")
 end
 
-local function editable()
-  child.lua([[require("fathom.config").get().codediff.readonly = false]])
-end
-
 local function open_editable_review()
   child.cmd("Fathom open")
   E.wait_for([[require("fathom.hooks").get_cursor_position() == "a.lua"]], "a.lua open", 15000)
@@ -392,7 +388,6 @@ end
 
 T["should keep the mark when a reviewed file is edited and written in the review"] = function()
   map_toggles()
-  editable()
   open_editable_review()
   child.type_keys("<Space><Space>")
   E.wait_for(string.format([[(%s):find("✓", 1, true) ~= nil]], E.EXPLORER_TEXT), "check mark")
@@ -406,7 +401,6 @@ end
 
 T["should leave an unreviewed file unreviewed when it is edited and written"] = function()
   map_toggles()
-  editable()
   open_editable_review()
   child.type_keys("ggI-- tidy ", "<Esc>", ":w<CR>")
   E.wait_for([[vim.fn.readfile("a.lua")[1]:find("tidy", 1, true) ~= nil]], "file written")
@@ -430,7 +424,6 @@ T["should keep the mark on own edits when reviewing the checked-out branch again
   E.git(repo, "commit", "-q", "-am", "feature work")
   E.restart(repo)
   map_toggles()
-  editable()
   child.cmd("Fathom branch feature main")
   E.wait_for([[require("fathom.hooks").get_cursor_position() == "a.lua"]], "a.lua open", 15000)
   E.wait_for([[vim.bo.modifiable]], "editable right pane", 15000)
@@ -471,12 +464,12 @@ for _, case in ipairs({
     E.restart(repo)
     child.cmd("Fathom branch feature")
     E.wait_ready("api.lua")
-    child.type_keys("r")
+    child.type_keys("\\vr")
     E.wait_ready("utils.lua")
     E.wait_for(string.format([[(%s):find("✓", 1, true) ~= nil]], E.EXPLORER_TEXT), "check mark")
     expect_match(row("api.lua"), "✓")
 
-    child.type_keys("<Tab>") -- api.lua is reviewed, so there is nowhere else to go
+    child.type_keys("]F") -- api.lua is reviewed, so there is nowhere else to go
     E.wait_for([[vim.fn.execute("messages"):find("No other unreviewed files", 1, true) ~= nil]], "nowhere to go")
     eq(child.lua_get([[require("fathom.hooks").get_cursor_position()]]), "utils.lua")
   end

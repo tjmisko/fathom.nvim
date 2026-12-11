@@ -258,25 +258,17 @@ function M.open(initial_type, initial_text, callback)
   vim.cmd("startinsert")
 
   local km = cfg.keymaps
-
-  -- Cycle types
-  if km.popup_cycle_type then
-    vim.keymap.set({ "i", "n" }, km.popup_cycle_type, cycle_type(1), { buffer = text_popup.bufnr, noremap = true })
-  end
-  if km.popup_cycle_type_prev then
-    vim.keymap.set({ "i", "n" }, km.popup_cycle_type_prev, cycle_type(-1), { buffer = text_popup.bufnr, noremap = true })
+  local function map(modes, key, rhs)
+    for _, lhs in ipairs(config.keys(key)) do
+      vim.keymap.set(modes, lhs, rhs, { buffer = text_popup.bufnr, noremap = true })
+    end
   end
 
-  -- Submit (both modes)
-  if km.popup_submit then
-    vim.keymap.set({ "i", "n" }, km.popup_submit, function() submit() end, { buffer = text_popup.bufnr, noremap = true })
-  end
-
-  -- Cancel
+  map({ "i", "n" }, km.popup_cycle_type, cycle_type(1))
+  map({ "i", "n" }, km.popup_cycle_type_prev, cycle_type(-1))
+  map({ "i", "n" }, km.popup_submit, function() submit() end)
   vim.keymap.set("n", "<Esc>", close, { buffer = text_popup.bufnr, noremap = true })
-  if km.popup_cancel then
-    vim.keymap.set("n", km.popup_cancel, close, { buffer = text_popup.bufnr, noremap = true })
-  end
+  map("n", km.popup_cancel, close)
 end
 
 return M

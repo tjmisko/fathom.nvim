@@ -71,7 +71,7 @@ fathom.nvim opens the pull request in the checkout that has its branch. When no 
 - **A review is pinned to the commit it was opened on.** Every comment (a *draft* until it is sent) is anchored to a commit, path, side and lines.
 - **Only you change your drafts.** A refresh never touches them. They stay across restarts, so you can pause a review and resume it by opening the pull request again.
 
-The review windows are the two diff panes and the file panel. `q` in the diff, `:q` or `:wq` in the last review window, or `:qa`/`:wqa` anywhere in the review tab opens the [finish screen](#the-finish-screen). `:q` and `:wq` in other windows (fugitive, help) keep their meaning; `:qa!` quits without the finish screen. Closing a diff pane ends codediff's view; `:Fathom view reset` brings back the panes and the file panel, keeping drafts, marks and edits.
+The review windows are the two diff panes and the file panel. `:q` or `:wq` in the last review window, `:qa`/`:wqa` anywhere in the review tab, or `<leader>vq` opens the [finish screen](#the-finish-screen). `:q` and `:wq` in other windows (fugitive, help) keep their meaning; `:qa!` quits without the finish screen. Closing a diff pane ends codediff's view; `:Fathom view reset` brings back the panes and the file panel, keeping drafts, marks and edits.
 
 ### PR overview
 
@@ -169,7 +169,7 @@ A submit sends one pending review with `commitOID` set to the review's commit, t
 :Fathom branch TARGET [BASE] " TARGET, such as origin/feature, against BASE
 ```
 
-Local reviews run on the same core as pull requests: drafts in a review file, the finish screen (agent prompt when detected, and the clipboard; no GitHub), signs, the thread float, `]n`/`[n`, `m` and `:Fathom move`, `:Fathom restore`. `q` in the diff or `:q`/`:wq` in the last review window opens the finish screen; closing the tab another way pauses.
+Local reviews run on the same core as pull requests: drafts in a review file, the finish screen (agent prompt when detected, and the clipboard; no GitHub), signs, the thread float, `]n`/`[n`, `m` and `:Fathom move`, `:Fathom restore`. `:q`/`:wq` in the last review window or `<leader>vq` opens the finish screen; closing the tab another way pauses.
 
 The checked-out branch is reviewed from its merge base against the working tree, so uncommitted work counts. Any other branch is reviewed commit to commit, without a checkout. The base is `branch.base`, else `origin/HEAD`, `main` or `master`.
 
@@ -183,36 +183,28 @@ You do not need a diff to add a comment. `:Fathom note` on a line of a file in t
 
 ## Keys in the diff
 
-Review actions under `<leader>v`:
+The diff panes are the real files, always editable: fix a line while you read it and `:w`. fathom maps none of Vim's own keys or Neovim's default mappings there; review actions are under `<leader>v`, buffer-local, and gone when the review closes. Single keys are only for fathom's own windows (the finish screen, the overview, the thread float, the comment popup).
 
 | Key | Action |
 |-----|--------|
+| `<leader>va` | Add a comment on the line, or on the selection in visual mode; `<Tab>` in the popup picks the type |
+| `<leader>vF` | Add a comment on the whole file |
+| `<leader>ve` / `<leader>vd` | Edit / delete (into the archive) the draft at the cursor |
+| `]n` / `[n` | Next and previous draft or thread, across files |
+| `<leader>vr` | Mark the file reviewed and go to the next unreviewed file (again to unmark) |
+| `]F` / `[F` | Next and previous unreviewed file |
+| `]f` / `[f` | Next and previous file, reviewed or not (codediff's keys) |
+| `<leader>vb` | Show or hide the file panel |
+| `<leader>vl` | List the drafts; pick one to go to it |
+| `<leader>vy` | Copy the export to the clipboard and show it; the drafts stay |
 | `<leader>vo` | PR overview |
 | `<leader>vt` | The thread or draft on this line, in a float |
 | `<leader>vf` | Move the PR review to the PR's new head |
 | `<leader>vm` | Put the draft picked with `m` on the finish screen on this line (or the selected lines) |
+| `<leader>vq` | Finish the review on the finish screen (as `:q`/`:wq` in the last review window) |
+| `<leader>v?` | fathom.nvim help |
 
-The diff panes are read-only by default (`codediff.readonly = true`), with single keys:
-
-| Key | Action |
-|-----|--------|
-| `i` | Add a comment on the line, or on the selection in visual mode; `<Tab>` in the popup picks the type |
-| `F` | Add a comment on the whole file |
-| `e` / `d` | Edit / delete (into the archive) the draft at the cursor |
-| `]n` / `[n` | Next and previous draft or thread, across files |
-| `r` | Mark the file reviewed and go to the next unreviewed file (again to unmark) |
-| `<Tab>` / `<S-Tab>` | Next and previous unreviewed file |
-| `]f` / `[f` | Next and previous file, reviewed or not (codediff) |
-| `f` | Show or hide the file panel |
-| `c` | List the drafts; pick one to go to it |
-| `C` | Copy the export to the clipboard and show it; the drafts stay |
-| `<C-r>` | Archive all drafts (`:Fathom restore` brings them back) |
-| `q` | Finish the review on the finish screen |
-| `R` | Toggle read-only and edit mode |
-| `?` | fathom.nvim help |
-| `t`, `g?` | Toggle the layout; codediff's help |
-
-In edit mode (`codediff.readonly = false`) the panes are modifiable and comments are under `<localleader>c`: `cc` (pick the type), `cn`/`cs`/`ci`/`cp` (note, suggestion, issue, praise), `cf` (file), `cr` (reviewed), `ce` (edit), `cd` (delete).
+`t` and `g?` are codediff's (toggle the layout; its help). Every key is configurable: a key, a list of keys, or `false` (see [Configuration](#configuration)).
 
 The comment popup is a markdown buffer: `:w` keeps the text, `:wq` or `<C-s>` submits it, `q` or `Esc` (normal mode) cancels, `<Tab>`/`<S-Tab>` change the type.
 
@@ -234,7 +226,6 @@ Reviewed marks are for the exact contents of both sides of the diff; if a side c
 | `:Fathom export` | Copy the export to the clipboard and show it |
 | `:Fathom preview` | Show the export without copying it |
 | `:Fathom clear` | Archive all drafts of the current review |
-| `:Fathom toggle` | Toggle read-only and edit mode |
 
 `nvim -l lua/fathom/cli.lua prefetch 18` fetches a pull request, creates its worktree and fills its cache headlessly, so the next `:Fathom 18` opens without waiting.
 
@@ -259,18 +250,37 @@ To disable a keymap, set it to `false`.
 require("fathom").setup({
   comment_order = { "issue", "suggestion", "question", "note" }, -- popup types; the first is the default
   keymaps = {
+    -- review buffers: a key, a list of keys, or false
+    add_comment = "<leader>va",       -- n and x
+    add_note = false, add_suggestion = false, add_issue = false, add_praise = false, -- one type, n and x
+    add_file_comment = "<leader>vF",
+    edit_comment = "<leader>ve",
+    delete_comment = "<leader>vd",
+    list_comments = "<leader>vl",
+    export_clipboard = "<leader>vy",
+    clear_comments = false,           -- archive all drafts
+    toggle_reviewed = "<leader>vr",
+    toggle_reviewed_stay = false,     -- also in the file panel
+    mark_reviewed_next = false,       -- also in the file panel
+    toggle_file_panel = "<leader>vb",
     overview = "<leader>vo",
     thread_open = "<leader>vt",
     forward = "<leader>vf",
-    move_draft = "<leader>vm",
+    move_draft = "<leader>vm",        -- n and x
+    close = "<leader>vq",
+    show_help = "<leader>v?",
     next_comment = "]n",
     prev_comment = "[n",
-    -- the single keys above: readonly_add = "i", readonly_add_file = "F", readonly_edit = "e",
-    -- readonly_delete = "d", readonly_toggle_reviewed = "r", next_file = "<Tab>", prev_file = "<S-Tab>",
-    -- toggle_file_panel = "f", list_comments = "c", export_clipboard = "C", clear_comments = "<C-r>",
-    -- close = "q", toggle_readonly = "R", show_help = "?"; edit mode: add_comment = "<localleader>cc", ...
+    next_file = "]F",                 -- also in the file panel
+    prev_file = "[F",
+    next_hunk = false,
+    prev_hunk = false,
+    -- the comment popup, fathom's own window
+    popup_submit = "<C-s>",
+    popup_cancel = "q",
+    popup_cycle_type = "<Tab>",
+    popup_cycle_type_prev = "<S-Tab>",
   },
-  codediff = { readonly = true },
   ui = { virtual_text = false },
   pr = {
     repo_dirs = {},          -- where :Fathom owner/repo#18 looks for a checkout of owner/repo
@@ -282,7 +292,7 @@ require("fathom").setup({
   export = {
     header = "...",          -- the export's first lines (see below)
     clipboard = true,        -- copy the export to the + and * registers
-    on_export = nil,         -- function(markdown, drafts), on every C and :Fathom export
+    on_export = nil,         -- function(markdown, drafts), on every <leader>vy and :Fathom export
   },
 })
 ```
@@ -293,7 +303,7 @@ With `focus.enabled = true`, `:Fathom N` reads the PR body's `## Review focus` s
 
 ## Export format
 
-The agent prompt, the clipboard and `C` take the same markdown:
+The agent prompt, the clipboard and `<leader>vy` take the same markdown:
 
 ```markdown
 I reviewed your code and have the following comments. Please address them.

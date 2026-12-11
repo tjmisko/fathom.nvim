@@ -1,6 +1,5 @@
 local M = {}
 
-local config = require("fathom.config")
 local normalize_path = require("fathom.utils").normalize_path
 
 ---@type number|nil Current tabpage with active codediff session
@@ -11,37 +10,6 @@ local buf_augroup = nil
 
 ---@type table<number, boolean> Tabpages whose modified pane was already focused once
 local focused_tabpages = {}
-
----@type table<number, {modifiable: boolean, readonly: boolean}> Option values before review made a buffer readonly
-local saved_buf_options = {}
-
----Make a buffer readonly for the review, remembering what it was before so
----on_session_closed can put it back (working-tree buffers outlive the review).
----@param bufnr number|nil
-local function make_readonly(bufnr)
-  if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
-    return
-  end
-  if not saved_buf_options[bufnr] then
-    saved_buf_options[bufnr] = {
-      modifiable = vim.api.nvim_get_option_value("modifiable", { buf = bufnr }),
-      readonly = vim.api.nvim_get_option_value("readonly", { buf = bufnr }),
-    }
-  end
-  vim.api.nvim_set_option_value("modifiable", false, { buf = bufnr })
-  vim.api.nvim_set_option_value("readonly", true, { buf = bufnr })
-end
-
----Restore modifiable/readonly on every buffer make_readonly touched.
-function M.restore_buffer_options()
-  for bufnr, opts in pairs(saved_buf_options) do
-    if vim.api.nvim_buf_is_valid(bufnr) then
-      vim.api.nvim_set_option_value("modifiable", opts.modifiable, { buf = bufnr })
-      vim.api.nvim_set_option_value("readonly", opts.readonly, { buf = bufnr })
-    end
-  end
-  saved_buf_options = {}
-end
 
 ---Normalize a codediff path value to a plain string.
 ---codediff >= July 2026 returns a Path table ({ relative, absolute }) from
@@ -373,12 +341,6 @@ function M.on_session_created(tabpage)
   set_buffer_filetype(orig_buf, raw_orig_path)
   set_buffer_filetype(mod_buf, raw_mod_path)
 
-  -- Make buffers readonly if configured
-  if config.get().codediff.readonly then
-    make_readonly(orig_buf)
-    make_readonly(mod_buf)
-  end
-
   -- Clear old autocmds
   if buf_augroup then
     pcall(vim.api.nvim_del_augroup_by_id, buf_augroup)
@@ -387,7 +349,7 @@ function M.on_session_created(tabpage)
 
   -- Render marks when a diff buffer is entered or swapped into a diff window.
   -- A new file's buffers are registered with codediff after they show: set
-  -- them up (highlighting, readonly, marks) once they are, because the
+  -- them up (highlighting, marks) once they are, because the
   -- CodeDiffFileSelect handler may have run on the previous file's buffers.
   local group = buf_augroup
   vim.api.nvim_create_autocmd({ "BufEnter", "BufWinEnter" }, {
@@ -482,7 +444,6 @@ function M.on_session_closed()
     focused_tabpages[current_tabpage] = nil
   end
   current_tabpage = nil
-  M.restore_buffer_options()
   -- Clean up autocmds
   if buf_augroup then
     pcall(vim.api.nvim_del_augroup_by_id, buf_augroup)
@@ -506,12 +467,6 @@ function M.on_file_changed(tabpage)
   local raw_orig_path, raw_mod_path = lifecycle.get_paths(tabpage)
   set_buffer_filetype(orig_buf, raw_orig_path)
   set_buffer_filetype(mod_buf, raw_mod_path)
-
-  -- Make buffers readonly if configured
-  if config.get().codediff.readonly then
-    make_readonly(orig_buf)
-    make_readonly(mod_buf)
-  end
 
   -- Re-render comments
   vim.defer_fn(function()

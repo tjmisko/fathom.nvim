@@ -33,7 +33,6 @@ local subcommands = {
   preview = { fn = function() require("fathom").preview() end, desc = "Preview exported markdown" },
   clear = { fn = function() require("fathom").clear() end, desc = "Archive all comments (:Fathom restore brings them back)" },
   list = { fn = function() require("fathom.drafts").list() end, desc = "List all comments" },
-  toggle = { fn = function() require("fathom").toggle_readonly() end, desc = "Toggle readonly/edit mode" },
   note = {
     fn = function(_, opts)
       local drafts = require("fathom.drafts")

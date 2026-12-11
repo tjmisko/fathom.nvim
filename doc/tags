@@ -14,13 +14,11 @@
 :Fathom-overview	fathom.txt	/*:Fathom-overview*
 :Fathom-preview	fathom.txt	/*:Fathom-preview*
 :Fathom-restore	fathom.txt	/*:Fathom-restore*
-:Fathom-toggle	fathom.txt	/*:Fathom-toggle*
 :Fathom-view	fathom.txt	/*:Fathom-view*
 fathom-agent	fathom.txt	/*fathom-agent*
 fathom-commands	fathom.txt	/*fathom-commands*
 fathom-config	fathom.txt	/*fathom-config*
 fathom-config-branch	fathom.txt	/*fathom-config-branch*
-fathom-config-codediff	fathom.txt	/*fathom-config-codediff*
 fathom-config-export	fathom.txt	/*fathom-config-export*
 fathom-config-focus	fathom.txt	/*fathom-config-focus*
 fathom-config-pr	fathom.txt	/*fathom-config-pr*
@@ -31,11 +29,8 @@ fathom-finish	fathom.txt	/*fathom-finish*
 fathom-forward	fathom.txt	/*fathom-forward*
 fathom-highlights	fathom.txt	/*fathom-highlights*
 fathom-keymaps	fathom.txt	/*fathom-keymaps*
-fathom-keymaps-actions	fathom.txt	/*fathom-keymaps-actions*
-fathom-keymaps-edit	fathom.txt	/*fathom-keymaps-edit*
-fathom-keymaps-nav	fathom.txt	/*fathom-keymaps-nav*
 fathom-keymaps-popup	fathom.txt	/*fathom-keymaps-popup*
-fathom-keymaps-readonly	fathom.txt	/*fathom-keymaps-readonly*
+fathom-keymaps-review	fathom.txt	/*fathom-keymaps-review*
 fathom-local	fathom.txt	/*fathom-local*
 fathom-notes	fathom.txt	/*fathom-notes*
 fathom-overview	fathom.txt	/*fathom-overview*
