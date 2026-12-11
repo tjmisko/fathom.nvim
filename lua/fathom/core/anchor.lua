@@ -312,34 +312,16 @@ local function line_carry(file, line)
   return line + delta
 end
 
----Carry an anchor from commit A to commit B, given `git diff A B`.
----Returns the anchor at B, or nil and a reason when it cannot be carried
----(the draft is then outdated). RIGHT-side lines follow insertions and
----deletions above them and renamed files; a deleted or edited line, a line
----added inside the range, or a deleted file cannot be carried. LEFT-side
----lines are on the PR's base, which A..B does not describe; only the commit
----changes.
----@param diff string|fathom.DiffFile[] `git diff A B` text or its parse
----@param anchor fathom.Anchor anchored at A
----@param commit_to string B
+---Carry an anchor through one diff: follow its file's rename and, for a
+---line anchor, its lines. `carried` is the anchor with its new commit.
+---@param files fathom.DiffFile[]
+---@param anchor fathom.Anchor
+---@param carried fathom.Anchor
 ---@return fathom.Anchor|nil
 ---@return string|nil reason
-function M.anchor_carry(diff, anchor, commit_to)
-  if type(anchor) ~= "table" or type(anchor.path) ~= "string" or anchor.path == "" then
-    return nil, "anchor has no path"
-  end
-  if type(commit_to) ~= "string" or commit_to == "" then
-    return nil, "no commit to carry to"
-  end
-  local carried = vim.deepcopy(anchor)
-  carried.commit = commit_to
-
-  if M.anchor_is_line(anchor) and anchor.side == "LEFT" then
-    return carried
-  end
-
+local function carry_through(files, anchor, carried)
   local file = nil
-  for _, candidate in ipairs(diff_files(diff)) do
+  for _, candidate in ipairs(files) do
     if candidate.old_path == anchor.path and candidate.status ~= "copied" then
       file = candidate
       break
@@ -380,6 +362,40 @@ function M.anchor_carry(diff, anchor, commit_to)
     carried.line_end = last_new
   end
   return carried
+end
+
+---Carry an anchor from commit A to commit B, given `git diff A B`.
+---Returns the anchor at B, or nil and a reason when it cannot be carried
+---(the draft is then outdated). RIGHT-side lines follow insertions and
+---deletions above them and renamed files; a deleted or edited line, a line
+---added inside the range, or a deleted file cannot be carried. LEFT-side
+---lines are on the PR's base, which A..B does not describe: they are carried
+---the same way through `base_diff` (`git diff old_base new_base`, the merge
+---bases with the base branch), and only change commit without it (the base
+---did not move).
+---@param diff string|fathom.DiffFile[] `git diff A B` text or its parse
+---@param anchor fathom.Anchor anchored at A
+---@param commit_to string B
+---@param base_diff string|fathom.DiffFile[]|nil `git diff old_base new_base`, when the base moved
+---@return fathom.Anchor|nil
+---@return string|nil reason
+function M.anchor_carry(diff, anchor, commit_to, base_diff)
+  if type(anchor) ~= "table" or type(anchor.path) ~= "string" or anchor.path == "" then
+    return nil, "anchor has no path"
+  end
+  if type(commit_to) ~= "string" or commit_to == "" then
+    return nil, "no commit to carry to"
+  end
+  local carried = vim.deepcopy(anchor)
+  carried.commit = commit_to
+
+  if M.anchor_is_line(anchor) and anchor.side == "LEFT" then
+    if base_diff == nil then
+      return carried
+    end
+    return carry_through(diff_files(base_diff), anchor, carried)
+  end
+  return carry_through(diff_files(diff), anchor, carried)
 end
 
 return M

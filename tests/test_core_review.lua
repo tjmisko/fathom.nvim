@@ -321,6 +321,23 @@ T["carry"]["should keep a draft outdated when the review moves again"] = functio
   eq(r.drafts[1].anchor.commit, "A")
 end
 
+T["carry"]["should carry old-side drafts with the base diff and leave them when there is none"] = function()
+  local r = pr_review()
+  review.review_draft_add(r, { body = "base two", anchor = { path = "a.lua", side = "LEFT", line = 2 } })
+  review.review_draft_add(r, { body = "base three", anchor = { path = "a.lua", side = "LEFT", line = 3 } })
+  review.review_draft_add(r, { body = "head two", anchor = line_anchor(2) })
+  local result = assert(review.review_carry(r, "B", DIFF_A_B, nil, { base_diff = DIFF_A_B }))
+  eq(result, { carried = { "d1", "d3" }, outdated = { "d2" } })
+  eq(r.drafts[1].anchor, { commit = "B", path = "a.lua", side = "LEFT", line = 3 })
+  eq(r.drafts[2].anchor.commit, "A")
+  -- Without a base diff the base did not move: old-side lines stay put.
+  r = pr_review()
+  review.review_draft_add(r, { body = "base three", anchor = { path = "a.lua", side = "LEFT", line = 3 } })
+  result = assert(review.review_carry(r, "B", DIFF_A_B))
+  eq(result, { carried = { "d1" }, outdated = {} })
+  eq(r.drafts[1].anchor, { commit = "B", path = "a.lua", side = "LEFT", line = 3 })
+end
+
 T["carry"]["should refuse to move without a target commit"] = function()
   local r = pr_review()
   eq(review.review_carry(r, "", DIFF_A_B), nil)

@@ -382,15 +382,17 @@ function M.review_decision_set(review, decision, now)
 end
 
 ---Move the review to `commit_to`, carrying every draft with `git diff A B`
----where A is the pinned commit. Drafts that cannot be carried keep their old
----anchor and are marked outdated.
+---where A is the pinned commit, and old-side (LEFT) lines with
+---`opts.base_diff` when the base moved. Drafts that cannot be carried keep
+---their old anchor and are marked outdated; replies have no anchor and stay.
 ---@param review fathom.Review
 ---@param commit_to string
 ---@param diff string|fathom.DiffFile[]
 ---@param now integer|nil
+---@param opts { base_diff: string|fathom.DiffFile[]|nil }|nil
 ---@return { carried: string[], outdated: string[] }|nil
 ---@return string|nil err
-function M.review_carry(review, commit_to, diff, now)
+function M.review_carry(review, commit_to, diff, now, opts)
   local mutable, mutable_err = review_mutable(review)
   if not mutable then
     return nil, mutable_err
@@ -399,11 +401,16 @@ function M.review_carry(review, commit_to, diff, now)
     return nil, "no commit to move to"
   end
   local files = type(diff) == "table" and diff or anchor.diff_parse(diff)
+  local base_diff = opts and opts.base_diff
+  local base_files = nil
+  if base_diff ~= nil then
+    base_files = type(base_diff) == "table" and base_diff or anchor.diff_parse(base_diff)
+  end
   local result = { carried = {}, outdated = {} }
   local time = time_now(now)
   for _, draft in ipairs(review.drafts) do
     if draft.anchor and not draft.outdated then
-      local carried = anchor.anchor_carry(files, draft.anchor, commit_to)
+      local carried = anchor.anchor_carry(files, draft.anchor, commit_to, base_files)
       if carried then
         draft.anchor = carried
         table.insert(result.carried, draft.id)

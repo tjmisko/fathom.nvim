@@ -424,6 +424,32 @@ T["anchor_carry"]["should keep a LEFT line where it is and change only the commi
   eq(carried, { commit = "B", path = "a.lua", side = "LEFT", line = 7 })
 end
 
+T["anchor_carry"]["should carry a LEFT line through the base diff when the base moved"] = function()
+  local carried = anchor.anchor_carry("", line_anchor("a.lua", 3, nil, "LEFT"), "B", DIFF_MODIFY)
+  eq(carried, { commit = "B", path = "a.lua", side = "LEFT", line = 5 })
+  carried = anchor.anchor_carry("", line_anchor("a.lua", 3, 4, "LEFT"), "B", DIFF_MODIFY)
+  eq({ carried.line, carried.line_end }, { 5, 6 })
+end
+
+T["anchor_carry"]["should mark a LEFT line outdated when the base edited it"] = function()
+  local carried, reason = anchor.anchor_carry("", line_anchor("a.lua", 7, nil, "LEFT"), "B", DIFF_MODIFY)
+  eq(carried, nil)
+  expect_match(reason, "a.lua:7 changed", true)
+end
+
+T["anchor_carry"]["should follow a LEFT line through a rename on the base, and not through the head diff"] = function()
+  local carried = anchor.anchor_carry(DIFF_MODIFY, line_anchor("old.lua", 2, nil, "LEFT"), "B", DIFF_RENAME_EDIT)
+  eq(carried, { commit = "B", path = "new.lua", side = "LEFT", line = 3 })
+  -- The head diff edits a.lua:7; a LEFT anchor there is judged by the base diff only.
+  carried = anchor.anchor_carry(DIFF_MODIFY, line_anchor("a.lua", 7, nil, "LEFT"), "B", "")
+  eq(carried, { commit = "B", path = "a.lua", side = "LEFT", line = 7 })
+end
+
+T["anchor_carry"]["should carry RIGHT lines and file anchors with the head diff even when a base diff is given"] = function()
+  eq(anchor.anchor_carry(DIFF_MODIFY, line_anchor("a.lua", 3), "B", DIFF_DELETE).line, 5)
+  eq(anchor.anchor_carry(DIFF_RENAME_PURE, { commit = "A", path = "old/name.lua" }, "B", DIFF_DELETE).path, "new/name.lua")
+end
+
 T["anchor_carry"]["should not change the anchor it was given"] = function()
   local original = line_anchor("a.lua", 3)
   anchor.anchor_carry(DIFF_MODIFY, original, "B")
