@@ -1,7 +1,7 @@
-if vim.g.loaded_review then
+if vim.g.loaded_fathom then
   return
 end
-vim.g.loaded_review = true
+vim.g.loaded_fathom = true
 
 local subcommands = {
   pr = { fn = function(args) require("fathom.pr").open(args[1]) end, desc = "Review a pull request (18, owner/repo#18, or pick one)" },

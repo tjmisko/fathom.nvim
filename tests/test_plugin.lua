@@ -5,7 +5,11 @@ local eq = H.eq
 local T = MiniTest.new_set({
   hooks = {
     pre_case = function()
-      vim.g.loaded_review = nil
+      vim.g.loaded_fathom = nil
+      vim.cmd("runtime! plugin/fathom.lua")
+    end,
+    post_case = function()
+      vim.g.loaded_fathom = nil
       vim.cmd("runtime! plugin/fathom.lua")
     end,
   },
@@ -47,6 +51,23 @@ end
 T["should report an unknown subcommand when the word is punctuation"] = function()
   local messages = run_capturing("--")
   eq(messages[1]:find("Unknown subcommand: --", 1, true), 1)
+end
+
+T["should define :Fathom when review.nvim's guard is already set"] = function()
+  pcall(vim.api.nvim_del_user_command, "Fathom")
+  vim.g.loaded_fathom = nil
+  vim.g.loaded_review = true
+  vim.cmd("runtime! plugin/fathom.lua")
+  vim.g.loaded_review = nil
+  eq(vim.fn.exists(":Fathom"), 2)
+  eq(vim.g.loaded_fathom, true)
+end
+
+T["should not define :Fathom again when fathom's guard is set"] = function()
+  pcall(vim.api.nvim_del_user_command, "Fathom")
+  vim.g.loaded_fathom = true
+  vim.cmd("runtime! plugin/fathom.lua")
+  eq(vim.fn.exists(":Fathom"), 0)
 end
 
 return T
