@@ -311,4 +311,31 @@ T["should edit a reply draft with e in the float and show threads as virtual lin
   eq(bodies, { "changed words" })
 end
 
+T["should edit your reply draft with r instead of adding a second one"] = function()
+  start()
+  open_review()
+  child.lua([[
+    local session = require("fathom.pr").session
+    assert(require("fathom.ui.thread").reply_add(session, "PRRT_b", "first words"))
+    require("fathom.marks").refresh()
+  ]])
+  child.type_keys("]n")
+  at("b.txt", 2)
+  child.type_keys("\\vt")
+  E.wait_for(IN_THREAD, "the thread float")
+  child.type_keys("r")
+  E.wait_for([[vim.bo.filetype == "markdown" and vim.api.nvim_win_get_config(0).relative ~= ""]], "the edit float")
+  eq(child.lua_get([[vim.api.nvim_win_get_config(0).title[1][1] ]]), " Edit reply ")
+  eq(child.api.nvim_buf_get_lines(0, 0, -1, false), { "first words" })
+  child.type_keys("A, and more", "<Esc>", ":wq<CR>")
+  E.wait_for(IN_THREAD, "the thread float again")
+  thread_wait("first words, and more", "the edited reply")
+  local bodies = child.lua_get([[(function()
+    local s = require("fathom.pr").session
+    local review = require("fathom.core.review").review_load_pr(s.repo.slug, s.number)
+    return vim.tbl_map(function(d) return d.body end, review.drafts)
+  end)()]])
+  eq(bodies, { "first words, and more" })
+end
+
 return T

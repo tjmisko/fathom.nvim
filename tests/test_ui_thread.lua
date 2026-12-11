@@ -203,6 +203,40 @@ T["reply_add"]["should go into the submit plan as a reply, next to the comment s
   eq(plan.threads[1].body, "**[ISSUE]** line two")
 end
 
+T["reply_add"]["should refuse a second reply draft on the same thread, keeping the first"] = function()
+  local first = assert(thread_view.reply_add(SESSION, "PRRT_1", "first"))
+  local draft, err = thread_view.reply_add(SESSION, "PRRT_1", "second")
+  eq(draft, nil)
+  eq(err, "you have a reply draft on this thread; r edits it")
+  local saved = assert(core_review.review_load_pr("o/r", 18))
+  eq(vim.tbl_map(function(d) return d.body end, saved.drafts), { "first" })
+  eq(saved.drafts[1].id, first.id)
+  -- Another thread still takes one.
+  assert(thread_view.reply_add(SESSION, "PRRT_2", "elsewhere"))
+end
+
+T["reply_draft_find"] = MiniTest.new_set()
+
+T["reply_draft_find"]["should find your reply draft on a thread, the last when there are several"] = function()
+  eq(thread_view.reply_draft_find(SESSION, "PRRT_1"), nil)
+  local review = assert(core_review.review_new({ repo = "o/r", pr = 18, commit = "abc123" }))
+  assert(core_review.review_draft_add(review, { reply_to = "PRRT_1", body = "older" }))
+  assert(core_review.review_draft_add(review, { anchor = { path = "a.lua", side = "RIGHT", line = 1 }, body = "a line draft" }))
+  assert(core_review.review_draft_add(review, { reply_to = "PRRT_1", body = "newer" }))
+  assert(core_review.review_save(review))
+  eq(thread_view.reply_draft_find(SESSION, "PRRT_1").body, "newer")
+  eq(thread_view.reply_draft_find(SESSION, "PRRT_2"), nil)
+  eq(thread_view.reply_draft_find(SESSION, ""), nil)
+  eq(thread_view.reply_draft_find(SESSION, nil), nil)
+end
+
+T["reply_draft_find"]["should find nothing in a review file it cannot read"] = function()
+  local path = assert(require("fathom.core.storage").review_pr_path("o/r", 18))
+  vim.fn.mkdir(vim.fs.dirname(path), "p")
+  vim.fn.writefile({ "{ not json" }, path)
+  eq(thread_view.reply_draft_find(SESSION, "PRRT_1"), nil)
+end
+
 T["draft_edit"] = MiniTest.new_set()
 
 T["draft_edit"]["should change a reply's text, and delete it when the text is empty"] = function()

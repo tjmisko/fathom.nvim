@@ -3,7 +3,8 @@
 -- bottom of the window. The thread's state in the title; each comment with
 -- its @author and time, your drafts labelled "draft, sent with the review",
 -- comments apart by a dashed rule; a resolved thread dimmed. Keys inside:
--- r replies (a reply draft, sent with the review), e edits your draft,
+-- r replies (a reply draft, sent with the review; on a thread that has your
+-- reply draft, r edits that draft instead), e edits your draft,
 -- ]n / [n move it to the next or previous thread, q closes.
 --
 -- render() and placement() are plain data in, data out; reply_add and
@@ -144,9 +145,40 @@ local function review_load_or_new(session)
   })
 end
 
+---Your reply draft on a GitHub thread, from the review file; the last one
+---when an older file holds several. nil when there is none (or no file).
+---@param review fathom.Review|nil
+---@param thread_id string
+---@return fathom.Draft|nil
+local function reply_draft_of(review, thread_id)
+  if type(review) ~= "table" or type(review.drafts) ~= "table" then
+    return nil
+  end
+  for index = #review.drafts, 1, -1 do
+    local draft = review.drafts[index]
+    if draft.reply_to == thread_id then
+      return draft
+    end
+  end
+  return nil
+end
+
+---Your reply draft on the thread `thread_id`, kept in the PR's review file;
+---nil when there is none or the file cannot be read.
+---@param session FathomPrSession
+---@param thread_id string
+---@return fathom.Draft|nil
+function M.reply_draft_find(session, thread_id)
+  if type(thread_id) ~= "string" or thread_id == "" then
+    return nil
+  end
+  local saved = require("fathom.core.review").review_load_pr(session.repo.slug, session.number)
+  return reply_draft_of(saved, thread_id)
+end
+
 ---Add a reply draft to a GitHub thread: a core draft with `reply_to`, kept in
 ---the review file (the comment store cannot hold replies). It is sent with
----the review.
+---the review. One per thread: a second is refused (r edits the first).
 ---@param session FathomPrSession
 ---@param thread_id string
 ---@param body string
@@ -163,6 +195,9 @@ function M.reply_add(session, thread_id, body, now)
   local review, err = review_load_or_new(session)
   if not review then
     return nil, err
+  end
+  if reply_draft_of(review, thread_id) then
+    return nil, "you have a reply draft on this thread; r edits it"
   end
   local core_review = require("fathom.core.review")
   local draft, add_err = core_review.review_draft_add(review, { type = "note", reply_to = thread_id, body = vim.trim(body) }, now)
@@ -333,7 +368,8 @@ function M.compose(opts, on_save)
   return win
 end
 
----Reply to the thread the float shows (r).
+---Reply to the thread the float shows (r), or edit your reply draft on it
+---when there is one.
 ---@param current fathom.ThreadView
 local function reply(current)
   local session = require("fathom.pr").session
@@ -343,6 +379,13 @@ local function reply(current)
   end
   if item.kind ~= "thread" then
     notify("This is a draft of yours, not a GitHub thread; e edits it", vim.log.levels.WARN)
+    return
+  end
+  local existing = M.reply_draft_find(session, item.thread.id)
+  if existing then
+    local code_win, key = current.code_win, item.key
+    M.close()
+    M.draft_open(existing, key, code_win)
     return
   end
   if item.thread.can_reply == false then
