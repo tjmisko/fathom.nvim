@@ -191,6 +191,7 @@ T["should create an issue from a draft with a permalink, looking up the reposito
   eq(read.title, title)
   eq(read.state, "OPEN")
   expect_match(read.body, "https://github.com/tjmisko/fathom-ops/blob/" .. head .. "/README.md#L1", true)
+  expect_match(read.body, "From the review of [#1](https://github.com/tjmisko/fathom-ops/pull/1)", true)
 end
 
 return T
