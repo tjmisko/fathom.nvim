@@ -16,7 +16,6 @@ local core_review = require("fathom.core.review")
 local core_storage = require("fathom.core.storage")
 local signs = require("fathom.ui.signs")
 local thread_view = require("fathom.ui.thread")
-local finish = require("fathom.ui.finish")
 
 local REPO = "tjmisko/fathom-ops"
 local TIMEOUT_MS = 60000
@@ -273,7 +272,7 @@ T["should reply to an existing thread in a later review"] = function()
   eq(comments[2].pullRequestReview.id, result.review_id)
 end
 
-T["should send a reply made in the thread view with the review, next to a store draft"] = function()
+T["should send a reply made in the thread view with the review, next to a line draft in the same review file"] = function()
   local pr = pr_open("thread-reply")
   local first = review_new(pr)
   draft(first, { body = "a thread to answer", anchor = { path = "live.txt", side = "RIGHT", line = 6 } })
@@ -294,12 +293,11 @@ T["should send a reply made in the thread view with the review, next to a store 
   core_storage.roots_set(root .. "/data", root .. "/cache")
   local ok, err = pcall(function()
     local session = { repo = { slug = REPO }, number = pr.number, pr_oid = pr.head_oid, base = pr.base, head = pr.head }
+    local drafts = require("fathom.drafts")
+    assert(drafts.draft_add({ path = "live.txt", line = 9, type = "note", body = "a new thread beside it" }, drafts.target_of(session)))
     assert(thread_view.reply_add(session, here[1].thread.id, "a reply from the thread view"))
-    local saved = assert(core_review.review_load_pr(REPO, pr.number))
-    -- The finish screen combines it with the comment store's drafts.
-    local review = finish.review_from_comments(session, {
-      { id = "c1", file = "live.txt", line = 9, type = "note", text = "a new thread beside it" },
-    }, saved)
+    -- The finish screen reads both from the review file.
+    local review = assert(core_review.review_load_pr(REPO, pr.number))
     local plan = assert(core_review.review_submit_plan(review, pr.diff))
     eq({ #plan.threads, #plan.replies }, { 1, 1 })
     local submit_err, result = submit(pr, plan)
