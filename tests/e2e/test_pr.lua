@@ -131,7 +131,8 @@ local STUBS = [[
     table.insert(_G.prompts, opts.prompt or "")
     local want = table.remove(_G.answers, 1)
     for _, item in ipairs(items) do
-      if item == want or (type(item) == "table" and item.number == want) then
+      local label = type(item) == "table" and type(item.label) == "string" and item.label or nil
+      if item == want or (type(item) == "table" and item.number == want) or (label and type(want) == "string" and label:find(want, 1, true) == 1) then
         return cb(item)
       end
     end
@@ -1337,6 +1338,34 @@ T["finish"]["should open a draft in the diff with o"] = function()
   E.wait_for([[require("fathom.ui.finish")._current() == nil and vim.api.nvim_win_get_cursor(0)[1] == 3]], "the draft in the diff")
   eq(child.lua_get(IN_REVIEW), true)
   eq(child.lua_get([[vim.api.nvim_get_current_win() == select(2, require("codediff.ui.lifecycle").get_windows(vim.api.nvim_get_current_tabpage()))]]), true)
+end
+
+T["finish"]["should keep a draft deleted with D in the archive and bring it back with :Fathom restore"] = function()
+  start()
+  open_review()
+  child.lua([[require("fathom.store").add("a.txt", 1, "issue", "Two is wrong")]])
+  child.lua([[require("fathom.store").add("a.txt", 3, "note", "keep")]])
+  finish_screen()
+  child.type_keys("D")
+  expect_no_match(finish_text(), "Two is wrong", true)
+  expect_match(notes(), "Deleted the issue a.txt:1; :Fathom restore brings it back", true)
+  eq(child.lua_get([[#require("fathom.store").get_all()]]), 1)
+  -- Its copy of the review would overwrite the draft brought back.
+  child.cmd("Fathom restore")
+  expect_match(notes(), "Close the finish screen (Esc) first, then :Fathom restore", true)
+  child.type_keys("<Esc>")
+  E.wait_for([[require("fathom.ui.finish")._current() == nil]], "the finish screen to close")
+  answers("issue a.txt:1 - Two is wrong (deleted ")
+  child.cmd("Fathom restore")
+  E.wait_for([[table.concat(_G.notes, "\n"):find("Restored issue a.txt:1", 1, true) ~= nil]], "the restore")
+  eq(child.lua_get([[require("fathom.pr").restore_items(require("fathom.pr").session.repo.slug, 7)]]), {})
+  finish_screen()
+  expect_match(finish_text(), "Two is wrong", true)
+  expect_match(finish_text(), "keep", true)
+  child.type_keys("<Esc>")
+  E.wait_for([[require("fathom.ui.finish")._current() == nil]], "the finish screen to close")
+  child.cmd("Fathom restore")
+  expect_match(notes(), "Nothing archived for #7", true)
 end
 
 T["finish"]["should treat closing the review tab another way as a pause"] = function()

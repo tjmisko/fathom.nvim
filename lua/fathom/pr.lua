@@ -1887,6 +1887,88 @@ function M.draft_move(range)
   notify(string.format("Moved the draft to %s:%d", file, first))
 end
 
+---@class FathomPrArchiveItem
+---@field path string the archived file
+---@field label string what the picker shows
+
+---The archived drafts and reviews of PR `number`, newest first, labelled for
+---a picker: "issue a.txt:4 - first line (deleted 2026-12-11 09:00)" for a
+---draft D deleted, "review, 3 drafts (archived …)" for a whole review.
+---Files that cannot be read are left out.
+---@param slug string owner/name
+---@param number integer
+---@return FathomPrArchiveItem[]
+function M.restore_items(slug, number)
+  local core_review = require("fathom.core.review")
+  local items = {}
+  for _, path in ipairs(core_review.review_archive_list(slug)) do
+    local name = vim.fs.basename(path)
+    if name:find("pr-" .. number .. "-", 1, true) == 1 then
+      local archived = core_review.review_archive_read(path)
+      if archived then
+        local when = os.date("%Y-%m-%d %H:%M", archived.updated or 0)
+        local label
+        if archived.archived_draft and archived.drafts[1] then
+          local draft = archived.drafts[1]
+          local anchor = draft.anchor
+          local where = "reply"
+          if anchor then
+            local old = anchor.side == "LEFT" and "~" or ""
+            where = anchor.line and string.format("%s:%s%d", anchor.path, old, anchor.line) or anchor.path
+          end
+          local first = vim.trim(draft.body):match("^[^\n]*") or ""
+          label = string.format("%s %s - %s (deleted %s)", draft.type, where, first, when)
+        else
+          local count = #archived.drafts
+          label = string.format("review, %d draft%s (archived %s)", count, count == 1 and "" or "s", when)
+        end
+        table.insert(items, { path = path, label = label })
+      end
+    end
+  end
+  return items
+end
+
+---:Fathom restore: pick a draft D deleted, or a review x archived, of the PR
+---under review and bring it back. A draft joins the live review; a whole
+---review comes back only when there is no live one. Not while the finish
+---screen is open: its copy of the review would overwrite the restored draft.
+function M.restore()
+  local session = M.session
+  if not session then
+    notify("Open the PR's review first, then :Fathom restore", vim.log.levels.WARN)
+    return
+  end
+  if require("fathom.ui.finish")._current() then
+    notify("Close the finish screen (Esc) first, then :Fathom restore", vim.log.levels.WARN)
+    return
+  end
+  local items = M.restore_items(session.repo.slug, session.number)
+  if #items == 0 then
+    notify(string.format("Nothing archived for #%d", session.number))
+    return
+  end
+  vim.ui.select(items, {
+    prompt = string.format("Restore into #%d", session.number),
+    format_item = function(item)
+      return item.label
+    end,
+  }, function(choice)
+    if not choice or M.session ~= session then
+      return
+    end
+    local restored, err = require("fathom.core.review").review_restore(choice.path)
+    if not restored then
+      notify("Could not restore it: " .. tostring(err), vim.log.levels.WARN)
+      return
+    end
+    pcall(function()
+      require("fathom.marks").refresh()
+    end)
+    notify("Restored " .. choice.label)
+  end)
+end
+
 local resetting = false
 
 ---:Fathom view reset: put back the two diff panes and the file panel, in a

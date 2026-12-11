@@ -411,6 +411,41 @@ T["moved_message"]["should name the new commit when the count is unknown"] = fun
   expect_match(pr.moved_message(7, { oid = NEW, rewritten = false }, PINNED, nil), "^#7 moved to f6e5d4c;")
 end
 
+T["restore_items"] = MiniTest.new_set()
+
+T["restore_items"]["should label this pr's deleted drafts and archived reviews, newest first"] = function()
+  local core_storage = require("fathom.core.storage")
+  local core_review = require("fathom.core.review")
+  local root = vim.fn.tempname()
+  core_storage.roots_set(root .. "/data", root .. "/cache")
+  local ok, err = pcall(function()
+    local stamp = os.time({ year = 2026, month = 12, day = 11, hour = 9, min = 30, sec = 0 })
+    local review = assert(core_review.review_new({ repo = "o/r", pr = 1, commit = "A" }, stamp))
+    local draft = assert(core_review.review_draft_add(review, { type = "issue", body = "Wrong here\nmore", anchor = { path = "a.lua", side = "LEFT", line = 4 } }))
+    local reply = assert(core_review.review_draft_add(review, { body = "agreed", reply_to = "PRRT_1" }))
+    assert(core_review.review_draft_archive(review, draft, stamp))
+    assert(core_review.review_draft_archive(review, reply, stamp + 60))
+    review.updated = stamp - 60
+    assert(core_review.review_archive(review, stamp - 60))
+    -- Another PR whose number starts the same, and a damaged file: left out.
+    assert(core_review.review_archive(assert(core_review.review_new({ repo = "o/r", pr = 18, commit = "A" })), stamp))
+    vim.fn.writefile({ "{" }, core_storage.archive_dir("o/r") .. "/pr-1-draft-20261211-100000.json")
+    local labels = vim.tbl_map(function(item) return item.label end, pr.restore_items("o/r", 1))
+    eq(labels, {
+      "note reply - agreed (deleted " .. os.date("%Y-%m-%d %H:%M", stamp + 60) .. ")",
+      "issue a.lua:~4 - Wrong here (deleted " .. os.date("%Y-%m-%d %H:%M", stamp) .. ")",
+      "review, 2 drafts (archived " .. os.date("%Y-%m-%d %H:%M", stamp - 60) .. ")",
+    })
+    eq(pr.restore_items("o/r", 2), {})
+    eq(pr.restore_items("bad", 1), {})
+  end)
+  core_storage.roots_set(nil, nil)
+  vim.fn.delete(root, "rf")
+  if not ok then
+    error(err, 0)
+  end
+end
+
 T["forward"] = MiniTest.new_set()
 
 T["forward"]["should refuse outside a review and with an unknown option"] = function()

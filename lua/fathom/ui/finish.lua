@@ -527,7 +527,26 @@ function M.state_draft_body_move(state, id)
   return draft
 end
 
+---Why D cannot delete the draft now; nil when it can. Asked before the draft
+---is archived, so a refused delete leaves no archive behind.
+---@param state fathom.FinishState
+---@param id string
+---@return string|nil
+function M.state_draft_delete_blocker(state, id)
+  if state.sending then
+    return "sending"
+  end
+  if not core_review.review_draft_find(state.review, id) then
+    return "no draft " .. tostring(id)
+  end
+  if state.review.submission then
+    return "the review is being submitted; drafts are frozen"
+  end
+  return nil
+end
+
 ---Delete a draft (D). Refused while sending or while a submit is recorded.
+---The caller archives it first (core_review.review_draft_archive).
 ---@param state fathom.FinishState
 ---@param id string
 ---@return fathom.Draft|nil draft the deleted draft
@@ -1829,8 +1848,23 @@ local function keys_setup(screen)
     if not draft then
       return
     end
+    local blocked = M.state_draft_delete_blocker(state, draft.id)
+    if blocked then
+      notify("Could not delete the draft: " .. blocked, vim.log.levels.WARN)
+      return
+    end
+    -- Into the archive first: D never deletes for good.
+    local archived, archive_err = nil, "the review cannot be saved (no owner/name repo or commit)"
+    if screen.persistable then
+      archived, archive_err = core_review.review_draft_archive(state.review, draft)
+    end
+    if not archived then
+      notify("Could not archive the draft, so it stays: " .. tostring(archive_err), vim.log.levels.WARN)
+      return
+    end
     local deleted, err = M.state_draft_delete(state, draft.id)
     if not deleted then
+      vim.fn.delete(archived)
       notify("Could not delete the draft: " .. tostring(err), vim.log.levels.WARN)
       return
     end
@@ -1838,6 +1872,7 @@ local function keys_setup(screen)
       require("fathom.store").delete(deleted.store_id)
     end
     review_save(screen)
+    notify(string.format("Deleted the %s; :Fathom restore brings it back", draft_describe(deleted)))
     draw(screen)
   end)
   map("I", function()

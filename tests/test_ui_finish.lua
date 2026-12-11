@@ -340,6 +340,22 @@ T["submit decisions"]["should delete a draft only when nothing is being submitte
   eq(select(2, finish.state_draft_delete(state, "d1")), "sending")
 end
 
+T["submit decisions"]["should say why D cannot delete before anything is archived"] = function()
+  local state = state_with({ drafts = 1 })
+  eq(finish.state_draft_delete_blocker(state, "d1"), nil)
+  eq(finish.state_draft_delete_blocker(state, "d9"), "no draft d9")
+  eq(finish.state_draft_delete_blocker(state, nil), "no draft nil")
+  interrupted(state)
+  expect_match(finish.state_draft_delete_blocker(state, "d1"), "frozen")
+  state.review.submission = nil
+  assert(finish.state_send_begin(state))
+  eq(finish.state_draft_delete_blocker(state, "d1"), "sending")
+  -- Whatever the blocker allows, the delete allows.
+  state.sending = nil
+  eq(finish.state_draft_delete_blocker(state, "d1"), nil)
+  assert(finish.state_draft_delete(state, "d1"))
+end
+
 T["outdated"] = MiniTest.new_set()
 
 local function outdated_state(opts)

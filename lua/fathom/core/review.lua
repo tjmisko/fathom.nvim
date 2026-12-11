@@ -907,6 +907,23 @@ function M.review_save(review)
   return storage.json_write(path, review, M.VERSION)
 end
 
+---A free archive path for `stem` at `now`: "<stem>-<stamp>.json", with a
+---counter when one was written in the same second.
+---@param dir string
+---@param stem string
+---@param now integer|nil
+---@return string
+local function archive_target(dir, stem, now)
+  local stamp = os.date("%Y%m%d-%H%M%S", time_now(now))
+  local target = string.format("%s/%s-%s.json", dir, stem, stamp)
+  local suffix = 1
+  while storage.file_exists(target) do
+    target = string.format("%s/%s-%s-%d.json", dir, stem, stamp, suffix)
+    suffix = suffix + 1
+  end
+  return target
+end
+
 ---Move a review into the archive (x on the finish screen, or after a
 ---submit): written under archive/ with a timestamp, then the live file is
 ---removed.
@@ -924,14 +941,7 @@ function M.review_archive(review, now)
     return nil, path_err
   end
   local dir = storage.archive_dir(review.repo)
-  local stem = vim.fn.fnamemodify(live_path, ":t:r")
-  local stamp = os.date("%Y%m%d-%H%M%S", time_now(now))
-  local target = string.format("%s/%s-%s.json", dir, stem, stamp)
-  local suffix = 1
-  while storage.file_exists(target) do
-    target = string.format("%s/%s-%s-%d.json", dir, stem, stamp, suffix)
-    suffix = suffix + 1
-  end
+  local target = archive_target(dir, vim.fn.fnamemodify(live_path, ":t:r"), now)
   local written, write_err = storage.json_write(target, review, M.VERSION)
   if not written then
     return nil, write_err
@@ -941,6 +951,71 @@ function M.review_archive(review, now)
     return nil, delete_err
   end
   return target
+end
+
+---Put one draft deleted from a review (D on the finish screen) in the
+---archive, so :Fathom restore can bring it back: a review file under
+---archive/, "<stem>-draft-<stamp>.json", that holds only this draft and is
+---marked `archived_draft`. The copy drops any link to the comment store.
+---@param review fathom.Review the review the draft is deleted from
+---@param draft fathom.Draft
+---@param now integer|nil
+---@return string|nil archived path
+---@return string|nil err
+function M.review_draft_archive(review, draft, now)
+  if type(review) ~= "table" then
+    return nil, "no review"
+  end
+  if type(draft) ~= "table" then
+    return nil, "no draft"
+  end
+  local copy = vim.deepcopy(draft)
+  copy.source, copy.store_id = nil, nil
+  local time = time_now(now)
+  local archived = {
+    kind = review.kind,
+    repo = review.repo,
+    pr = review.pr,
+    branch = review.branch,
+    commit = review.commit,
+    base = review.base,
+    head = review.head,
+    body = "",
+    decision = "comment",
+    drafts = { copy },
+    draft_id_next = 1,
+    created = time,
+    updated = time,
+    archived_draft = true,
+  }
+  local ok, invalid = M.review_validate(archived)
+  if not ok then
+    return nil, invalid
+  end
+  local live_path, path_err = M.review_path(archived)
+  if not live_path then
+    return nil, path_err
+  end
+  local dir = storage.archive_dir(review.repo)
+  local target = archive_target(dir, vim.fn.fnamemodify(live_path, ":t:r") .. "-draft", time)
+  local written, write_err = storage.json_write(target, archived, M.VERSION)
+  if not written then
+    return nil, write_err
+  end
+  return target
+end
+
+---Read an archived review file (whole, or one deleted draft when
+---`archived_draft` is set) without restoring it.
+---@param archived_path string
+---@return (fathom.Review|{ archived_draft: boolean|nil })|nil
+---@return string|nil err
+function M.review_archive_read(archived_path)
+  local archived, err = review_read(archived_path)
+  if not archived then
+    return nil, err or ("no archived review at " .. tostring(archived_path))
+  end
+  return archived
 end
 
 ---Archived review files for a repo, newest first.
@@ -963,15 +1038,55 @@ function M.review_archive_list(repo)
   return paths
 end
 
+---Add a draft that was deleted back to a review, under a new id (the old one
+---may be taken), marked updated now. Refused while the drafts are frozen.
+---@param review fathom.Review
+---@param draft fathom.Draft
+---@param now integer|nil
+---@return fathom.Draft|nil the draft as added
+---@return string|nil err
+function M.review_draft_restore(review, draft, now)
+  local mutable, mutable_err = review_mutable(review)
+  if not mutable then
+    return nil, mutable_err
+  end
+  if type(draft) ~= "table" or not M.DRAFT_TYPES[draft.type] or type(draft.body) ~= "string" then
+    return nil, "not a draft"
+  end
+  if draft.anchor == nil and not string_nonempty(draft.reply_to) then
+    return nil, "the draft has no anchor"
+  end
+  if draft.anchor ~= nil then
+    local ok, err = M.anchor_validate(draft.anchor)
+    if not ok then
+      return nil, err
+    end
+  end
+  local copy = vim.deepcopy(draft)
+  copy.source, copy.store_id = nil, nil
+  copy.id = "d" .. review.draft_id_next
+  local time = time_now(now)
+  copy.updated = time
+  review.draft_id_next = review.draft_id_next + 1
+  table.insert(review.drafts, copy)
+  review.updated = time
+  return copy
+end
+
 ---Bring an archived review back as the live one (:Fathom restore). Refused
 ---when a live review already exists for the same PR or branch, so restoring
 ---never overwrites drafts. The submission record comes back with it (rule 5):
 ---a submitted review stays frozen and cannot be sent again, and an
 ---interrupted one is still checked against GitHub before it is resent.
+---A deleted draft (`archived_draft`) instead joins the live review, keeping
+---its body and decision, or becomes the live review when there is none; it
+---is refused while the live review's drafts are frozen. A draft anchored to
+---a commit the review has moved past comes back outdated.
 ---@param archived_path string
----@return fathom.Review|nil
+---@param now integer|nil
+---@return fathom.Review|nil the live review
 ---@return string|nil err
-function M.review_restore(archived_path)
+function M.review_restore(archived_path, now)
   local review, err = review_read(archived_path)
   if not review then
     return nil, err or ("no archived review at " .. tostring(archived_path))
@@ -979,6 +1094,28 @@ function M.review_restore(archived_path)
   local live_path, path_err = M.review_path(review)
   if not live_path then
     return nil, path_err
+  end
+  if review.archived_draft then
+    review.archived_draft = nil
+    local live, live_err = review_read(live_path)
+    if live_err then
+      return nil, live_err
+    end
+    if live then
+      for _, draft in ipairs(review.drafts) do
+        local restored, restore_err = M.review_draft_restore(live, draft, now)
+        if not restored then
+          return nil, restore_err
+        end
+      end
+      review = live
+    end
+    local written, write_err = storage.json_write(live_path, review, M.VERSION)
+    if not written then
+      return nil, write_err
+    end
+    storage.file_delete(archived_path)
+    return review
   end
   if storage.file_exists(live_path) then
     return nil, "a review is already open for this; finish or archive it first"
