@@ -824,21 +824,6 @@ function M.preview()
   preview_open(markdown, "vsplit")
 end
 
-function M.to_sidekick()
-  local ok, sidekick_cli = pcall(require, "sidekick.cli")
-  if not ok then
-    notify("sidekick.nvim not installed", vim.log.levels.ERROR)
-    return
-  end
-  local markdown, review = M.export_markdown()
-  if not markdown or not review then
-    notify("No comments to send", vim.log.levels.WARN)
-    return
-  end
-  sidekick_cli.send({ msg = markdown })
-  notify(string.format("Sent %d comment(s) to sidekick", #review.drafts))
-end
-
 ---Archive the current review whole (:Fathom clear): nothing is deleted for
 ---good; :Fathom restore brings it back.
 ---@return string|nil archived path; nil when there was nothing to archive

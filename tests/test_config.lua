@@ -27,6 +27,11 @@ T["should open threads with <leader>vt and show signs, not virtual text, when no
   eq(config.get().ui, { virtual_text = false })
 end
 
+T["should have no sidekick key when not configured"] = function()
+  config.setup({})
+  eq(config.get().keymaps.send_sidekick, nil)
+end
+
 T["should turn virtual text on and keep the other defaults when ui.virtual_text is set"] = function()
   config.setup({ ui = { virtual_text = true }, keymaps = { thread_open = false } })
   eq(config.get().ui.virtual_text, true)

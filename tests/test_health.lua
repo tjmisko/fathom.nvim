@@ -59,6 +59,10 @@ T["mentions the on_export callback when configured"] = function()
   expect_match(run_check(), "on_export callback configured")
 end
 
+T["should not mention sidekick.nvim when the check runs"] = function()
+  eq(run_check():find("sidekick", 1, true), nil)
+end
+
 T["registers with :checkhealth"] = function()
   vim.cmd("checkhealth fathom")
   -- rendering is async on newer Neovim; give it a moment

@@ -121,12 +121,6 @@ function M.check()
   if type(export_cfg.on_export) == "function" then
     info("export.on_export callback configured")
   end
-
-  if pcall(require, "sidekick.cli") then
-    ok("sidekick.nvim (optional)")
-  else
-    info("sidekick.nvim not installed (optional, for :Fathom sidekick)")
-  end
 end
 
 return M

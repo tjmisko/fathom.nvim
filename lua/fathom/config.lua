@@ -34,7 +34,6 @@ local M = {}
 ---@field prev_comment string|false
 ---@field list_comments string|false
 ---@field export_clipboard string|false
----@field send_sidekick string|false
 ---@field clear_comments string|false
 ---@field close string|false
 ---@field toggle_readonly string|false
@@ -105,7 +104,6 @@ M.defaults = {
     -- Common actions
     list_comments = "c",
     export_clipboard = "C",
-    send_sidekick = "S",
     clear_comments = "<C-r>",
     close = "q",
     toggle_readonly = "R",

@@ -31,7 +31,6 @@ local subcommands = {
   close = { fn = function() require("fathom").close() end, desc = "Finish the review on the finish screen" },
   export = { fn = function() require("fathom").export() end, desc = "Copy the drafts to the clipboard" },
   preview = { fn = function() require("fathom").preview() end, desc = "Preview exported markdown" },
-  sidekick = { fn = function() require("fathom.drafts").to_sidekick() end, desc = "Send comments to sidekick.nvim" },
   clear = { fn = function() require("fathom").clear() end, desc = "Archive all comments (:Fathom restore brings them back)" },
   list = { fn = function() require("fathom.drafts").list() end, desc = "List all comments" },
   toggle = { fn = function() require("fathom").toggle_readonly() end, desc = "Toggle readonly/edit mode" },
