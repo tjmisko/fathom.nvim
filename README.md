@@ -19,6 +19,12 @@ fathom.nvim started as a fork of [review.nvim](https://github.com/georgeguimarae
 
 GitHub is never on the path to seeing something: a pull request you opened before draws from its cache at once, and the refresh happens in the background.
 
+## Fix it where you see it
+
+fathom is for reading work you did not write, mostly an agent's. When you see something wrong, fix it right there: the right side of the diff is the real file, so edit it and `:w`. Editing is part of reviewing. Nobody labored over the code, so fixing it on the spot is usually quicker than a comment and another round; leave comments for what the agent or a person should do or learn.
+
+fathom never takes over Vim's own keys. In the diff, `i` inserts, `d` deletes and `q` records a macro, as in any buffer; review actions are under `<leader>v`. Single-key shortcuts appear only in fathom's own windows, such as the finish screen.
+
 ## Requirements
 
 - Neovim >= 0.10
