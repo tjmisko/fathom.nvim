@@ -65,7 +65,7 @@ rename).
 | What | Where |
 |---|---|
 | Reviews | `~/.local/share/nvim/fathom/<repo>/pr-<n>.json`, `…/local-<branch>.json` |
-| Archived (x on the finish screen) | `…/<repo>/archive/` (`:Fathom restore`) |
+| Archived (x on the finish screen; D for one draft) | `…/<repo>/archive/` (`:Fathom restore`) |
 | Cache | `~/.cache/fathom/<repo>/pr-<n>.json` |
 | Worktrees | wherever `pr.worktree_cmd` puts them; kept after a review |
 
@@ -98,10 +98,16 @@ commit you read.
   drafts are carried through the diff between the two merge bases when the
   base moved. The worktree fast-forwards to the new head and the diff
   reopens there.
-- It is refused while the worktree has uncommitted changes, is not on the
-  review's commit, or a submit is recorded. A head that no longer contains
-  the review's commit (rewritten) is announced as such and needs
-  `:Fathom forward force` (`git reset --keep`).
+- It is refused while the worktree has uncommitted changes (moving would
+  carry them onto a commit they were not made on; the message says so and
+  asks to commit or stash them), is not on the review's commit, or a submit
+  is recorded.
+- A head that no longer contains the review's commit (force-pushed) is
+  announced as rewritten. When the worktree has no commits of its own (its
+  HEAD is a PR head the review saw), plain `:Fathom forward` follows it with
+  `git reset --keep`, which is safe then. `:Fathom forward force` is needed
+  only when the worktree has commits of its own, which the reset takes off
+  its branch. The notice and the refusal name the command that applies.
 
 ## Writing to GitHub
 
@@ -165,6 +171,15 @@ How it is done (step 4):
 Post at once. They show in the conversation immediately with "posting", then
 settle; a failure keeps the text, and `c` reopens it.
 
+- A PR comment that posts is also written into the cached snapshot's
+  timeline, so it shows after the review is closed and before the next pull.
+  A pull replaces the snapshot whole, as always.
+- An issue made from a draft (`I` on the finish screen) links its lines at
+  the review's commit. When that commit is not on GitHub (unpushed), the link
+  points at the PR head instead: the draft's line carried there, or the file
+  when the line cannot be carried (the PR when the file is not there). The
+  body ends with "From the review of #N", linking the PR.
+
 ## Sending to the agent
 
 `:Fathom` remembers the buffer it was called from. "Agent prompt" is offered,
@@ -211,6 +226,12 @@ scrolling list.
   and `:Fathom move` (`<leader>vm`) puts it on the cursor line, `b` moves it
   into the review body, `D` deletes it. The agent prompt and the clipboard
   still take it, marked "(outdated)".
+- `D` (any draft) does not delete for good: the draft goes to the archive,
+  and `:Fathom restore` brings it back into the live review (an archived
+  whole review comes back only when there is no live one). The restore runs
+  in the PR's review with the finish screen closed, and lists that PR's
+  archive; a draft whose commit the review has moved past comes back
+  outdated.
 
 Defaults:
 
@@ -244,7 +265,9 @@ full height), same two-window frame.
   under the line (prototype: `proto/thread.lua`): the thread's state in the
   title, comments separated by a dashed rule, your draft labelled "draft,
   sent with the review", resolved threads dimmed. Keys inside: `r` replies (a
-  reply draft, sent with the review), `e` edits your draft, `q` closes. While
+  reply draft, sent with the review; on a thread that already has your reply
+  draft, `r` edits that draft instead of adding a second), `e` edits your
+  draft, `q` closes. While
   it is open, `]n`/`[n` move it to the next or previous thread. Near the
   bottom of the window it opens above the line instead.
 
