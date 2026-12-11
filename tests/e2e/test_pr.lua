@@ -1052,6 +1052,43 @@ T["finish"]["should hide the agent prompt for a markdown file when no agent is d
   expect_no_match(finish_text(), "Agent prompt")
 end
 
+T["finish"]["should say the review has unpushed commits and which drafts move to the body"] = function()
+  edit_agent()
+  E.git(agent, "commit", "-q", "-am", "unpushed")
+  local pr_head = vim.trim(E.git(origin, "rev-parse", "feature")):sub(1, 7)
+  start()
+  open_review()
+  child.lua([[require("fathom.store").add("a.txt", 1, "note", "on a pushed line")]])
+  child.lua([[require("fathom.store").add("a.txt", 4, "issue", "on the unpushed line")]])
+  finish_screen()
+  finish_wait_text("1 unpushed", "the unpushed count")
+  local text = finish_text()
+  expect_match(text, "Comment on GitHub at " .. pr_head .. " (1 draft moves to the body)", true)
+  expect_match(text, "unpushed → body  4", true)
+  expect_no_match(text, "body  1", true)
+  -- Off GitHub, nothing moves; the header still says so.
+  child.type_keys("g", "y")
+  expect_no_match(finish_text(), "→ body", true)
+  expect_match(finish_text(), "1 unpushed", true)
+  child.type_keys("g")
+  child.type_keys("<CR>")
+  E.wait_for(NO_SESSION, "the review to end")
+  local body = table.concat(vim.fn.readfile(T_DIR .. "/review.body"), "\n")
+  expect_match(body, "`a.txt:1` - on a pushed line", true)
+  expect_match(body, "`a.txt:4` - on the unpushed line", true)
+  expect_match(child.fn.getreg("+"), "`a.txt:4` - on the unpushed line", true)
+end
+
+T["finish"]["should not mention unpushed commits when the review's commit is on GitHub"] = function()
+  start()
+  open_review()
+  child.lua([[require("fathom.store").add("a.txt", 1, "note", "hi")]])
+  finish_screen()
+  vim.uv.sleep(300)
+  expect_no_match(finish_text(), "unpushed", true)
+  expect_match(finish_text(), "⏎  Comment on GitHub\n", true)
+end
+
 T["finish"]["should toggle destinations and expand drafts with their code"] = function()
   start()
   open_review()

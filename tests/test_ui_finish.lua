@@ -428,4 +428,122 @@ T["render"]["should keep every line within the width when paths and titles are l
   end
 end
 
+T["unpushed"] = MiniTest.new_set()
+
+-- Drafts 1..n on a.lua; the ones listed in `to_body` have lines only in the
+-- unpushed commits, the rest move up two lines on the PR head.
+local function unpushed_state(opts)
+  local state = state_with({ drafts = opts.drafts or 2, has_prompt = opts.has_prompt, agent = opts.agent })
+  local plan = { commit = "e4f5a6b7c8d9", placements = {}, by_id = {}, body_count = 0 }
+  for _, draft in ipairs(state.review.drafts) do
+    local placement
+    if vim.tbl_contains(opts.to_body or {}, draft.id) then
+      placement = { id = draft.id, kind = "body", reason = "a.lua changed" }
+      plan.body_count = plan.body_count + 1
+    else
+      local carried = vim.deepcopy(draft.anchor)
+      carried.commit, carried.line = plan.commit, draft.anchor.line + 2
+      placement = { id = draft.id, kind = "carried", anchor = carried }
+    end
+    table.insert(plan.placements, placement)
+    plan.by_id[draft.id] = placement
+  end
+  assert(finish.state_unpushed_set(state, { count = opts.count or 1, plan = plan }))
+  return state
+end
+
+T["unpushed"]["should show N unpushed next to the commit in the header"] = function()
+  local state = unpushed_state({ count = 2 })
+  local line = finish.render_header(state, INFO, 84).lines[2]
+  expect_match(line, "o/r  a1b2c3d  2 unpushed ← feat/bg", true)
+  expect_match(line, "2 comments$")
+end
+
+T["unpushed"]["should name the commit it submits against and how many drafts move to the body"] = function()
+  local state = unpushed_state({ drafts = 3, to_body = { "d1", "d3" } })
+  eq(finish.state_sentence(state), "Comment on GitHub at e4f5a6b (2 drafts move to the body)")
+  local send_line = finish.render_header(state, INFO, 84).lines[5]
+  expect_match(send_line, "Comment on GitHub at e4f5a6b (2 drafts move to the body)", true)
+  eq(finish.state_verb(state, "github", true), "commented on GitHub at e4f5a6b")
+end
+
+T["unpushed"]["should say one draft moves in the singular"] = function()
+  local state = unpushed_state({ drafts = 2, to_body = { "d2" } })
+  eq(finish.state_sentence(state), "Comment on GitHub at e4f5a6b (1 draft moves to the body)")
+end
+
+T["unpushed"]["should name only the commit when every draft is carried"] = function()
+  local state = unpushed_state({ drafts = 2 })
+  eq(finish.state_sentence(state), "Comment on GitHub at e4f5a6b")
+end
+
+T["unpushed"]["should mark the drafts that move to the body in the list"] = function()
+  local state = unpushed_state({ drafts = 2, to_body = { "d2" } })
+  state.expanded = {}
+  local list = finish.render_list(state, 84)
+  expect_no_match(list.lines[list.items[1] + 1], "body", true)
+  expect_match(list.lines[list.items[2] + 1], "unpushed → body  2$")
+end
+
+T["unpushed"]["should not mention the body when GitHub is off"] = function()
+  local state = unpushed_state({ drafts = 2, to_body = { "d2" }, has_prompt = true, agent = "pi" })
+  eq(state.send.github, false)
+  eq(finish.state_sentence(state), "Send to pi")
+  eq(finish.state_body_count(state), 0)
+  state.expanded = {}
+  local list = finish.render_list(state, 84)
+  expect_no_match(table.concat(list.lines, "\n"), "body  2", true)
+  -- The header still says the commits are unpushed.
+  expect_match(finish.render_header(state, INFO, 84).lines[2], "1 unpushed", true)
+end
+
+T["unpushed"]["should give GitHub carried anchors and keep the original ones for the prompt and clipboard"] = function()
+  local state = unpushed_state({ drafts = 2, to_body = { "d2" } })
+  local github_review = finish.state_github_review(state)
+  eq(github_review.commit, "e4f5a6b7c8d9")
+  eq(github_review.drafts[1].anchor, { commit = "e4f5a6b7c8d9", path = "a.lua", side = "RIGHT", line = 3 })
+  eq(github_review.drafts[2].anchor.line, 2)
+  -- The review itself is untouched.
+  eq(state.review.drafts[1].anchor.line, 1)
+  eq(state.review.commit, "A")
+end
+
+T["unpushed"]["should give GitHub the review as is when nothing is unpushed"] = function()
+  local state = state_with({ drafts = 1 })
+  eq(finish.state_github_review(state), state.review)
+  eq(finish.state_sentence(state), "Comment on GitHub")
+  expect_no_match(finish.render_header(state, INFO, 84).lines[2], "unpushed", true)
+end
+
+T["unpushed"]["should clear on nil or a zero count and ignore bad input"] = function()
+  local state = unpushed_state({ drafts = 1 })
+  eq(finish.state_unpushed_set(state, nil), true)
+  eq(state.unpushed, nil)
+  local plan = { commit = "P", placements = {}, by_id = {}, body_count = 0 }
+  finish.state_unpushed_set(state, { count = 0, plan = plan })
+  eq(state.unpushed, nil)
+  finish.state_unpushed_set(state, { count = "2", plan = plan })
+  eq(state.unpushed, nil)
+  finish.state_unpushed_set(state, { count = 2 })
+  eq(state.unpushed, nil)
+end
+
+T["unpushed"]["should not change while sending, so the statuses keep their words"] = function()
+  local state = state_with({ drafts = 1 })
+  assert(finish.state_send_begin(state))
+  eq(finish.state_unpushed_set(state, { count = 1, plan = { commit = "P", placements = {}, by_id = {}, body_count = 0 } }), false)
+  eq(state.unpushed, nil)
+end
+
+T["unpushed"]["should keep every line within the width with the unpushed marks"] = function()
+  local state = unpushed_state({ drafts = 1, to_body = { "d1" }, count = 123 })
+  state.review.drafts[1].anchor.path = string.rep("very/long/directory/", 8) .. "file.lua"
+  local info = vim.tbl_extend("force", INFO, { branch = string.rep("b", 120) })
+  for _, canvas in ipairs({ finish.render_header(state, info, 84), finish.render_list(state, 84) }) do
+    for _, line in ipairs(canvas.lines) do
+      eq(vim.fn.strdisplaywidth(line) <= 84, true)
+    end
+  end
+end
+
 return T

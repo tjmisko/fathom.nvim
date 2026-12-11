@@ -10,6 +10,7 @@ local M = {}
 
 local frame = require("fathom.ui.frame")
 local agent = require("fathom.agent")
+local git = require("fathom.git")
 local core_review = require("fathom.core.review")
 
 M.WIDTH = 84
@@ -20,6 +21,7 @@ local PAD = 2
 local TYPE_COL = 12 -- type column width
 local TEXT_COL = PAD + TYPE_COL -- where paths and draft text start
 local SPINNER = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
+local BODY_MARK = "unpushed → body"
 
 local function notify(msg, level)
   vim.notify(msg, level or vim.log.levels.INFO, { title = "fathom.nvim" })
@@ -70,6 +72,11 @@ M.DESTINATIONS = {
 ---@field sending fathom.FinishSending[]|nil while sending, and after a success
 ---@field failed { verbs: string[], errors: string[] }|nil after a failed send
 ---@field prompt_written boolean the export is in the prompt; quit after the round
+---@field unpushed fathom.FinishUnpushed|nil the review's commit has commits the PR head on GitHub does not
+
+---@class fathom.FinishUnpushed
+---@field count integer commits on the review's commit that the PR head does not have
+---@field plan fathom.UnpushedPlan where each draft goes when submitted against the PR head
 
 ---@param id string
 ---@return fathom.FinishDecision
@@ -121,7 +128,11 @@ end
 function M.state_verb(state, id, done)
   if id == "github" then
     local decision = decision_of(state.review.decision)
-    return done and decision.done or decision.verb
+    local verb = done and decision.done or decision.verb
+    if state.unpushed then
+      return verb .. " at " .. state.unpushed.plan.commit:sub(1, 7)
+    end
+    return verb
   end
   if id == "prompt" then
     local name = state.agent or "the agent"
@@ -180,7 +191,74 @@ function M.state_sentence(state)
   for _, destination in ipairs(M.state_destinations(state)) do
     table.insert(parts, M.state_verb(state, destination.id, false))
   end
-  return M.sentence(parts)
+  local sentence = M.sentence(parts)
+  local moved = M.state_body_count(state)
+  if moved == 0 then
+    return sentence
+  end
+  return sentence .. string.format(" (%d draft%s to the body)", moved, moved == 1 and " moves" or "s move")
+end
+
+---Record what the unpushed-commit check found; nil or a count of 0 clears it.
+---Ignored while sending, so a send's statuses keep the words they started with.
+---@param state fathom.FinishState
+---@param unpushed fathom.FinishUnpushed|nil
+---@return boolean changed
+function M.state_unpushed_set(state, unpushed)
+  if state.sending then
+    return false
+  end
+  if type(unpushed) ~= "table" or type(unpushed.count) ~= "number" or unpushed.count < 1 or type(unpushed.plan) ~= "table" then
+    unpushed = nil
+  end
+  state.unpushed = unpushed
+  return true
+end
+
+---Does the draft go into the review body on GitHub because its lines exist
+---only in unpushed commits? Only while GitHub is a destination.
+---@param state fathom.FinishState
+---@param draft fathom.Draft
+---@return boolean
+function M.state_draft_to_body(state, draft)
+  if not state.unpushed or not state.send.github then
+    return false
+  end
+  local placement = state.unpushed.plan.by_id[draft.id]
+  return placement ~= nil and placement.kind == "body"
+end
+
+---How many drafts move to the review body on GitHub; 0 when GitHub is off.
+---@param state fathom.FinishState
+---@return integer
+function M.state_body_count(state)
+  local count = 0
+  for _, draft in ipairs(state.review.drafts) do
+    if M.state_draft_to_body(state, draft) then
+      count = count + 1
+    end
+  end
+  return count
+end
+
+---The review as GitHub gets it: with unpushed commits, each draft carried to
+---the PR head where it can be; drafts that move to the body keep their
+---original lines. The agent prompt and the clipboard get state.review as is.
+---@param state fathom.FinishState
+---@return fathom.Review
+function M.state_github_review(state)
+  if not state.unpushed then
+    return state.review
+  end
+  local copy = vim.deepcopy(state.review)
+  copy.commit = state.unpushed.plan.commit
+  for _, draft in ipairs(copy.drafts) do
+    local placement = state.unpushed.plan.by_id[draft.id]
+    if placement and placement.kind == "carried" and placement.anchor then
+      draft.anchor = vim.deepcopy(placement.anchor)
+    end
+  end
+  return copy
 end
 
 ---@param state fathom.FinishState
@@ -488,13 +566,15 @@ function M.render_header(state, info, width, frame_count)
   local drafts = #state.review.drafts
   local count = drafts == 1 and "1 comment" or (drafts .. " comments")
   local commit = (info.commit or ""):sub(1, 7)
-  local branch = frame.text_truncate(info.branch or "", math.max(8, inner - frame.text_width(info.repo) - #commit - #count - 8))
-  local left = info.repo .. "  " .. commit .. " ← " .. branch
+  local unpushed = state.unpushed and ("  " .. state.unpushed.count .. " unpushed") or ""
+  local branch = frame.text_truncate(info.branch or "", math.max(8, inner - frame.text_width(info.repo) - #commit - #unpushed - #count - 8))
+  local left = info.repo .. "  " .. commit .. unpushed .. " ← " .. branch
   canvas.line({
     pad,
     { info.repo, "FathomMuted" },
     { "  ", nil },
     { commit, "FathomKey" },
+    { unpushed, "FathomWarn" },
     { " ← ", "FathomFaint" },
     { branch, "FathomMuted" },
     { frame.spaces(inner - frame.text_width(left) - #count), nil },
@@ -592,10 +672,12 @@ function M.render_list(state, width, code_read)
     local selected = i == state.cursor
     bar = { selected and "▌" or " ", "FathomBar" }
     local range = range_text(draft)
+    -- Lines only in unpushed commits: GitHub gets this draft in the body.
+    local moved = M.state_draft_to_body(state, draft) and (BODY_MARK .. "  ") or ""
     local path = draft.anchor and draft.anchor.path or ""
-    path = path_fit(path, math.max(1, width - PAD - TEXT_COL - frame.text_width(range) - 2))
+    path = path_fit(path, math.max(1, width - PAD - TEXT_COL - frame.text_width(range) - frame.text_width(moved) - 2))
     local dir, base = path:match("^(.-)([^/]*)$")
-    local gap = width - PAD - TEXT_COL - frame.text_width(path) - frame.text_width(range)
+    local gap = width - PAD - TEXT_COL - frame.text_width(path) - frame.text_width(moved) - frame.text_width(range)
     local type_group = "FathomType" .. draft.type:sub(1, 1):upper() .. draft.type:sub(2)
     canvas.items[i] = canvas.line({
       bar,
@@ -605,6 +687,7 @@ function M.render_list(state, width, code_read)
       { dir, "FathomMuted" },
       { base, selected and "FathomTitle" or nil },
       { frame.spaces(gap), nil },
+      { moved, "FathomWarn" },
       { range, "FathomMuted" },
     })
 
@@ -829,7 +912,8 @@ local function send(screen)
   end, entries)
   for _, id in ipairs(ids) do
     if id == "github" then
-      require("fathom.finish").github_submit(screen.session, state.review.decision, markdown, function(err)
+      local github_markdown = agent.agent_export(M.state_github_review(state))
+      require("fathom.finish").github_submit(screen.session, state.review.decision, github_markdown, function(err)
         settle(screen, "github", err)
       end)
     elseif id == "prompt" then
@@ -1033,6 +1117,41 @@ local function keys_setup(screen)
   })
 end
 
+---Check, in the background, whether the review's commit has commits the PR
+---head on GitHub (the local <remote>/pr/<n>) does not, and if so plan where
+---each draft goes when submitted against the PR head. Local git only; the
+---screen is drawn already and redraws when the answer lands. Never blocks.
+---@param screen fathom.FinishScreen
+local function unpushed_detect(screen)
+  local session = screen.session
+  local pinned = session.pr_oid
+  if type(pinned) ~= "string" or pinned == "" or not session.worktree or not session.repo.remote then
+    return
+  end
+  local root = session.worktree
+  local pr_ref = session.repo.remote .. "/pr/" .. session.number
+  git.git_run(root, { "rev-list", "--count", pr_ref .. ".." .. pinned }, nil, function(count_err, stdout)
+    local count = tonumber(vim.trim(stdout or ""))
+    if count_err or not count or count < 1 then
+      return
+    end
+    git.rev_parse(root, pr_ref, function(head_err, pr_head)
+      if head_err or not pr_head then
+        return
+      end
+      git.diff_text(root, pinned, pr_head, nil, function(diff_err, diff)
+        if diff_err or current ~= screen then
+          return
+        end
+        local plan = core_review.review_unpushed_plan(screen.state.review, diff, pr_head)
+        if plan and M.state_unpushed_set(screen.state, { count = count, plan = plan }) then
+          draw(screen)
+        end
+      end)
+    end)
+  end)
+end
+
 ---The buffer :Fathom was called from, as a prompt target, when it is
 ---detected as an agent's prompt; nil otherwise (the destination is hidden).
 ---@param session FathomPrSession
@@ -1117,6 +1236,7 @@ function M.open(session)
   current = screen
   keys_setup(screen)
   draw(screen)
+  unpushed_detect(screen)
 end
 
 return M
