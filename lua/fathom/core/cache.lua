@@ -120,6 +120,38 @@ function M.cache_replace(repo, pr_number, snapshot, now)
   return normalized
 end
 
+---Add an entry GitHub has accepted (a PR comment posted from the overview)
+---to the end of the cached snapshot's timeline, so it shows before the next
+---pull. Not a pull: fetched_at stays, and the next pull replaces the
+---snapshot whole as always. An entry whose id is there already is not added
+---again.
+---@param repo string
+---@param pr_number integer
+---@param entry table a timeline entry with a non-empty string `id`
+---@return fathom.Cache|nil the stored snapshot
+---@return string|nil err
+function M.cache_timeline_append(repo, pr_number, entry)
+  if type(entry) ~= "table" or type(entry.id) ~= "string" or entry.id == "" then
+    return nil, "a timeline entry needs an id"
+  end
+  local snapshot, err = M.cache_read(repo, pr_number)
+  if not snapshot then
+    return nil, err or "no cached snapshot"
+  end
+  for _, existing in ipairs(snapshot.timeline) do
+    if type(existing) == "table" and existing.id == entry.id then
+      return snapshot
+    end
+  end
+  table.insert(snapshot.timeline, vim.deepcopy(entry))
+  local path = assert(storage.cache_pr_path(repo, pr_number))
+  local ok, write_err = storage.json_write(path, snapshot, M.VERSION)
+  if not ok then
+    return nil, write_err
+  end
+  return snapshot
+end
+
 ---Seconds since the snapshot was fetched; never negative.
 ---@param snapshot fathom.Cache
 ---@param now integer|nil

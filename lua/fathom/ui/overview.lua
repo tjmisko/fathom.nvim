@@ -609,7 +609,8 @@ end
 ---Post a PR comment: it is in the conversation at once, marked posting, and
 ---settles when GitHub answers. A failure keeps the text for another try;
 ---passing that post as `retry` sends it again in place. Empty text on a
----retry drops the failed comment. `on_settle(post)` runs when GitHub has
+---retry drops the failed comment. A posted comment is also written into the
+---cached snapshot's timeline. `on_settle(post)` runs when GitHub has
 ---answered (on the main loop).
 ---@param session FathomPrSession
 ---@param text string
@@ -646,6 +647,12 @@ function M.comment_submit(session, text, retry, on_settle)
       post.status, post.error = "failed", one_line(err)
     else
       post.status, post.comment = "posted", comment
+      -- Into the cache, so it shows after the review closes and before the
+      -- next pull. Not having a cache to write to is fine.
+      local slug = type(session.repo) == "table" and session.repo.slug or nil
+      if slug and session.number then
+        require("fathom.core.cache").cache_timeline_append(slug, session.number, comment)
+      end
     end
     if on_settle then
       on_settle(post)

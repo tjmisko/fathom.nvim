@@ -168,6 +168,58 @@ T["cache_read"]["should keep caches for different prs and repos apart"] = functi
   eq(cache.cache_read("o/other", 1).head_oid, "three")
 end
 
+T["cache_timeline_append"] = MiniTest.new_set()
+
+local POSTED = { kind = "comment", id = "IC_new", body = "Looks right.", created_at = "2026-12-10T12:00:00Z", author = "me", url = "u" }
+
+T["cache_timeline_append"]["should add a posted comment to the end of the timeline, keeping fetched_at"] = function()
+  assert(cache.cache_replace("o/r", 18, snapshot(), 1234))
+  local stored = assert(cache.cache_timeline_append("o/r", 18, POSTED))
+  eq(#stored.timeline, 2)
+  eq(stored.timeline[2], POSTED)
+  local read = assert(cache.cache_read("o/r", 18))
+  eq(read.fetched_at, 1234)
+  eq(read.timeline[2], POSTED)
+  eq(read.title, "Add the thing")
+end
+
+T["cache_timeline_append"]["should not add the same entry twice"] = function()
+  assert(cache.cache_replace("o/r", 18, snapshot(), 1234))
+  assert(cache.cache_timeline_append("o/r", 18, POSTED))
+  assert(cache.cache_timeline_append("o/r", 18, vim.tbl_extend("force", POSTED, { body = "changed" })))
+  local read = assert(cache.cache_read("o/r", 18))
+  eq(#read.timeline, 2)
+  eq(read.timeline[2].body, "Looks right.")
+end
+
+T["cache_timeline_append"]["should be replaced by the next pull like the rest of the snapshot"] = function()
+  assert(cache.cache_replace("o/r", 18, snapshot(), 1234))
+  assert(cache.cache_timeline_append("o/r", 18, POSTED))
+  assert(cache.cache_replace("o/r", 18, snapshot(), 2000))
+  eq(#assert(cache.cache_read("o/r", 18)).timeline, 1)
+end
+
+T["cache_timeline_append"]["should refuse an entry without an id, and write nothing without a snapshot"] = function()
+  assert(cache.cache_replace("o/r", 18, snapshot(), 1234))
+  eq({ cache.cache_timeline_append("o/r", 18, { body = "no id" }) }, { nil, "a timeline entry needs an id" })
+  eq({ cache.cache_timeline_append("o/r", 18, { id = "" }) }, { nil, "a timeline entry needs an id" })
+  eq({ cache.cache_timeline_append("o/r", 18, nil) }, { nil, "a timeline entry needs an id" })
+  eq(#assert(cache.cache_read("o/r", 18)).timeline, 1)
+  eq({ cache.cache_timeline_append("o/r", 7, POSTED) }, { nil, "no cached snapshot" })
+  eq(storage.file_exists(assert(storage.cache_pr_path("o/r", 7))), false)
+  local _, err = cache.cache_timeline_append("bad", 18, POSTED)
+  expect_match(err, "owner/name")
+end
+
+T["cache_timeline_append"]["should leave a cache it cannot read alone"] = function()
+  local path = assert(storage.cache_pr_path("o/r", 18))
+  file_write_raw(path, "{ not json")
+  local stored, err = cache.cache_timeline_append("o/r", 18, POSTED)
+  eq(stored, nil)
+  expect_match(err, "corrupt")
+  eq(file_read_raw(path), "{ not json")
+end
+
 T["cache_age"] = MiniTest.new_set()
 
 T["cache_age"]["should give seconds since the fetch"] = function()

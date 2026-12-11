@@ -266,6 +266,12 @@ T["overview"]["should post a pr comment at once, showing posting until GitHub an
   local log = log_read("comment.log")
   expect_match(log, "subject=PR_7", true)
   expect_match(log, "body=Thanks, looks right.", true)
+  -- In the cache too, so it shows after the review closes, until the next pull.
+  local timeline = child.lua_get([[(function()
+    local s = require("fathom.pr").session
+    return vim.tbl_map(function(entry) return entry.id end, require("fathom.core.cache").cache_read(s.repo.slug, 7).timeline)
+  end)()]])
+  eq(timeline[#timeline], "IC_NEW")
 end
 
 T["overview"]["should keep a comment GitHub refused, and post it again with c"] = function()

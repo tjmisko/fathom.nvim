@@ -419,6 +419,44 @@ T["posting"]["should show the comment as posting at once and settle it as posted
   expect_match(variable(calls[1], "query"), "addComment", true)
 end
 
+T["posting"]["should write a posted comment into the cached snapshot's timeline, and nothing for a refused one"] = function()
+  local core_storage = require("fathom.core.storage")
+  local cache = require("fathom.core.cache")
+  local root = vim.fn.tempname()
+  core_storage.roots_set(root .. "/data", root .. "/cache")
+  local ok, err = pcall(function()
+    assert(cache.cache_replace("o/r", 18, { head_oid = "abc", timeline = {} }, 1000))
+    local fail = true
+    github.runner_set(runner_stub(function(cmd)
+      if fail then
+        return { code = 1, stdout = "", stderr = "HTTP 502: Bad Gateway" }
+      end
+      return posted(variable(cmd, "body"))
+    end))
+    local session = { number = 18, repo = { slug = "o/r" }, snapshot = snapshot() }
+    settle(function(on_settle)
+      return overview.comment_submit(session, "Refused.", nil, on_settle)
+    end)
+    eq(assert(cache.cache_read("o/r", 18)).timeline, {})
+    fail = false
+    settle(function(on_settle)
+      return overview.comment_submit(session, "Looks right.", overview.post_failed(session), on_settle)
+    end)
+    local read = assert(cache.cache_read("o/r", 18))
+    eq(#read.timeline, 1)
+    eq({ read.timeline[1].id, read.timeline[1].body, read.timeline[1].author }, { "IC_new", "Looks right.", "me" })
+    eq(read.fetched_at, 1000)
+    -- Shown once in the overview from a cache that has it and the post.
+    local view = { snapshot = read, posts = session.comment_posts }
+    eq(#overview.entries(view), 1)
+  end)
+  core_storage.roots_set(nil, nil)
+  vim.fn.delete(root, "rf")
+  if not ok then
+    error(err, 0)
+  end
+end
+
 T["posting"]["should keep the text and the reason when GitHub refuses, and retry in place"] = function()
   local fail = true
   github.runner_set(runner_stub(function(cmd)
