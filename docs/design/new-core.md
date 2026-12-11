@@ -120,6 +120,32 @@ transactional: each alias maps back to one draft, so a partial failure
 retries only what failed. If an interrupted submit is found on the next
 open, fathom looks for your review on that commit before sending again.
 
+How it is done (step 4):
+
+- Every send starts with one check query: the PR's id, your pending review
+  if any, the root comment of each thread, and the recorded review when
+  there is one. Line threads go with `addPullRequestReview`; file-level
+  threads (`DraftPullRequestReviewThread` has no `subjectType`) and replies
+  go in one aliased request; then the submit. The body is sent only by the
+  submit.
+- GitHub keeps one pending review per user per PR. One that fathom did not
+  start is reported in the status line and left alone (rule 3): submit or
+  discard it on GitHub, then retry. fathom's own is the recorded review id,
+  or, after a submit interrupted before the id was recorded, your pending
+  review on the commit being submitted.
+- Resuming compares fathom's pending review with the drafts (by path and
+  text; a reply also by its thread) and sends only what is missing. A
+  recorded review that GitHub shows as submitted is marked done.
+- While a submit is recorded as interrupted the drafts stay frozen, but the
+  body and decision may change: only the last request sends them, so an
+  approve GitHub refused (your own PR) can become a comment.
+- A line outside the diff becomes a FILE thread whose text starts with
+  `path:line`; a draft of a type other than note starts with its label,
+  e.g. `**[ISSUE]**`.
+- Until step 7 the drafts live in the comment store, so a resumed submit
+  places them again from there; the submission record lives in the review
+  file.
+
 ### PR comments and issues
 
 Post at once. They show in the conversation immediately with "posting", then
