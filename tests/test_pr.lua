@@ -422,4 +422,43 @@ T["forward"]["should refuse outside a review and with an unknown option"] = func
   })
 end
 
+T["refresh"] = MiniTest.new_set({
+  hooks = {
+    post_case = function()
+      pr.session = nil
+      require("fathom.github").runner_set(nil)
+    end,
+  },
+})
+
+T["refresh"]["should start one pull at a time and record when it lands or why it failed"] = function()
+  local github = require("fathom.github")
+  local answers = {}
+  github.runner_set(function(_, _, on_exit)
+    table.insert(answers, on_exit)
+    return {}
+  end)
+  -- With a cached snapshot a failed pull is shown in the overview, not notified.
+  local session = { number = 7, repo = { slug = "o/r", remote = "origin", root = "/nonexistent" }, pr_oid = "x", snapshot = { head_oid = "x" } }
+  pr.session = session
+  eq(pr.refresh(session), true)
+  eq(session.refresh_running, true)
+  eq(pr.refresh(session), false)
+  eq(#answers, 1)
+  answers[1]({ code = 1, stdout = "", stderr = "HTTP 502" })
+  vim.wait(500, function()
+    return not session.refresh_running
+  end, 5)
+  eq(session.refresh_running, false)
+  expect_match(session.refresh_error, "HTTP 502", true)
+  eq(session.refreshed_at, nil)
+end
+
+T["refresh"]["should not start for a session that is no longer the current one"] = function()
+  local session = { number = 7, repo = { slug = "o/r" } }
+  pr.session = nil
+  eq(pr.refresh(session), false)
+  eq(session.refresh_running, nil)
+end
+
 return T

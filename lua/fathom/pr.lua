@@ -54,6 +54,9 @@ end
 ---@field head_oid_fetching string|nil a head GitHub named that a background fetch is getting
 ---@field forward_running boolean|nil :Fathom forward is moving the review
 ---@field move_pending { id: string, store_id: string|nil }|nil the draft m on the finish screen picked; :Fathom move puts it on the cursor line
+---@field refresh_running boolean|nil a pull from GitHub is running (the open's, or R in the overview)
+---@field refreshed_at integer|nil when a pull last landed in this session
+---@field comment_posts table[]|nil PR comments posted from the overview this session (ui/overview.lua)
 
 ---@type FathomPrSession|nil
 M.session = nil
@@ -1268,6 +1271,7 @@ local function open_pr(repo, number, opts)
     base = remote .. "/" .. names.base,
     snapshot = snapshot,
     pr_oid = pr_oid,
+    refresh_running = not refresh.done,
   }
   M.session = session
   if pr_oid_remote then
@@ -1352,6 +1356,7 @@ end
 ---@param session FathomPrSession
 ---@param refresh FathomPrRefresh
 function M._refresh_apply(session, refresh)
+  session.refresh_running = false
   if M.session ~= session then
     return
   end
@@ -1366,6 +1371,7 @@ function M._refresh_apply(session, refresh)
   local snapshot = refresh.snapshot
   session.snapshot = snapshot
   session.refresh_error = nil
+  session.refreshed_at = os.time()
   session.title = snapshot.title
   if not previous or previous.body ~= snapshot.body then
     -- Applies to the file panel from its next attach (the next open or
@@ -1392,6 +1398,25 @@ function M._refresh_apply(session, refresh)
     end
     M.reset_view()
   end)
+end
+
+---Read the PR from GitHub again in the background (R in the overview) and
+---apply it like the open's refresh. Does nothing while one is running.
+---@param session FathomPrSession
+---@return boolean started
+function M.refresh(session)
+  if session.refresh_running or M.session ~= session then
+    return false
+  end
+  session.refresh_running = true
+  local refresh = refresh_start(session.repo, session.number)
+  refresh.on_done = function()
+    M._refresh_apply(session, refresh)
+  end
+  if refresh.done then
+    M._refresh_apply(session, refresh)
+  end
+  return true
 end
 
 ---A pull that names a PR head other than the review's commit and the moved

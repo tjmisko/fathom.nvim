@@ -50,6 +50,18 @@ function M.highlights_setup()
   fg_of("FathomTypePraise", "DiagnosticOk")
   fg_of("FathomTypeQuestion", "DiagnosticWarn")
   fg_of("FathomTypeReply", "DiagnosticWarn")
+  -- The PR overview.
+  pill("FathomStateOpen", "DiagnosticOk")
+  pill("FathomStateClosed", "DiagnosticError")
+  pill("FathomStateMerged", "DiagnosticHint")
+  fg_of("FathomStateChanges", "DiagnosticError", { bold = true })
+  fg_of("FathomStateApproved", "DiagnosticOk", { bold = true })
+  fg_of("FathomAuthor", "Function", { bold = true })
+  fg_of("FathomAdd", "Added")
+  fg_of("FathomDel", "Removed")
+  fg_of("FathomHash", "Special")
+  fg_of("FathomHeading", "Title", { bold = true })
+  fg_of("FathomCode", "String")
   vim.api.nvim_set_hl(0, "FathomRule", { link = "FloatBorder" })
 end
 

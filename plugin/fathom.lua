@@ -23,6 +23,7 @@ local subcommands = {
     end,
     desc = "Put the draft picked with m on the finish screen on the cursor line (or :'<,'>Fathom move)",
   },
+  overview = { fn = function() require("fathom.ui.overview").open() end, desc = "Open the PR overview: description, checks and conversation; c comments" },
   open = { fn = function() require("fathom").open() end, desc = "Open codediff with review" },
   commits = { fn = function(args) require("fathom").open_commits(args[1], args[2]) end, desc = "Select commits to review (optional: SHA or rev1 rev2)" },
   branch = { fn = function(args) require("fathom").open_branch(args[1], args[2]) end, desc = "Review a branch against its base (TARGET [BASE], or pick target and optionally base)" },

@@ -59,6 +59,7 @@ local M = {}
 ---@field prev_hunk string|false
 ---@field forward string|false move a PR review to the PR's new head
 ---@field move_draft string|false put the draft picked with m on the finish screen on the cursor line
+---@field overview string|false open the PR overview
 
 ---@class FathomCodediffConfig
 ---@field readonly boolean
@@ -116,6 +117,7 @@ M.defaults = {
     -- Pull request reviews
     forward = "<leader>vf",
     move_draft = "<leader>vm",
+    overview = "<leader>vo",
     -- Help
     show_help = "?",
     -- Popup keymaps
