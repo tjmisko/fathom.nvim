@@ -78,6 +78,10 @@ rename).
 - **Picker:** opening it runs one fetch of every PR head
   (`+refs/pull/*/head:refs/remotes/origin/pr/*`) and one list query, both in
   the background.
+- **First open, no cache:** wait up to about 300ms for gh to name the base
+  and head branches. If it has not answered, fetch only the PR head
+  (`refs/pull/<n>/head`) and the remote's default branch, never every branch;
+  if gh later names a different base, fetch it and reopen against it.
 - **`fathom prefetch <pr>`** (headless, `nvim -l`): fetch, worktree, cache.
   For agent hooks later; not wired to any hook in v1.
 
@@ -93,6 +97,14 @@ commit you read.
 
 ### Submit (from the finish screen)
 
+0. If the review's commit is not on GitHub (the worktree has commits the PR
+   head does not), carry every draft from that commit to the PR head with the
+   anchor-carrying code (diff review commit..PR head) and submit against the
+   PR head. Drafts on lines that exist only in the unpushed commits go into
+   the review body as `path:line`. The finish screen says so before you send:
+   the header shows `N unpushed`, the send line names the commit and how many
+   drafts move to the body, and those drafts are marked in the list. It never
+   blocks; pushing first makes the note go away.
 1. Check every anchor against the PR's diff at the review's commit, locally.
    A line outside the diff becomes a file-level comment
    (`subjectType: FILE`); a file outside the diff goes into the review body as
@@ -115,18 +127,20 @@ settle; a failure keeps the text, and `c` reopens it.
 
 ## Sending to the agent
 
-`:Fathom` remembers the buffer it was called from. When that buffer is a
-file (the agent's prompt file under Ctrl+G), "Agent prompt" is offered and on
-by default; the export is written into it, and Neovim exits with status 0
-(agents drop the edit on a non-zero exit).
+`:Fathom` remembers the buffer it was called from. "Agent prompt" is offered,
+and on by default, only when that buffer is detected as an agent's prompt;
+otherwise it is hidden. The export is written into it, and Neovim exits with
+status 0 (agents drop the edit on a non-zero exit).
 
-The agent is named from the file's path, for the finish screen only:
-
-| Agent | Prompt file |
+| Agent | Detected by |
 |---|---|
-| pi | `$TMPDIR/pi-editor-*/prompt.md` (also `$PI_CODING_AGENT`) |
-| Codex | `~/.codex/editor/.tmp*.md` |
-| Claude Code | to check |
+| Codex | the path `~/.codex/editor/.tmp*.md` |
+| pi | the path `*/pi-editor-*/prompt.md`, or `AI_AGENT=pi` / `PI_CODING_AGENT` |
+| Claude Code | `AI_AGENT=claude-code_*` or `CLAUDECODE=1` |
+
+Environment variables count only when the buffer is a markdown file under a
+temp directory (`$TMPDIR`, `/tmp`), so an editor an agent started on a source
+file is never mistaken for its prompt.
 
 Agents strip trailing whitespace; the export must not depend on it.
 
@@ -238,7 +252,7 @@ Each step is usable and tested on its own.
 - **Stubbed processes** for `git.lua` and `github.lua`: the runner is
   replaced, so tests can make gh hang, fail, or answer partway.
 - **Live tests against GitHub**, `make test-live`, on a sandbox repository,
-  `tjmisko/fathom-ops`. They catch what stubs cannot: one pending review per
+  `tjmisko/fathom-ops` (private, exists). They catch what stubs cannot: one pending review per
   PR, lines outside the diff, aliased mutations failing partway. Opt-in; they
   need `gh auth` and create PRs and reviews in the sandbox.
 - **Interrupted submits:** after the review is created and before the
@@ -260,5 +274,4 @@ migrated; the new core starts clean and leaves the old files alone.
 ## Open questions
 
 - Thread view: float or bottom split (prototype both in step 5).
-- Claude Code's prompt file path, for naming the agent.
 - Whether `fathom prefetch` needs agent hooks, after measuring step 2.
