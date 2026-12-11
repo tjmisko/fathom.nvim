@@ -674,6 +674,35 @@ T["open"]["should switch to the open review instead of starting a second one"] =
   expect_match(notes(), "Already reviewing #7")
 end
 
+T["open"]["should refuse a pr review and keep drafts in the local review file when a local review is open"] = function()
+  start()
+  vim.fn.writefile({ "one", "x", "y", "local edit" }, repo .. "/a.txt")
+  child.cmd("Fathom open")
+  E.wait_for([[require("fathom.review_local").session ~= nil]], "the local review session", 15000)
+  E.wait_ready("a.txt")
+  local local_tab = child.lua_get([[require("fathom.review_local").session.tab]])
+  child.cmd("tabfirst")
+  child.cmd("Fathom 7")
+  expect_match(notes(), "Already in a local review")
+  eq(child.lua_get([[require("fathom.pr").session == nil]]), true)
+  eq(child.lua_get([[vim.api.nvim_get_current_tabpage()]]), local_tab)
+  -- Nothing to wait for: a refused open starts no pull.
+  vim.uv.sleep(200)
+  eq(child.lua_get(NO_SESSION), true)
+
+  E.wait_ready("a.txt")
+  child.type_keys("4G", "i")
+  E.wait_for(E.IN_POPUP, "comment popup")
+  child.type_keys("stays local", "<C-s>")
+  E.wait_for([[require("fathom.drafts").count() == 1]], "the draft saved")
+  local target = child.lua_get([[require("fathom.drafts").target_current()]])
+  eq({ target.kind, target.key }, { "local", "main" })
+  local file = child.lua_get([[require("fathom.core.storage").review_local_path(...)]], { target.repo, "main" })
+  expect_match(table.concat(vim.fn.readfile(file), "\n"), "stays local", true)
+  local pr_file = child.lua_get([[require("fathom.core.storage").review_pr_path(...)]], { target.repo, 7 })
+  eq(vim.fn.filereadable(pr_file), 0)
+end
+
 T["picker"] = MiniTest.new_set()
 
 T["picker"]["should open the chosen pr when :Fathom has no argument"] = function()

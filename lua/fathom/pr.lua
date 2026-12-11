@@ -1682,6 +1682,13 @@ function M.open(arg)
     notify("Already reviewing #" .. M.session.number .. "; :wqa to finish it first", vim.log.levels.WARN)
     return
   end
+  -- One review at a time: drafts and :q go to whichever session is open.
+  local local_session = require("fathom.review_local").session
+  if local_session and vim.api.nvim_tabpage_is_valid(local_session.tab) then
+    vim.api.nvim_set_current_tabpage(local_session.tab)
+    notify("Already in a local review; finish it first (q)", vim.log.levels.WARN)
+    return
+  end
   local spec, err = M.parse_spec(arg)
   if err then
     notify(err, vim.log.levels.ERROR)
