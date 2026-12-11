@@ -288,6 +288,26 @@ function M.state_send_settle(state, id, err)
   return "failed"
 end
 
+---Copy markdown to the + register and check it landed. Without a provider
+---setreg only prints a message, so success is read back, not assumed.
+---@param markdown string
+---@return string|nil err nil when the clipboard holds the markdown
+function M.clipboard_copy(markdown)
+  if vim.fn.has("clipboard") == 0 then
+    return "no clipboard provider"
+  end
+  local ok, err = pcall(vim.fn.setreg, "+", markdown)
+  if not ok then
+    return "could not copy: " .. tostring(err)
+  end
+  local ok_read, copied = pcall(vim.fn.getreg, "+")
+  -- Providers may add or drop a trailing newline on the round trip.
+  if not ok_read or vim.trim(tostring(copied)) ~= vim.trim(markdown) then
+    return "the clipboard did not take the review"
+  end
+  return nil
+end
+
 -- Drafts from the existing comment store --------------------------------------
 
 ---A core review for a PR session, with drafts adapted from the comment
@@ -816,8 +836,7 @@ local function send(screen)
       local _, err = agent.agent_prompt_write(screen.prompt or {}, markdown)
       settle(screen, "prompt", err)
     elseif id == "clipboard" then
-      local ok, err = pcall(vim.fn.setreg, "+", markdown)
-      settle(screen, "clipboard", not ok and ("could not copy: " .. tostring(err)) or nil)
+      settle(screen, "clipboard", M.clipboard_copy(markdown))
     end
   end
 end

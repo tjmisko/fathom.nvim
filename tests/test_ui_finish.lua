@@ -231,6 +231,42 @@ T["send"]["should clear a failure when a destination is toggled"] = function()
   eq(state.failed, nil)
 end
 
+T["clipboard"] = MiniTest.new_set()
+
+T["clipboard"]["should copy and report no error when a provider is present"] = function()
+  vim.fn.setreg("+", "")
+  eq(finish.clipboard_copy("1. **[ISSUE]** `a.lua:1` - Draft 1\n"), nil)
+  eq(vim.fn.getreg("+"), "1. **[ISSUE]** `a.lua:1` - Draft 1\n")
+end
+
+-- The provider is set up once per Neovim, so run clipboard_copy in a fresh
+-- one configured by `setup` and return what it reported.
+local function clipboard_copy_in_child(setup)
+  local result = vim.system({
+    vim.v.progpath, "--headless", "--clean",
+    "--cmd", setup,
+    "--cmd", "set rtp^=" .. vim.fn.getcwd(),
+    "-c", "lua io.stdout:write('ERR=' .. tostring(require('fathom.ui.finish').clipboard_copy('review')))",
+    "-c", "qa!",
+  }, { text = true }):wait(10000)
+  return result.stdout
+end
+
+-- With the provider disabled setreg("+") only prints "clipboard: No provider"
+-- and does not raise.
+T["clipboard"]["should report an error when there is no clipboard provider"] = function()
+  local stdout = clipboard_copy_in_child("let g:loaded_clipboard_provider = 1")
+  expect_match(stdout, "ERR=no clipboard provider")
+end
+
+T["clipboard"]["should report an error when the clipboard does not hold the review after copying"] = function()
+  local stdout = clipboard_copy_in_child(
+    "lua vim.g.clipboard = { name = 'drops', copy = { ['+'] = function() end, ['*'] = function() end },"
+      .. " paste = { ['+'] = function() return { '' } end, ['*'] = function() return { '' } end } }"
+  )
+  expect_match(stdout, "ERR=the clipboard did not take the review")
+end
+
 T["cursor"] = MiniTest.new_set()
 
 T["cursor"]["should move by item and stay between the body and the last draft"] = function()
