@@ -166,6 +166,14 @@ end
 local IN_REVIEW = [[require("fathom.pr").session ~= nil]]
 local ON_FINISH = [[vim.bo.filetype == "fathom_finish"]]
 local NO_SESSION = [[require("fathom.pr").session == nil]]
+-- The review's diff reopened (:Fathom forward, :Fathom view reset, a new
+-- base): the new tab is the review's and current, with its three windows.
+-- Three windows alone are also true of the old tab while the new one opens.
+local REOPENED = [[(function()
+  local pr = require("fathom.pr")
+  local s = pr.session
+  return s ~= nil and not s.view_reopening and vim.api.nvim_get_current_tabpage() == s.tab and #pr.review_windows(s) == 3
+end)()]]
 
 local function open_review(arg)
   child.cmd("Fathom " .. (arg or "7"))
@@ -554,7 +562,7 @@ T["open fast"]["should reopen the diff against the base the refresh names"] = fu
   while not remote_ref_exists("develop") and vim.uv.now() < deadline do
     vim.uv.sleep(50)
   end
-  E.wait_for([[#require("fathom.pr").review_windows(require("fathom.pr").session) == 3]], "the reopened diff", 15000)
+  E.wait_for(REOPENED, "the reopened diff", 15000)
   expect_match(notes(), "#7 merges into develop")
   eq(vim.trim(E.git(repo, "rev-parse", "origin/develop")), vim.trim(E.git(origin, "rev-parse", "develop")))
 end
@@ -838,7 +846,7 @@ T["view"]["should bring back both diff panes and the file panel after they were 
   child.cmd("botright new")
   local tabs = #child.api.nvim_list_tabpages()
   child.cmd("Fathom view reset")
-  E.wait_for(REVIEW_WINDOWS .. " == 3", "the review windows to come back", 15000)
+  E.wait_for(REOPENED, "the review windows to come back", 15000)
   E.wait_ready("a.txt")
   eq(#child.api.nvim_list_tabpages(), tabs)
   eq(child.lua_get(IN_REVIEW .. [[ and vim.api.nvim_get_current_tabpage() == require("fathom.pr").session.tab]]), true)
@@ -853,6 +861,21 @@ T["view"]["should warn outside a pull request review"] = function()
   start()
   child.cmd("Fathom view reset")
   expect_match(notes(), "Not in a pull request review")
+end
+
+T["view"]["should hold :wqa and :q while the review reopens instead of quitting neovim"] = function()
+  start()
+  open_review()
+  -- While reset_view opens it, the new tab is current but not yet the review's.
+  child.lua([[require("fathom.pr").session.view_reopening = true]])
+  child.cmd("tabnew")
+  local tabs = #child.api.nvim_list_tabpages()
+  child.type_keys(":wqa<CR>")
+  child.type_keys(":q<CR>")
+  eq(child.lua_get(IN_REVIEW), true)
+  eq(#child.api.nvim_list_tabpages(), tabs)
+  expect_match(notes(), "The review is reopening; finish it once the diff shows", true)
+  child.lua([[require("fathom.pr").session.view_reopening = nil]])
 end
 
 T["view"]["should reject an unknown view action"] = function()
@@ -1374,7 +1397,7 @@ T["forward"]["should carry a draft, mark another outdated and reopen the diff on
   expect_match(notes(), "Moved #7 to " .. new:sub(1, 7) .. ": 2 drafts carried, 1 outdated", true)
   eq(child.lua_get([[require("fathom.pr").session.pr_oid]]), new)
   eq(vim.trim(E.git(agent, "rev-parse", "HEAD")), new)
-  E.wait_for([[#require("fathom.pr").review_windows(require("fathom.pr").session) == 3]], "the reopened diff", 15000)
+  E.wait_for(REOPENED, "the reopened diff", 15000)
 
   local carried = child.lua_get([[require("fathom.store").get(_G.carried_id)]])
   eq({ carried.line, carried.outdated }, { 4, nil })
@@ -1408,7 +1431,7 @@ T["forward"]["should send outdated drafts to the agent prompt, marked, and fix o
   E.wait_for([[require("fathom.pr").session.pr_oid_remote ~= nil]], "the moved head", 10000)
   child.cmd("Fathom forward")
   E.wait_for([[table.concat(_G.notes, "\n"):find("Moved #7 to", 1, true) ~= nil]], "the move", 10000)
-  E.wait_for([[#require("fathom.pr").review_windows(require("fathom.pr").session) == 3]], "the reopened diff", 15000)
+  E.wait_for(REOPENED, "the reopened diff", 15000)
   E.wait_ready("a.txt")
 
   -- m picks it; :Fathom move puts it on the cursor line.

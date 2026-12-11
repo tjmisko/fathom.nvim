@@ -57,6 +57,7 @@ end
 ---@field refresh_running boolean|nil a pull from GitHub is running (the open's, or R in the overview)
 ---@field refreshed_at integer|nil when a pull last landed in this session
 ---@field comment_posts table[]|nil PR comments posted from the overview this session (ui/overview.lua)
+---@field view_reopening boolean|nil reset_view is opening the review's new tab; it is current but not yet `tab`
 
 ---@type FathomPrSession|nil
 M.session = nil
@@ -949,6 +950,11 @@ end
 ---@return string keys for <CR> on the command line
 function M.cmdline_enter()
   local command = EXIT_COMMANDS[vim.trim(vim.fn.getcmdline())]
+  if vim.fn.getcmdtype() == ":" and command ~= nil and M.session and M.session.view_reopening then
+    -- The new tab is current but not yet the review's: a plain :wqa there
+    -- would quit Neovim. M.exit says to wait instead.
+    return "<C-u>Fathom exit" .. (command.writes and " write" or "") .. "<CR>"
+  end
   if vim.fn.getcmdtype() ~= ":" or command == nil or not M.in_review() then
     return "<CR>"
   end
@@ -1631,6 +1637,10 @@ end
 ---:wq / :q in the review tab: save if asked, then show the finish screen.
 ---@param write boolean
 function M.exit(write)
+  if M.session and M.session.view_reopening then
+    notify("The review is reopening; finish it once the diff shows", vim.log.levels.WARN)
+    return
+  end
   if not M.session or vim.api.nvim_get_current_tabpage() ~= M.session.tab then
     notify("Not in a pull request review", vim.log.levels.WARN)
     return
@@ -1857,10 +1867,12 @@ function M.reset_view()
     return
   end
   resetting = true
+  session.view_reopening = true
   spawn(function()
     local old_tab = session.tab
     local ok, tab = pcall(open_review_tab, session.worktree, session.head, session.base)
     resetting = false
+    session.view_reopening = nil
     if not ok then
       error(tab, 0)
     end
