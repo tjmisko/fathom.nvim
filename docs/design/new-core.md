@@ -65,7 +65,8 @@ rename).
 | What | Where |
 |---|---|
 | Reviews | `~/.local/share/nvim/fathom/<repo>/pr-<n>.json`, `…/local-<branch>.json` |
-| Archived (x on the finish screen; D for one draft) | `…/<repo>/archive/` (`:Fathom restore`) |
+| Archived (x on the finish screen; D, `d` or `:Fathom delete` for one draft) | `…/<repo>/archive/` (`:Fathom restore`) |
+| Reviewed-file marks | beside the review: `…/pr-<n>.reviewed.json`, `…/local-<branch>.reviewed.json` |
 | Cache | `~/.cache/fathom/<repo>/pr-<n>.json` |
 | Worktrees | wherever `pr.worktree_cmd` puts them; kept after a review |
 
@@ -162,9 +163,8 @@ How it is done (step 4):
 - A line outside the diff becomes a FILE thread whose text starts with
   `path:line`; a draft of a type other than note starts with its label,
   e.g. `**[ISSUE]**`.
-- Until step 7 the drafts live in the comment store, so a resumed submit
-  places them again from there; the submission record lives in the review
-  file.
+- The drafts and the submission record live in the review file, so a
+  resumed submit places the drafts again from there.
 
 ### PR comments and issues
 
@@ -254,10 +254,40 @@ full height), same two-window frame.
 - Keys: `]]`/`[[` between entries, `c` comment, `R` refresh, `gx` open on
   GitHub, `q` close.
 
+### Local reviews
+
+`:Fathom open` (the working tree), `:Fathom commits A B` and `:Fathom branch`
+are local reviews on the same core: drafts in `local-<key>.json`, the finish
+screen with GitHub hidden (agent prompt when detected, clipboard), signs,
+the thread float, `]n`/`[n`, `m`/`:Fathom move` and `:Fathom restore` as in a
+PR review. `:q`/`:wq` in the last review window and `q` in the diff open the
+finish screen; closing the tab another way pauses.
+
+- **Anchors.** The model is unchanged. A local review is pinned like a PR
+  review, to one of:
+  - the working tree: the commit is the literal `WORKTREE` (the files on
+    disk), keyed by the branch checked out. `:Fathom open`, `:Fathom branch`
+    of the branch checked out, and notes on any file (`:Fathom note` outside
+    a review) all go to this review.
+  - a commit: the new side of `:Fathom commits A B` (keyed `A..B`, full
+    hashes) or of `:Fathom branch` of a branch not checked out (keyed by the
+    branch).
+- **Moving.** A local review reopened on another commit than it was pinned
+  to (the branch moved, or it was reviewed once checked out and once not)
+  carries its drafts there with the anchor-carrying code; `git diff A`
+  carries to the working tree, `git diff -R B` from it. What cannot be
+  carried is outdated, as after `:Fathom forward`. Notes on an edited and
+  written file follow their lines, in working-tree reviews only.
+- **Repository.** `<repo>` is owner/name from the upstream or origin remote;
+  without one, `local/<checkout name>-<8 hex of git's common dir>`, so the
+  worktrees of one repository share their reviews.
+- Issues (`I`) need a pull request and are not offered.
+
 ### Threads in the diff
 
-- Signs by default; `ui.virtual_text = true` shows threads under their
-  lines instead. Sign color: your draft, someone's open thread, resolved,
+- Signs by default, in PR and local reviews and on ordinary file buffers;
+  `ui.virtual_text = true` shows threads and drafts under their lines
+  instead, with the other pane padded to stay aligned. Sign color: your draft, someone's open thread, resolved,
   outdated.
 - `]n`/`[n` (fathom's existing keys) move between drafts and threads,
   across files.
@@ -290,6 +320,8 @@ lua/fathom/
   git.lua          async git: fetch, worktrees, diffs, line mapping
   github.lua       async gh api graphql: pull, submit, post comment/issue
   agent.lua        prompt-file detection and export
+  drafts.lua       the review in progress: which review file, comment entry
+  review_local.lua local reviews: what is reviewed, pinning, carrying
   ui/
     finish.lua     finish screen
     overview.lua   PR overview
@@ -321,6 +353,9 @@ Each step is usable and tested on its own.
    drafts on the finish screen.
 7. **Switch over:** local reviews (working tree, commits, branch) onto the
    new core; delete the upstream modules; credit line to "inspired by".
+   Done in part (7a): every draft, PR and local, is in a core review file;
+   the comment store (`store.lua`, `storage.lua`, `comments.lua`,
+   `export.lua`, `marks.lua`) is gone. Its files are left where they were.
 
 ## Testing
 

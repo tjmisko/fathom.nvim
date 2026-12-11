@@ -98,10 +98,12 @@ All commands start with `:Fathom`.
                             `branch.base` or the base that fathom.nvim finds.
 
                                                                *:Fathom-close*
-:Fathom close               Export the comments and close the review tab.
-                            When `export.clear_on_close` is true (default),
-                            fathom.nvim also archives and clears the
-                            comments.
+:Fathom close               Finish the review on the finish screen (the
+                            same as `q` in the diff, and `:wq` in the last
+                            review window). In a local review GitHub is
+                            not offered: send to the agent's prompt (when
+                            detected) or the clipboard, `q` pauses, `x`
+                            archives.
 
                                                               *:Fathom-export*
 :Fathom export              Export the comments to the targets in
@@ -196,7 +198,6 @@ are optional. The example shows the default values.
         -- header: four lines, see |fathom-config-export|
         clipboard = true,
         on_export = nil,
-        clear_on_close = true,
       },
 
       keymaps = { ... },  -- see |fathom-keymaps|
@@ -232,13 +233,9 @@ export.clipboard ~
     When true (default), copy the export to the `+` and `*` registers.
 
 export.on_export ~
-    A `function(markdown, comments)` that runs on every export (`C`,
-    `:Fathom export` and `q`). Use it to send the export to a tmux pane, a
-    file or an agent. Defaults to nil.
-
-export.clear_on_close ~
-    When true (default), `q` and `:Fathom close` archive and clear the
-    comments after the export. When false, the comments stay.
+    A `function(markdown, drafts)` that runs on every export (`C` and
+    `:Fathom export`). Use it to send the export to a tmux pane, a file or
+    an agent. Defaults to nil.
 
                                                             *fathom-config-pr*
 pr.repo_dirs ~
@@ -369,14 +366,19 @@ without a copy to the clipboard, use `:Fathom preview`.
 ==============================================================================
 8. STORAGE                                                   *fathom-storage*
 
-Each repository has one comment store. The store is a JSON file in: >
-    stdpath("data")/review/{project-hash}.json
+Each review has one JSON file in `stdpath("data")/fathom/{repo}/`: >
+    local-{branch}.json     the working tree of a branch, a branch not
+                            checked out, and notes on any file
+    local-{A}..{B}.json     a range of commits
+    pr-{n}.json             a pull request
 <
-On Linux and macOS, stdpath("data") is usually `~/.local/share/nvim`. The
-store keeps the comments across restarts. `:Fathom clear` moves the store to
-`stdpath("data")/review/archive/` and starts an empty store. `q` and
-`:Fathom close` do the same when `export.clear_on_close` is true. After 30
-days, fathom.nvim deletes the archived files. The live store does not expire.
+{repo} is owner/name from the upstream or origin remote, or
+`local/{name}-{hash}` without one. On Linux and macOS, stdpath("data") is
+usually `~/.local/share/nvim`. The file keeps the comments across restarts.
+Sending from the finish screen, `x` there and `:Fathom clear` move it to
+`{repo}/archive/`; a deleted comment goes there too. `:Fathom restore` brings
+them back. Comments from earlier versions (the per-repository store) are not
+read, moved or deleted.
 
 ==============================================================================
 9. REVIEWED FILES                                           *fathom-reviewed*
@@ -394,9 +396,8 @@ A mark is for the exact contents of both sides of the diff. fathom.nvim gets
 the blob of each side from git. If one side changes, the mark no longer
 applies. The check mark goes away at the next redraw of the file panel.
 
-The marks are in `stdpath("data")/review/{project-hash}.reviewed.json`. `q`
-(with `export.clear_on_close`) and `:Fathom clear` remove them with the
-comments. `C` and `:Fathom export` keep them. The export does not include the
+The marks are next to the review file, in `{review}.reviewed.json`. Ending
+the round on the finish screen and `:Fathom clear` remove them. `C` and `:Fathom export` keep them. The export does not include the
 marks.
 
 ==============================================================================

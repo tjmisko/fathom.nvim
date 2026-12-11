@@ -12,9 +12,9 @@ fathom.nvim started as a fork of [review.nvim](https://github.com/georgeguimarae
 
 - Comments on lines of a diff, with four types: Note, Suggestion, Issue and Praise
 - Comments on a range of lines
-- Signs, line highlights and boxes of virtual text for each comment
-- One comment store for each repository, kept across restarts
-- An export to the clipboard when you close a review, then an archive of the comments
+- Signs for each comment, and with `ui.virtual_text` the comment under its lines
+- One review file for each branch's working tree, commit range and pull request, kept across restarts
+- A finish screen when you close a review: send to an agent's prompt or the clipboard, then archive the comments
 - Markdown export for AI agents, with a callback for tmux, agents or files
 - A command to send the comments to [sidekick.nvim](https://github.com/folke/sidekick.nvim)
 - A commit picker to review specific commits
@@ -75,12 +75,13 @@ Some notes on this snippet:
 :Fathom note         " Add a note on the current line of any file (:'<,'>Fathom note for a range)
 :Fathom edit         " Edit the comment at the cursor
 :Fathom delete       " Delete the comment at the cursor
-:Fathom close        " Export, archive and clear the comments, then close
+:Fathom close        " Finish the review on the finish screen
 :Fathom export       " Export the comments to the clipboard
 :Fathom preview      " Show the export in a split
 :Fathom sidekick     " Send the comments to sidekick.nvim
 :Fathom list         " List all comments
-:Fathom clear        " Archive and clear all comments
+:Fathom clear        " Archive all comments (:Fathom restore brings them back)
+:Fathom restore      " Bring back a deleted comment or an archived review
 :Fathom toggle       " Toggle readonly and edit mode
 ```
 
@@ -94,15 +95,15 @@ The base is `origin/HEAD`, `main` or `master`. To use a different base, set `bra
 
 `<Tab>` and `<S-Tab>` move between files, from the diff panes or the file panel. `f` shows or hides the file panel. `t` switches between the side-by-side layout and the inline layout. `<C-w>h` and `<C-w>l` move between the old (left) pane and the new (right) pane.
 
-To add a comment, press `i` on the line and pick a type from the menu: note, suggestion, issue or praise. The comment box is a markdown buffer, so your `FileType markdown` settings, such as spell check, apply there. The comment shows as a box below the line, with an icon in the sign column.
+To add a comment, press `i` on the line and pick a type from the menu: note, suggestion, issue or praise. The comment box is a markdown buffer, so your `FileType markdown` settings, such as spell check, apply there. The comment shows as a sign in the sign column; with `ui = { virtual_text = true }` it also shows below the line.
 
 For a comment on many lines, select the lines in visual mode and press `i`. For a comment on the whole file, press `F`. A comment on the left side shows only on the left side. A comment on the right side shows only on the right side.
 
 When you finish a file, press `r`. The file gets a ✓ in the file panel, and the review goes to the next unreviewed file. `<Tab>` and `<S-Tab>` also skip reviewed files. To go to every file, reviewed or not, use `]f` and `[f` from codediff. Press `r` on a reviewed file to remove the mark. A mark stays only while the file is the same. If the file changes, the mark no longer applies, and `<Tab>` goes to the file again. The ✓ goes away at the next redraw of the file panel, for example when you go to a different file.
 
-`]n` and `[n` go to the next comment and the previous comment. `e` edits the comment at the cursor, and `d` deletes it. `c` shows a list of all the comments in all the files. Pick a comment to go to it.
+`]n` and `[n` go to the next comment and the previous comment. `e` edits the comment at the cursor, and `d` deletes it into the archive (`:Fathom restore` brings it back). `<leader>vt` shows the comment on the line in a float. `c` shows a list of all the comments in all the files. Pick a comment to go to it.
 
-`C` copies the comments to the clipboard as markdown and shows a preview. `q` exports one more time, archives the comments and closes the review. The next review then starts empty. Paste the markdown into Claude Code, sidekick.nvim (`S`) or a different tool. The export looks like this:
+`C` copies the comments to the clipboard as markdown and shows a preview. `q` (or `:wq` in the last review window) opens the finish screen: write a review body with `e`, choose where it goes (`y` the clipboard, and `p` the agent's prompt when you ran `:Fathom open` from one), and press Enter. The comments are then archived and the next review starts empty. `q` on the finish screen pauses instead and keeps the comments; `x` archives them without sending. Paste the markdown into Claude Code, sidekick.nvim (`S`) or a different tool. The export looks like this:
 
 ```
 1. **[ISSUE]** `src/api.ts:23` - This endpoint does not handle errors
@@ -167,15 +168,13 @@ fathom.nvim finds files in the git repository of the Neovim working directory. I
 
 ## How comments are stored
 
-fathom.nvim keeps one comment store for each repository, in `~/.local/share/nvim/fathom/` (the Neovim data directory). Comments stay after a restart, so you can stop a review and continue it later.
+fathom.nvim keeps one review file for each thing you review, in `~/.local/share/nvim/fathom/<repo>/` (the Neovim data directory): `local-<branch>.json` for the working tree of a branch (`:Fathom open`, `:Fathom branch` of the branch checked out, and notes on any file), `local-<A>..<B>.json` for a range of commits, `local-<branch>.json` for a branch you have not checked out, and `pr-<n>.json` for a pull request. Comments stay after a restart, so you can stop a review and continue it later. When a branch moved since you last reviewed it, its comments move with their lines; a comment whose lines changed is marked outdated.
 
-`q` (or `:Fathom close`) ends a review round. It exports the comments, moves the store to `archive/` with a timestamp and starts an empty store. `C` and `:Fathom export` only export, so you can examine the output during the review. `:Fathom clear` also archives the store. Archived files stay for 30 days.
+Sending from the finish screen, or `x` there, ends a review round: the review file moves to `archive/` with a timestamp. `C` and `:Fathom export` only export, so you can examine the output during the review. `:Fathom clear` also archives the review. Deleted comments go to the archive too; `:Fathom restore` brings them back.
 
-The store is for each repository, not for each branch. Thus, comments from a different branch stay in the store when you open a review on your branch. fathom.nvim tells you when this occurs ("Comments made on other branches: 2 from feature-x"). `:Fathom clear` removes these comments.
+The reviewed marks are in a file next to the review file. Ending the round and `:Fathom clear` remove them. A mark is for the exact contents of both sides of the diff. If one side changes, the mark no longer applies.
 
-The reviewed marks are in a second file next to the store. `q` and `:Fathom clear` remove them with the comments. `C` keeps them. A mark is for the exact contents of both sides of the diff. If one side changes, the mark no longer applies.
-
-`export = { clear_on_close = false }` keeps the comments after you close the review. Versions before 1.10 worked like this. The first time you run this version, fathom.nvim copies the old per-branch file of your current branch into the new store.
+Comments from versions before the review files (the per-repository store) are not read, moved or deleted.
 
 ## Keybindings (in diff view)
 
@@ -197,8 +196,8 @@ The reviewed marks are in a second file next to the store. `q` and `:Fathom clea
 | `[n` | Previous comment |
 | `C` | Export to the clipboard and show a preview |
 | `S` | Send the comments to sidekick.nvim |
-| `<C-r>` | Archive and clear all comments |
-| `q` | Close: export, then archive and clear the comments |
+| `<C-r>` | Archive all comments |
+| `q` | Finish the review on the finish screen |
 | `t` | Toggle the side-by-side and inline layouts |
 | `?` | Show the fathom.nvim help |
 | `g?` | Show the codediff help |
@@ -245,8 +244,8 @@ To disable a keymap, set it to `false`.
 | `list_comments` | `c` | List all comments |
 | `export_clipboard` | `C` | Export to the clipboard |
 | `send_sidekick` | `S` | Send the comments to sidekick.nvim |
-| `clear_comments` | `<C-r>` | Archive and clear all comments |
-| `close` | `q` | Close: export, archive and clear |
+| `clear_comments` | `<C-r>` | Archive all comments |
+| `close` | `q` | Finish the review on the finish screen |
 | `toggle_readonly` | `R` | Toggle readonly and edit mode |
 | `show_help` | `?` | Show the fathom.nvim help |
 | `readonly_add` | `i` | Add a comment (readonly mode) |
@@ -266,8 +265,7 @@ To disable a keymap, set it to `false`.
 | `branch.pick_base` | `false` | After you pick a target, open a second picker for its base |
 | `export.header` | The four-line header in [Export format](#export-format) | The text at the top of every export |
 | `export.clipboard` | `true` | Copy the export to the `+` and `*` registers |
-| `export.on_export` | `nil` | `function(markdown, comments)` that runs on every export |
-| `export.clear_on_close` | `true` | `q` archives and clears the comments after the export |
+| `export.on_export` | `nil` | `function(markdown, drafts)` that runs on every export (`C`, `:Fathom export`) |
 | `pr.repo_dirs` | `{}` | Directories whose subdirectories `:Fathom owner/repo#18` searches for a checkout |
 | `pr.worktree_cmd` | `nil` | `function(branch, base)` returning a command that creates a worktree and prints its path last. With `nil`, `git worktree add` next to the repository |
 | `pr.first_open_wait_ms` | `300` | How long the first open of a PR (no cache) waits for GitHub to name its base and head before fetching. Without an answer it fetches the PR head and the default branch |
@@ -308,7 +306,6 @@ require("fathom").setup({
     header = "Review feedback:\nPlease address every comment.",
     clipboard = true,
     on_export = nil,
-    clear_on_close = true,
   },
 })
 ```
@@ -334,7 +331,7 @@ A `~` before a line number (for example, `:~45`) refers to the old (left) side o
 
 ## Export targets
 
-Each export (`C`, `:Fathom export` and `q`) copies the markdown to the clipboard. It also calls `export.on_export` if you set it. Use `on_export` to send the export to a tmux pane, a file that an agent reads, Avante or a different tool.
+Each export (`C` and `:Fathom export`) copies the markdown to the clipboard. It also calls `export.on_export` if you set it. Use `on_export` to send the export to a tmux pane, a file that an agent reads, Avante or a different tool.
 
 ```lua
 require("fathom").setup({
