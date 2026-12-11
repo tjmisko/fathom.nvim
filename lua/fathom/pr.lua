@@ -984,6 +984,10 @@ end
 
 local function reset_review_state()
   unmap_enter()
+  pcall(function()
+    require("fathom.ui.thread").close()
+    require("fathom.ui.signs").clear_all()
+  end)
   storage.set_dir(nil)
   focus.set(nil)
   store.reset()
@@ -1373,6 +1377,10 @@ function M._refresh_apply(session, refresh)
   session.refresh_error = nil
   session.refreshed_at = os.time()
   session.title = snapshot.title
+  -- Threads in the diff are drawn from the snapshot.
+  pcall(function()
+    require("fathom.marks").refresh()
+  end)
   if not previous or previous.body ~= snapshot.body then
     -- Applies to the file panel from its next attach (the next open or
     -- :Fathom view reset).

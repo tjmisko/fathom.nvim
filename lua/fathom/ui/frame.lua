@@ -62,6 +62,12 @@ function M.highlights_setup()
   fg_of("FathomHash", "Special")
   fg_of("FathomHeading", "Title", { bold = true })
   fg_of("FathomCode", "String")
+  -- Threads in the diff: signs and the thread float.
+  fg_of("FathomDraftAuthor", "Special", { bold = true })
+  fg_of("FathomSignOpen", "DiagnosticInfo")
+  fg_of("FathomSignDraft", "Special")
+  fg_of("FathomSignResolved", "NonText")
+  fg_of("FathomSignOutdated", "DiagnosticWarn")
   vim.api.nvim_set_hl(0, "FathomRule", { link = "FloatBorder" })
 end
 

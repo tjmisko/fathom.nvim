@@ -8,6 +8,7 @@ local M = {}
 ---@field export FathomExportConfig
 ---@field codediff FathomCodediffConfig
 ---@field focus FathomFocusConfig
+---@field ui FathomUiConfig
 
 ---@class FathomExportConfig
 ---@field header string header block prepended to exported markdown
@@ -60,9 +61,13 @@ local M = {}
 ---@field forward string|false move a PR review to the PR's new head
 ---@field move_draft string|false put the draft picked with m on the finish screen on the cursor line
 ---@field overview string|false open the PR overview
+---@field thread_open string|false open the thread or draft on the cursor line in a float
 
 ---@class FathomCodediffConfig
 ---@field readonly boolean
+
+---@class FathomUiConfig
+---@field virtual_text boolean show threads (and drafts) as virtual lines under their lines in a PR review, not only signs
 
 ---@class FathomFocusConfig
 ---@field enabled boolean order the file panel by the PR's review focus
@@ -118,6 +123,7 @@ M.defaults = {
     forward = "<leader>vf",
     move_draft = "<leader>vm",
     overview = "<leader>vo",
+    thread_open = "<leader>vt",
     -- Help
     show_help = "?",
     -- Popup keymaps
@@ -148,6 +154,9 @@ M.defaults = {
     repo_dirs = {}, -- where :Fathom owner/repo#18 looks for a checkout of owner/repo
     worktree_cmd = nil, -- function(branch, base) returning argv that creates a worktree and prints its path last
     first_open_wait_ms = 300, -- a PR never opened before waits this long for gh to name its branches before fetching
+  },
+  ui = {
+    virtual_text = false, -- PR reviews: threads and drafts as virtual lines under their lines; signs only when false
   },
   focus = {
     enabled = false, -- Core files first, then Peripheral, each with its intent

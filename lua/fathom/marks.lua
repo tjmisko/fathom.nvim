@@ -34,13 +34,33 @@ local function build_comment_box(text, type_name, hl)
   return virt_lines
 end
 
----@param bufnr number
----@param side? "old"|"new"
----@param file_override? string file path to use directly instead of parsing buffer name
 ---@type table<number, table<string, {start: number, stop: number|nil}>> extmark ids by buffer and comment id
 local tracked = {}
 
-function M.render_for_buffer(bufnr, side, file_override)
+---In a PR review the signs are ui/signs.lua's (one for every draft and
+---thread), and the comment boxes show only with ui.virtual_text.
+---@return boolean
+local function pr_review()
+  local ok, pr = pcall(require, "fathom.pr")
+  return ok and pr.session ~= nil
+end
+
+---Are comment boxes drawn under the comments? Always in a local review; in a
+---PR review only with ui.virtual_text.
+---@param pr boolean
+---@return boolean
+local function boxes_shown(pr)
+  if not pr then
+    return true
+  end
+  return require("fathom.ui.signs").virtual_text_enabled()
+end
+
+---@param bufnr number
+---@param side? "old"|"new"
+---@param file_override? string file path to use directly instead of parsing buffer name
+---@param opts? { pr: boolean } pr: a PR review's pane (see pr_review)
+function M.render_for_buffer(bufnr, side, file_override, opts)
   if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
     return
   end
@@ -74,6 +94,8 @@ function M.render_for_buffer(bufnr, side, file_override)
   tracked[bufnr] = {}
 
   local cfg = config.get()
+  local pr = opts ~= nil and opts.pr == true
+  local boxes = boxes_shown(pr)
 
   for _, comment in ipairs(comments) do
     local type_info = cfg.comment_types[comment.type]
@@ -85,7 +107,10 @@ function M.render_for_buffer(bufnr, side, file_override)
       -- Its lines are on the head the review moved past.
       name = "outdated " .. name
     end
-    local virt_lines = build_comment_box(comment.text, name, hl)
+    local virt_lines = boxes and build_comment_box(comment.text, name, hl) or nil
+    if pr then
+      icon = nil
+    end
 
     if comment.line == 0 then
       pcall(vim.api.nvim_buf_set_extmark, bufnr, ns_id, 0, 0, {
@@ -95,12 +120,12 @@ function M.render_for_buffer(bufnr, side, file_override)
         virt_lines_above = true,
       })
       -- Scroll windows to reveal virt_lines above row 0
-      local virt_line_count = #virt_lines
+      local virt_line_count = virt_lines and #virt_lines or 0
       for _, win in ipairs(vim.api.nvim_list_wins()) do
         if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == bufnr then
           vim.api.nvim_win_call(win, function()
             local view = vim.fn.winsaveview()
-            if view.topline <= 1 then
+            if view.topline <= 1 and virt_line_count > 0 then
               view.topfill = virt_line_count
               vim.fn.winrestview(view)
             end
@@ -171,7 +196,8 @@ end
 ---@param mod_buf number
 ---@param orig_file string|nil
 ---@param mod_file string|nil
-function M.align_buffers(orig_buf, mod_buf, orig_file, mod_file)
+---@param opts? { pr: boolean } pr: a PR review's panes, where boxes follow ui.virtual_text and threads add their virtual lines
+function M.align_buffers(orig_buf, mod_buf, orig_file, mod_file, opts)
   if orig_buf and vim.api.nvim_buf_is_valid(orig_buf) then
     vim.api.nvim_buf_clear_namespace(orig_buf, ns_padding, 0, -1)
   end
@@ -188,13 +214,23 @@ function M.align_buffers(orig_buf, mod_buf, orig_file, mod_file)
 
   -- Build height maps: attach_line -> total virt_line height per side
   -- Skip file comments (line 0) since they render identically on both sides
+  local pr = opts ~= nil and opts.pr == true
+  local boxes = boxes_shown(pr)
   local function build_height_map(file, side)
     if not file then return {} end
     local map = {}
-    for _, comment in ipairs(store.get_for_file(file, side)) do
-      if comment.line ~= 0 and (comment.side or "new") == side then
-        local height, attach_line = comment_box_height(comment)
-        map[attach_line] = (map[attach_line] or 0) + height
+    if boxes then
+      for _, comment in ipairs(store.get_for_file(file, side)) do
+        if comment.line ~= 0 and (comment.side or "new") == side then
+          local height, attach_line = comment_box_height(comment)
+          map[attach_line] = (map[attach_line] or 0) + height
+        end
+      end
+    end
+    if pr then
+      local thread_side = side == "old" and "LEFT" or "RIGHT"
+      for line, height in pairs(require("fathom.ui.signs").virt_heights(file, thread_side)) do
+        map[line] = (map[line] or 0) + height
       end
     end
     return map
@@ -235,15 +271,22 @@ function M.refresh()
 
   local orig_buf, mod_buf = hooks.get_buffers()
   local orig_path, mod_path = hooks.get_paths()
+  local opts = { pr = pr_review() }
   if orig_buf then
-    M.render_for_buffer(orig_buf, "old", orig_path)
+    M.render_for_buffer(orig_buf, "old", orig_path, opts)
   end
   if mod_buf then
-    M.render_for_buffer(mod_buf, "new", mod_path)
+    M.render_for_buffer(mod_buf, "new", mod_path, opts)
+  end
+  if opts.pr then
+    -- Drafts and threads from the snapshot: signs, and virtual lines.
+    pcall(function()
+      require("fathom.ui.signs").refresh()
+    end)
   end
 
   if orig_buf and mod_buf and (orig_path or mod_path) then
-    M.align_buffers(orig_buf, mod_buf, orig_path, mod_path)
+    M.align_buffers(orig_buf, mod_buf, orig_path, mod_path, opts)
   end
 end
 
@@ -298,6 +341,9 @@ function M.clear_all()
       vim.api.nvim_buf_clear_namespace(bufnr, ns_padding, 0, -1)
     end
   end
+  pcall(function()
+    require("fathom.ui.signs").clear_all()
+  end)
 end
 
 return M

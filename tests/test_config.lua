@@ -21,4 +21,17 @@ T["should replace the default order when a shorter comment_order is given"] = fu
   config.setup({ comment_order = { "note", "issue" } })
   eq(config.get().comment_order, { "note", "issue" })
 end
+T["should open threads with <leader>vt and show signs, not virtual text, when not configured"] = function()
+  config.setup({})
+  eq(config.get().keymaps.thread_open, "<leader>vt")
+  eq(config.get().ui, { virtual_text = false })
+end
+
+T["should turn virtual text on and keep the other defaults when ui.virtual_text is set"] = function()
+  config.setup({ ui = { virtual_text = true }, keymaps = { thread_open = false } })
+  eq(config.get().ui.virtual_text, true)
+  eq(config.get().keymaps.thread_open, false)
+  eq(config.defaults.ui.virtual_text, false)
+end
+
 return T

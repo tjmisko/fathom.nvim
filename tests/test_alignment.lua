@@ -203,4 +203,45 @@ T["topfill for file comments"]["does not set topfill when window is scrolled pas
   eq(0, view.topfill)
 end
 
+T["pr review"] = MiniTest.new_set()
+
+local ns_marks = vim.api.nvim_create_namespace("fathom")
+
+local function marks_on(buf)
+  return vim.api.nvim_buf_get_extmarks(buf, ns_marks, 0, -1, { details = true })
+end
+
+T["pr review"]["should leave the signs to the thread signs and hide the boxes when virtual text is off"] = function()
+  store.add("test.lua", 4, "issue", "a box", nil, "new")
+  marks.render_for_buffer(mod_buf, "new", "test.lua", { pr = true })
+  local found = marks_on(mod_buf)
+  eq(#found, 1)
+  eq(found[1][4].sign_text, nil)
+  eq(found[1][4].virt_lines, nil)
+  marks.align_buffers(orig_buf, mod_buf, "test.lua", "test.lua", { pr = true })
+  eq(#vim.api.nvim_buf_get_extmarks(orig_buf, ns_padding, 0, -1, {}), 0)
+end
+
+T["pr review"]["should draw the boxes without signs when virtual text is on, aligned as before"] = function()
+  config.setup({ ui = { virtual_text = true } })
+  store.add("test.lua", 4, "issue", "a box", nil, "new")
+  marks.render_for_buffer(mod_buf, "new", "test.lua", { pr = true })
+  local found = marks_on(mod_buf)
+  eq(found[1][4].sign_text, nil)
+  eq(#found[1][4].virt_lines, 3)
+  marks.align_buffers(orig_buf, mod_buf, "test.lua", "test.lua", { pr = true })
+  local padding = vim.api.nvim_buf_get_extmarks(orig_buf, ns_padding, 0, -1, { details = true })
+  eq(#padding, 1)
+  eq(#padding[1][4].virt_lines, 3)
+end
+
+T["pr review"]["should keep the icon signs and boxes in a local review whatever ui.virtual_text says"] = function()
+  config.setup({ ui = { virtual_text = false } })
+  store.add("test.lua", 4, "issue", "a box", nil, "new")
+  marks.render_for_buffer(mod_buf, "new", "test.lua")
+  local found = marks_on(mod_buf)
+  neq(found[1][4].sign_text, nil)
+  eq(#found[1][4].virt_lines, 3)
+end
+
 return T
