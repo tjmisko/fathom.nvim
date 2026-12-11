@@ -266,12 +266,14 @@ finish screen; closing the tab another way pauses.
 - **Anchors.** The model is unchanged. A local review is pinned like a PR
   review, to one of:
   - the working tree: the commit is the literal `WORKTREE` (the files on
-    disk), keyed by the branch checked out. `:Fathom open`, `:Fathom branch`
-    of the branch checked out, and notes on any file (`:Fathom note` outside
-    a review) all go to this review.
+    disk). `:Fathom open` and notes on any file (`:Fathom note` outside a
+    review) are keyed by the branch checked out, old side HEAD. `:Fathom
+    branch` of the branch checked out is keyed `<branch>...<base>`, old side
+    the merge base: its LEFT anchors name other lines than `:Fathom open`'s,
+    so the two never share a review file.
   - a commit: the new side of `:Fathom commits A B` (keyed `A..B`, full
-    hashes) or of `:Fathom branch` of a branch not checked out (keyed by the
-    branch).
+    hashes) or of `:Fathom branch` of a branch not checked out (keyed
+    `<branch>...<base>`, like the same branch checked out).
 - **Moving.** A local review reopened on another commit than it was pinned
   to (the branch moved, or it was reviewed once checked out and once not)
   carries its drafts there with the anchor-carrying code; `git diff A`

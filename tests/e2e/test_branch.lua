@@ -242,7 +242,7 @@ T["should keep the drafts made on another branch out of this branch's review"] =
   child.type_keys("made on feature", "<C-s>")
   E.wait_for([[require("fathom.drafts").count() == 1]], "comment stored")
   E.wait_for(E.BACK_IN_DIFF, "focus back in diff") -- stopinsert is deferred; don't type into the pane
-  eq(child.lua_get([[require("fathom.drafts").target_current().key]]), "feature")
+  eq(child.lua_get([[require("fathom.drafts").target_current().key]]), "feature...main")
   child.cmd("tabclose") -- a pause: the drafts stay
   E.wait_for([[require("fathom.review_local").session == nil]], "review closed")
 
@@ -254,7 +254,7 @@ T["should keep the drafts made on another branch out of this branch's review"] =
   eq(child.lua_get([[require("fathom.drafts").count()]]), 0)
   -- feature's review still has its draft.
   local slug = child.lua_get([[require("fathom.drafts").target_current().repo]])
-  eq(child.lua_get([[#require("fathom.core.review").review_load_local(...).drafts]], { slug, "feature" }), 1)
+  eq(child.lua_get([[#require("fathom.core.review").review_load_local(...).drafts]], { slug, "feature...main" }), 1)
 end
 
 return T

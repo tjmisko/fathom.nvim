@@ -93,10 +93,38 @@ T["target_for_args"]["should review the branch checked out on the working tree a
   local feature = git("rev-parse", "HEAD")
   local main = git("rev-parse", "main")
   local current = assert(review_local.target_for_args(repo, { "main..." }))
-  eq({ current.target.key, current.target.commit, current.base }, { "feature", "WORKTREE", main })
+  eq({ current.target.key, current.target.commit, current.base }, { "feature...main", "WORKTREE", main })
+  eq(current.title, "feature against main")
   git("checkout", "-q", "main")
   local other = assert(review_local.target_for_args(repo, { "main...feature" }))
-  eq({ other.target.key, other.target.commit, other.base }, { "feature", feature, main })
+  eq({ other.target.key, other.target.commit, other.base }, { "feature...main", feature, main })
+end
+
+T["target_for_args"]["should keep the working tree's review apart from the branch review when the branch is ahead of its base"] = function()
+  git("checkout", "-q", "-b", "feature")
+  vim.fn.writefile({ "one", "TWO", "three" }, repo .. "/a.txt")
+  git("commit", "-q", "-am", "two")
+  local open = assert(review_local.target_for_args(repo, {}))
+  local branch = assert(review_local.target_for_args(repo, { "main..." }))
+  -- Same new side (the working tree), different old sides: HEAD and the merge base.
+  eq({ open.target.commit, branch.target.commit }, { "WORKTREE", "WORKTREE" })
+  eq(open.base ~= branch.base, true)
+  local path_open = storage.review_local_path(open.target.repo, open.target.key)
+  local path_branch = storage.review_local_path(branch.target.repo, branch.target.key)
+  eq(path_open ~= path_branch, true)
+  -- A LEFT draft made in :Fathom open is not shown in the branch review.
+  local review = assert(core_review.review_new({ repo = open.target.repo, branch = open.target.key, commit = "WORKTREE" }))
+  assert(core_review.review_draft_add(review, { anchor = { path = "a.txt", side = "LEFT", line = 2 }, body = "on HEAD" }))
+  assert(core_review.review_save(review))
+  eq(core_review.review_load_local(branch.target.repo, branch.target.key), nil)
+end
+
+T["target_for_args"]["should key a branch review by what it is compared against"] = function()
+  git("checkout", "-q", "-b", "feature")
+  git("branch", "release")
+  local against_main = assert(review_local.target_for_args(repo, { "main..." }))
+  local against_release = assert(review_local.target_for_args(repo, { "release..." }))
+  eq({ against_main.target.key, against_release.target.key }, { "feature...main", "feature...release" })
 end
 
 T["target_for_args"]["should say why when the revisions or arguments make no sense"] = function()

@@ -3,11 +3,13 @@
 -- core/storage) and the finish screen with GitHub hidden.
 --
 -- A local review is pinned like a PR review (rule 4), to one of:
---   - the working tree: commit "WORKTREE", keyed by the branch checked out
---     (`:Fathom open`, `:Fathom branch` of the current branch, and notes on
---     any file); the old side is HEAD, or the merge base with the base
+--   - the working tree: commit "WORKTREE". `:Fathom open` and notes on any
+--     file are keyed by the branch checked out, with HEAD as the old side;
+--     `:Fathom branch` of the branch checked out is keyed "<branch>...<base>",
+--     with the merge base as the old side, so LEFT anchors of the two never
+--     share a file while naming different old sides
 --   - a commit: the new side of `:Fathom commits A B` (keyed "A..B") or of a
---     branch that is not checked out (keyed by the branch)
+--     branch that is not checked out (keyed "<branch>...<base>")
 -- A review reopened on another commit than it was pinned to (a branch that
 -- moved, or reviewed once checked out and once not) carries its drafts there
 -- with the core's anchor carrying, marking what cannot be carried outdated.
@@ -177,9 +179,18 @@ function M.target_commits(root, rev_old, rev_new)
   }
 end
 
+---The key of a branch review: the branch and what it is compared against.
+---@param branch string
+---@param base string
+---@return string
+function M.key_branch(branch, base)
+  return branch .. "..." .. base
+end
+
 ---`:Fathom branch`: `base...` (the branch checked out, with its uncommitted
 ---work) is the working tree; `base...target` is pinned to target's commit.
----Both are keyed by the branch reviewed.
+---Both are keyed "<branch>...<base>": their old side is the merge base, not
+---the HEAD `:Fathom open` shows, so they must not share its review file.
 ---@param root string
 ---@param base string
 ---@param target string|nil nil for the branch checked out
@@ -199,6 +210,7 @@ function M.target_branch(root, base, target)
     worktree.base = merge_base ~= "" and merge_base or base
     worktree.target.base = base
     worktree.title = worktree.target.key .. " against " .. base
+    worktree.target.key = M.key_branch(worktree.target.key, base)
     return worktree
   end
   local commit = commit_of(root, target)
@@ -207,7 +219,7 @@ function M.target_branch(root, base, target)
   end
   local merge_base = git_out(root, { "merge-base", base, commit })
   return {
-    target = { kind = "local", repo = repo.slug, key = target, commit = commit, base = base },
+    target = { kind = "local", repo = repo.slug, key = M.key_branch(target, base), commit = commit, base = base },
     repo = repo,
     base = (merge_base and merge_base ~= "") and merge_base or base,
     title = target .. " against " .. base,
