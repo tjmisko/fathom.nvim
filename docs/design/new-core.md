@@ -1,0 +1,264 @@
+# fathom.nvim: the new core
+
+Status: draft for review, 2026-12-10. The prototypes for the screens are in
+`proto/` (`proto/run finish`, `proto/run pr`).
+
+## What it is for
+
+Reviewing work an agent did, quickly, and sending specific feedback back:
+to the agent's prompt, to GitHub as a review, to the clipboard, or as a PR
+comment or issue. Two ways in:
+
+1. **From inside an agent.** Ctrl+G in Claude Code, Codex or pi opens
+   `$EDITOR` on the prompt; `:Fathom` from that buffer reviews the work and
+   writes the feedback into the prompt.
+2. **From the shell.** `review [PR]` runs `nvim "+Fathom [PR]"`.
+
+Speed is the priority. GitHub is never on the path to seeing something.
+
+## Rules
+
+These hold everywhere; tests check them.
+
+1. **Opening never waits on GitHub when there is a cache.** The first open of
+   a PR never seen before waits only on `git fetch`.
+2. **Only you change your drafts.** A pull never touches them.
+3. **fathom only creates things on GitHub.** It never edits or deletes
+   anything already there (v1).
+4. **A review is pinned to the commit it was opened on.** Every draft is
+   anchored to (commit, path, side, lines).
+5. **A submit happens at most once.** "Submitting" is recorded before the
+   request; an interrupted submit is checked against GitHub before it is
+   sent again.
+
+## Model
+
+Local state is the source of truth. GitHub is read into a cache and written
+to only at submit, and for PR comments and issues, which post at once.
+
+```
+Review       one per PR (or per local diff)
+  repo, pr number, commit (pinned), base, head branch
+  body, decision (comment | changes | approve)
+  drafts[]
+  submission: nil | { state = submitting | done, review_id, commit, at }
+
+Draft
+  id (stable), type (note | suggestion | issue | praise | question)
+  anchor: { commit, path, side, line, line_end } | { commit, path } (file)
+  reply_to: thread id, for replies to existing GitHub threads
+  body, created, updated
+  outdated: true when moving the review forward could not carry it
+
+Cache        one per PR, replaced whole on each pull
+  fetched_at, head_oid, title, body, state, author, base, head
+  checks, reviews, threads[] (path, line, side, resolved, outdated,
+  comments[]), timeline[] (comments, reviews, pushes), files[]
+```
+
+### Storage
+
+JSON, a `version` field in every file, written atomically (temp file, then
+rename).
+
+| What | Where |
+|---|---|
+| Reviews | `~/.local/share/nvim/fathom/<repo>/pr-<n>.json`, `…/local-<branch>.json` |
+| Archived (x on the finish screen) | `…/<repo>/archive/` (`:Fathom restore`) |
+| Cache | `~/.cache/fathom/<repo>/pr-<n>.json` |
+| Worktrees | wherever `pr.worktree_cmd` puts them; kept after a review |
+
+## Reading from GitHub: pull
+
+- **One GraphQL query** fills the cache: PR fields, files, review threads
+  with comments, your pending review if any, and issue comments. Measured at
+  cost 1. Separate paginated queries only when a connection has more than 100.
+- **When:** on open, in the background, after drawing from the cache;
+  `R` in the overview; `:Fathom pull`.
+- **Picker:** opening it runs one fetch of every PR head
+  (`+refs/pull/*/head:refs/remotes/origin/pr/*`) and one list query, both in
+  the background.
+- **`fathom prefetch <pr>`** (headless, `nvim -l`): fetch, worktree, cache.
+  For agent hooks later; not wired to any hook in v1.
+
+### The PR head moves
+
+A pull that finds a new head says so ("#18 moved 2 commits ahead") and offers
+to move the review forward. Moving is local: `git diff old..new` carries each
+draft to its new line; a draft whose lines changed is marked outdated and
+must be fixed or dropped before submit. Not moving submits against the
+commit you read.
+
+## Writing to GitHub
+
+### Submit (from the finish screen)
+
+1. Check every anchor against the PR's diff at the review's commit, locally.
+   A line outside the diff becomes a file-level comment
+   (`subjectType: FILE`); a file outside the diff goes into the review body as
+   `path:line`.
+2. Record `submission = submitting`.
+3. `addPullRequestReview` with `commitOID`, no event, and the new threads.
+4. `addPullRequestReviewThreadReply` with the review id, for each reply.
+5. `submitPullRequestReview` with the decision and body.
+6. Record `submission = done`, archive the drafts.
+
+Steps 3 to 5 are at most three requests. Aliased mutations are not
+transactional: each alias maps back to one draft, so a partial failure
+retries only what failed. If an interrupted submit is found on the next
+open, fathom looks for your review on that commit before sending again.
+
+### PR comments and issues
+
+Post at once. They show in the conversation immediately with "posting", then
+settle; a failure keeps the text, and `c` reopens it.
+
+## Sending to the agent
+
+`:Fathom` remembers the buffer it was called from. When that buffer is a
+file (the agent's prompt file under Ctrl+G), "Agent prompt" is offered and on
+by default; the export is written into it, and Neovim exits with status 0
+(agents drop the edit on a non-zero exit).
+
+The agent is named from the file's path, for the finish screen only:
+
+| Agent | Prompt file |
+|---|---|
+| pi | `$TMPDIR/pi-editor-*/prompt.md` (also `$PI_CODING_AGENT`) |
+| Codex | `~/.codex/editor/.tmp*.md` |
+| Claude Code | to check |
+
+Agents strip trailing whitespace; the export must not depend on it.
+
+## Screens
+
+### Finish screen (`:wq` in the review)
+
+Prototype: `proto/finish.lua`. One box of two windows: a pinned header and a
+scrolling list.
+
+- Header: `#18 title`; `repo  a1b2c3d ← branch  N comments`; Decision
+  (`c` `r` `a`, one chosen, its key inside the filled label); Send to (`p`
+  agent prompt, `g` GitHub, `y` clipboard; toggles); the send line, which
+  says what Enter will do and becomes the status while sending.
+- List: the review body first (`e` edits), then the drafts: type, path,
+  range, first line; `space` expands to the code and full text; `o` jumps to
+  the draft in the diff. `j`/`k` move; the cursor stays off the labels.
+- Enter sends. Each destination reports in the header: spinner, `✓`, or
+  `✗` with the reason. On success it closes; on failure it stays, the
+  destinations that succeeded switch off, and Enter retries the rest.
+- `q` pauses (drafts kept), `x` archives the drafts. Both only here.
+
+Defaults:
+
+| Opened from | Agent prompt | GitHub | Clipboard |
+|---|---|---|---|
+| An agent's Ctrl+G | on | off | off |
+| `review` / `:Fathom pr` | hidden | on | off |
+
+### PR overview (`<leader>vo`)
+
+Prototype: `proto/pr.lua`. A large window over the diff (up to 130 columns,
+full height), same two-window frame.
+
+- Header: `#18 title` and state; author, `base ← head`, commit, diffstat;
+  checks, review state, open threads, and freshness ("cached 4 min ago" with
+  a spinner while refreshing, then "updated just now").
+- Body: the description as "@author opened", then comments, reviews and
+  pushes, oldest first. Light markdown: headings, bullets, fenced code;
+  inline code from treesitter. Text wraps at 96 columns.
+- Keys: `]]`/`[[` between entries, `c` comment, `R` refresh, `gx` open on
+  GitHub, `q` close.
+
+### Threads in the diff
+
+- Signs by default; `ui.virtual_text = true` shows threads under their
+  lines instead. Sign color: your draft, someone's open thread, resolved,
+  outdated.
+- `]n`/`[n` (fathom's existing keys) move between drafts and threads,
+  across files.
+- `<leader>vt` opens the thread on the current line: its comments, `r`
+  replies (a draft, sent with the review), `e` edits your draft.
+- Open question: a float anchored to the line, or a split at the bottom that
+  follows `]n`. Prototype both.
+
+### Keys
+
+Review buffers keep every normal Neovim key; review actions are under
+`<leader>v`. New: `<leader>vo` overview, `<leader>vt` thread. `K` stays LSP
+hover. Plain keys are used only inside fathom's own windows.
+
+## Code layout
+
+```
+lua/fathom/
+  core/
+    review.lua     drafts and reviews: add, edit, move, archive; the rules
+    storage.lua    versioned JSON, atomic writes, paths
+    anchor.lua     check anchors against a diff; carry them across commits
+    cache.lua      read and replace PR snapshots
+  git.lua          async git: fetch, worktrees, diffs, line mapping
+  github.lua       async gh api graphql: pull, submit, post comment/issue
+  agent.lua        prompt-file detection and export
+  ui/
+    finish.lua     finish screen
+    overview.lua   PR overview
+    thread.lua     thread view
+    signs.lua      signs and virtual text from reviews and the cache
+    frame.lua      the pinned-header two-window box, shared
+  cli.lua          prefetch, for nvim -l
+```
+
+`core/` has no UI and no network: plain functions over data, tested
+directly. `git.lua` and `github.lua` take a runner, so tests stub the
+processes. Everything that touches the network runs in the background and
+reports through callbacks; nothing in `ui/` waits on it.
+
+## Order of work
+
+Each step is usable and tested on its own.
+
+1. **Core:** `core/` with storage, the model, anchors and the rules. No UI.
+2. **Open fast:** `git.lua`, cache, pull, persistent worktrees; the new open
+   path in `pr.lua`. Measure the first and repeat open.
+3. **Finish screen and agent prompt:** `ui/frame.lua`, `ui/finish.lua`,
+   `agent.lua`; sending to the agent and clipboard.
+4. **Submit to GitHub:** anchors checked against the diff, the three-step
+   submit, the at-most-once record.
+5. **Overview and threads:** `ui/overview.lua`, PR comments, `ui/signs.lua`,
+   `ui/thread.lua`, replies.
+6. **Move the head:** detection on pull, carrying drafts forward, outdated
+   drafts on the finish screen.
+7. **Switch over:** local reviews (working tree, commits, branch) onto the
+   new core; delete the upstream modules; credit line to "inspired by".
+
+## Testing
+
+- **Unit tests** for `core/`: plain data in, data out, no processes.
+- **Stubbed processes** for `git.lua` and `github.lua`: the runner is
+  replaced, so tests can make gh hang, fail, or answer partway.
+- **Live tests against GitHub**, `make test-live`, on a sandbox repository,
+  `tjmisko/fathom-ops`. They catch what stubs cannot: one pending review per
+  PR, lines outside the diff, aliased mutations failing partway. Opt-in; they
+  need `gh auth` and create PRs and reviews in the sandbox.
+- **Interrupted submits:** after the review is created and before the
+  replies; partway through the replies; after the submit and before it is
+  recorded. Each must end with exactly one review on GitHub.
+- **Carrying drafts to a new head:** a moved line is followed; an edited or
+  deleted line marks the draft outdated; a renamed file is followed.
+- **Timing is measured, not asserted.** The target is 100ms from `:Fathom`
+  to the diff on screen for a cached PR. `make bench` times the open paths
+  and flags a run that is slow on known-fast hardware; it never fails the
+  test suite, because timing assertions are flaky.
+- **Unusual inputs** (binary files, renames, deleted files, CRLF,
+  pagination past 100, non-ASCII paths, forks, PRs closed mid-review) come
+  later.
+
+Existing comments and paused reviews from the current fathom are not
+migrated; the new core starts clean and leaves the old files alone.
+
+## Open questions
+
+- Thread view: float or bottom split (prototype both in step 5).
+- Claude Code's prompt file path, for naming the agent.
+- Whether `fathom prefetch` needs agent hooks, after measuring step 2.
