@@ -375,4 +375,51 @@ T["counts"]["should count nothing when the state dir is empty or malformed"] = f
   eq(pr.counts(state_with({ ["comments.json"] = { ["a.txt"] = "not a list" } })).comments, 0)
 end
 
+T["moved_message"] = MiniTest.new_set()
+
+local PINNED = "a1b2c3d4e5f6"
+local NEW = "f6e5d4c3b2a1"
+
+T["moved_message"]["should say how many commits the head moved and how to move the review"] = function()
+  eq(pr.moved_message(18, { oid = NEW, count = 2, rewritten = false }, PINNED, "<leader>vf"),
+    "#18 moved 2 commits ahead; <leader>vf or :Fathom forward moves the review to it, or keep reviewing a1b2c3d")
+end
+
+T["moved_message"]["should use the singular for one commit and name only the command without a key"] = function()
+  eq(pr.moved_message(7, { oid = NEW, count = 1, rewritten = false }, PINNED, nil),
+    "#7 moved 1 commit ahead; :Fathom forward moves the review to it, or keep reviewing a1b2c3d")
+end
+
+T["moved_message"]["should say the head was rewritten and offer force"] = function()
+  expect_match(pr.moved_message(7, { oid = NEW, count = 3, rewritten = true }, PINNED, nil),
+    "^#7 was rewritten %(now f6e5d4c%); :Fathom forward force moves the review to it")
+end
+
+T["moved_message"]["should name the new commit when the count is unknown"] = function()
+  expect_match(pr.moved_message(7, { oid = NEW, rewritten = false }, PINNED, nil), "^#7 moved to f6e5d4c;")
+end
+
+T["forward"] = MiniTest.new_set()
+
+T["forward"]["should refuse outside a review and with an unknown option"] = function()
+  local notes = {}
+  local notify = vim.notify
+  vim.notify = function(msg) table.insert(notes, msg) end
+  local session = pr.session
+  pr.session = nil
+  pr.forward()
+  pr.draft_move()
+  pr.session = { number = 7 }
+  pr.forward("sideways")
+  pr.draft_move()
+  pr.session = session
+  vim.notify = notify
+  eq(notes, {
+    "Not in a pull request review",
+    "Not in a pull request review",
+    "Unknown forward option: sideways (try :Fathom forward force)",
+    "Nothing to move: press m on a draft on the finish screen first",
+  })
+end
+
 return T

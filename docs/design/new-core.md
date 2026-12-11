@@ -94,6 +94,15 @@ draft to its new line; a draft whose lines changed is marked outdated and
 must be fixed or dropped before submit. Not moving submits against the
 commit you read.
 
+- `:Fathom forward` (`<leader>vf`, named in the notice) moves it. Old-side
+  drafts are carried through the diff between the two merge bases when the
+  base moved. The worktree fast-forwards to the new head and the diff
+  reopens there.
+- It is refused while the worktree has uncommitted changes, is not on the
+  review's commit, or a submit is recorded. A head that no longer contains
+  the review's commit (rewritten) is announced as such and needs
+  `:Fathom forward force` (`git reset --keep`).
+
 ## Writing to GitHub
 
 ### Submit (from the finish screen)
@@ -198,6 +207,10 @@ scrolling list.
 - A draft GitHub keeps refusing (a reply to a deleted thread) stops the
   submit with an error naming the draft and a key that moves it into the
   review body.
+- Outdated drafts are marked and block GitHub until fixed: `m` picks one
+  and `:Fathom move` (`<leader>vm`) puts it on the cursor line, `b` moves it
+  into the review body, `D` deletes it. The agent prompt and the clipboard
+  still take it, marked "(outdated)".
 
 Defaults:
 
@@ -238,7 +251,8 @@ full height), same two-window frame.
 ### Keys
 
 Review buffers keep every normal Neovim key; review actions are under
-`<leader>v`. New: `<leader>vo` overview, `<leader>vt` thread. `K` stays LSP
+`<leader>v`. New: `<leader>vo` overview, `<leader>vt` thread, `<leader>vf`
+move forward, `<leader>vm` move a picked draft. `K` stays LSP
 hover. Plain keys are used only inside fathom's own windows.
 
 ## Code layout

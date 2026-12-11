@@ -50,6 +50,10 @@ end
 ---@field refresh_error string|nil why the last refresh from GitHub failed
 ---@field fetch_error string|nil why the background fetch failed
 ---@field head_fetch_started boolean|nil the head branch gh named has been looked for (see _head_fetch_apply)
+---@field pr_moved { oid: string, count: integer|nil, rewritten: boolean }|nil what the last moved-head notice said
+---@field head_oid_fetching string|nil a head GitHub named that a background fetch is getting
+---@field forward_running boolean|nil :Fathom forward is moving the review
+---@field move_pending { id: string, store_id: string|nil }|nil the draft m on the finish screen picked; :Fathom move puts it on the cursor line
 
 ---@type FathomPrSession|nil
 M.session = nil
@@ -1058,17 +1062,66 @@ local function open_review_tab(worktree, head, base)
   return tab
 end
 
----Record and announce a PR head past the one the review is pinned to.
+---What the PR head moving says: "#18 moved 2 commits ahead", how to move
+---the review forward, and that not moving keeps the commit read.
+---@param number integer
+---@param moved { oid: string, count: integer|nil, rewritten: boolean }
+---@param pinned string the commit the review is on
+---@param key string|nil the forward key, when mapped
+---@return string
+function M.moved_message(number, moved, pinned, key)
+  local how = key and (key .. " or :Fathom forward") or ":Fathom forward"
+  local keep = string.format("or keep reviewing %s", pinned:sub(1, 7))
+  if moved.rewritten then
+    return string.format(
+      "#%d was rewritten (now %s); %s force moves the review to it, %s",
+      number,
+      moved.oid:sub(1, 7),
+      how,
+      keep
+    )
+  end
+  if not moved.count then
+    return string.format("#%d moved to %s; %s moves the review to it, %s", number, moved.oid:sub(1, 7), how, keep)
+  end
+  return string.format(
+    "#%d moved %d commit%s ahead; %s moves the review to it, %s",
+    number,
+    moved.count,
+    moved.count == 1 and "" or "s",
+    how,
+    keep
+  )
+end
+
+---The forward key from the config, nil when it is off.
+---@return string|nil
+local function forward_key()
+  local key = (config.get().keymaps or {}).forward
+  return type(key) == "string" and key ~= "" and key or nil
+end
+
+---Record and announce a PR head past the one the review is pinned to: how
+---many commits ahead, or rewritten when it does not contain the review's
+---commit. Local git only.
 ---@param session FathomPrSession
 ---@param oid string
 local function pr_moved_notify(session, oid)
   session.pr_oid_remote = oid
-  notify(string.format(
-    "#%d has new commits on GitHub (%s); this review stays on %s",
-    session.number,
-    oid:sub(1, 7),
-    session.pr_oid:sub(1, 7)
-  ))
+  local pinned = session.pr_oid
+  git.git_run(session.worktree, { "rev-list", "--count", pinned .. ".." .. oid }, nil, function(count_err, stdout)
+    if M.session ~= session or session.pr_oid_remote ~= oid then
+      return
+    end
+    git.git_run(session.worktree, { "merge-base", "--is-ancestor", pinned, oid }, nil, function(not_ancestor)
+      if M.session ~= session or session.pr_oid_remote ~= oid then
+        return
+      end
+      local count = not count_err and tonumber(vim.trim(stdout or "")) or nil
+      session.pr_moved = { oid = oid, count = count, rewritten = not_ancestor ~= nil }
+      notify(M.moved_message(session.number, session.pr_moved, pinned, forward_key()))
+    end)
+  end)
 end
 
 ---Fetch for a first open, with no cache to name base and head. gh gets a
@@ -1241,7 +1294,7 @@ end
 ---`on_done` runs when it lands.
 ---@param repo FathomPrRepo
 ---@param number integer
----@param names FathomPrNames
+---@param names FathomPrNames|nil nil fetches the PR head alone
 ---@return FathomPrFetch
 function M._fetch_behind_start(repo, number, names)
   local fetch = { done = false }
@@ -1312,6 +1365,7 @@ function M._refresh_apply(session, refresh)
   end
   local repo = session.repo
   M._head_fetch_apply(session, snapshot)
+  M._head_oid_apply(session, snapshot)
   local base = repo.remote .. "/" .. snapshot.base
   if snapshot.base == "" or base == session.base then
     return
@@ -1329,6 +1383,26 @@ function M._refresh_apply(session, refresh)
     end
     M.reset_view()
   end)
+end
+
+---A pull that names a PR head other than the review's commit and the moved
+---head already announced: fetch the PR head in the background, then announce
+---it as a background fetch would (_fetch_apply).
+---@param session FathomPrSession
+---@param snapshot fathom.Cache
+function M._head_oid_apply(session, snapshot)
+  local oid = type(snapshot.head_oid) == "string" and snapshot.head_oid or ""
+  if oid == "" or oid == session.pr_oid or oid == session.pr_oid_remote or oid == session.head_oid_fetching then
+    return
+  end
+  session.head_oid_fetching = oid
+  local fetch = M._fetch_behind_start(session.repo, session.number, nil)
+  fetch.on_done = function()
+    if session.head_oid_fetching == oid then
+      session.head_oid_fetching = nil
+    end
+    M._fetch_apply(session, fetch)
+  end
 end
 
 ---A head branch gh named after the open (a late answer on a first open) that
@@ -1533,6 +1607,197 @@ function M.exit(write)
     return
   end
   require("fathom.ui.finish").open(M.session)
+end
+
+-- Moving the review forward ------------------------------------------------------
+
+---Move the review to the PR's new head (:Fathom forward): carry every draft
+---from the review's commit to the new head with `git diff pinned new` (and
+---old-side lines with the diff between the two merge bases with the base,
+---when the base moved), mark the rest outdated with their old anchors, move
+---the worktree to the new head, and reopen the diff there. Local only.
+---Refused while the worktree has uncommitted changes, is not on the
+---review's commit, or a submit is recorded. A head that does not contain the
+---review's commit (rewritten) needs `force`: the worktree is then reset to
+---it with `git reset --keep`.
+---@param arg string|nil "force"
+function M.forward(arg)
+  local session = M.session
+  if not session then
+    notify("Not in a pull request review", vim.log.levels.WARN)
+    return
+  end
+  if arg ~= nil and arg ~= "" and arg ~= "force" then
+    notify("Unknown forward option: " .. arg .. " (try :Fathom forward force)", vim.log.levels.ERROR)
+    return
+  end
+  if session.forward_running then
+    return
+  end
+  local force = arg == "force"
+  session.forward_running = true
+  local function done()
+    session.forward_running = nil
+  end
+  spawn(function()
+    local repo, worktree, number = session.repo, session.worktree, session.number
+    local pinned = session.pr_oid
+    local _, new = await(git.rev_parse, repo.root, repo.remote .. "/pr/" .. number)
+    if not new then
+      fail(string.format("No %s/pr/%d to move to", repo.remote, number))
+    end
+    if new == pinned then
+      done()
+      notify(string.format("#%d is still at %s, the commit this review is on", number, pinned:sub(1, 7)))
+      return
+    end
+    local head_err, worktree_head = await(git.rev_parse, worktree, "HEAD")
+    if head_err or worktree_head ~= pinned then
+      fail(string.format("%s is not at %s, the commit this review is on; move it back first", worktree, pinned:sub(1, 7)))
+    end
+    if edit_count_async(worktree) > 0 then
+      fail(worktree .. " has uncommitted changes; commit or stash them before moving the review")
+    end
+    local core_review = require("fathom.core.review")
+    local saved, saved_err = core_review.review_load_pr(repo.slug, number)
+    if saved_err then
+      fail("Could not read the review: " .. saved_err)
+    end
+    local submission = saved and saved.submission
+    if submission and submission.state == "submitting" then
+      fail("A submit to GitHub was interrupted; resume it on the finish screen before moving the review")
+    end
+    if submission and submission.state == "done" then
+      fail("This review was submitted to GitHub; x on the finish screen archives it")
+    end
+    local not_ancestor = await(git.git_run, worktree, { "merge-base", "--is-ancestor", pinned, new }, nil)
+    if not_ancestor and not force then
+      fail(string.format(
+        "#%d no longer contains %s (rewritten, or the worktree has commits GitHub does not); :Fathom forward force resets %s to %s",
+        number,
+        pinned:sub(1, 7),
+        session.head,
+        new:sub(1, 7)
+      ))
+    end
+    local diff_err, head_diff = await(git.diff_text, worktree, pinned, new, nil)
+    if diff_err then
+      fail("Could not read the new commits: " .. diff_err)
+    end
+    local base_diff = nil
+    local _, base_old = await(git.git_run, worktree, { "merge-base", session.base, pinned }, nil)
+    local _, base_new = await(git.git_run, worktree, { "merge-base", session.base, new }, nil)
+    base_old, base_new = vim.trim(base_old or ""), vim.trim(base_new or "")
+    if base_old ~= "" and base_new ~= "" and base_old ~= base_new then
+      local base_err, text = await(git.diff_text, worktree, base_old, base_new, nil)
+      if base_err then
+        fail("Could not read how the base moved: " .. base_err)
+      end
+      base_diff = text
+    end
+
+    local finish = require("fathom.ui.finish")
+    store.load()
+    local review, persistable = finish.review_from_comments(session, store.get_all(), saved)
+    local result, carry_err = core_review.review_carry(review, new, head_diff, nil, { base_diff = base_diff })
+    if not result then
+      fail("Could not move the drafts: " .. tostring(carry_err))
+    end
+
+    if not_ancestor then
+      must({ "git", "-C", worktree, "reset", "--keep", "--quiet", new })
+    else
+      must({ "git", "-C", worktree, "merge", "--ff-only", "--quiet", new })
+    end
+    finish.review_store_apply(review, store)
+    if persistable then
+      local ok, save_err = core_review.review_save(finish.review_for_file(review))
+      if not ok then
+        notify("Could not save the review: " .. tostring(save_err), vim.log.levels.WARN)
+      end
+    end
+    session.pr_oid = new
+    session.pr_oid_remote = nil
+    session.pr_moved = nil
+    session.move_pending = nil
+    done()
+    local outdated = #result.outdated
+    notify(string.format(
+      "Moved #%d to %s: %d draft%s carried%s",
+      number,
+      new:sub(1, 7),
+      #result.carried,
+      #result.carried == 1 and "" or "s",
+      outdated > 0 and string.format(", %d outdated (fix on the finish screen before GitHub)", outdated) or ""
+    ))
+    M.reset_view()
+  end, function(msg)
+    done()
+    notify(msg, vim.log.levels.ERROR)
+  end)
+end
+
+---Put the draft picked with m on the finish screen on the cursor line, or
+---on `range` (:'<,'>Fathom move). This is how an outdated draft is fixed.
+---@param range { [1]: integer, [2]: integer }|nil first and last line
+function M.draft_move(range)
+  local session = M.session
+  if not session then
+    notify("Not in a pull request review", vim.log.levels.WARN)
+    return
+  end
+  local pending = session.move_pending
+  if not pending then
+    notify("Nothing to move: press m on a draft on the finish screen first", vim.log.levels.WARN)
+    return
+  end
+  local hooks = require("fathom.hooks")
+  local file, line, side = hooks.get_cursor_position()
+  if not file or not line then
+    notify("Put the cursor on a line of the diff first", vim.log.levels.WARN)
+    return
+  end
+  local first, last = line, line
+  if range then
+    first, last = math.min(range[1], range[2]), math.max(range[1], range[2])
+  end
+  local line_end = last ~= first and last or nil
+  if pending.store_id then
+    store.load()
+    if not store.relocate(pending.store_id, { file = file, line = first, line_end = line_end, side = side or "new" }) then
+      session.move_pending = nil
+      notify("That draft is gone", vim.log.levels.WARN)
+      return
+    end
+  else
+    local core_review = require("fathom.core.review")
+    local review, err = core_review.review_load_pr(session.repo.slug, session.number)
+    if not review then
+      notify("Could not read the review: " .. tostring(err or "there is none"), vim.log.levels.WARN)
+      return
+    end
+    review.commit = session.pr_oid
+    local moved, move_err = core_review.review_draft_move(review, pending.id, {
+      path = file,
+      side = side == "old" and "LEFT" or "RIGHT",
+      line = first,
+      line_end = line_end,
+    })
+    if not moved then
+      notify("Could not move the draft: " .. tostring(move_err), vim.log.levels.WARN)
+      return
+    end
+    local ok, save_err = core_review.review_save(review)
+    if not ok then
+      notify("Could not save the review: " .. tostring(save_err), vim.log.levels.WARN)
+      return
+    end
+  end
+  session.move_pending = nil
+  pcall(function()
+    require("fathom.marks").refresh()
+  end)
+  notify(string.format("Moved the draft to %s:%d", file, first))
 end
 
 local resetting = false

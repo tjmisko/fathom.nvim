@@ -351,7 +351,7 @@ end
 T["outdated"]["should block GitHub while a draft is outdated and say how to fix it"] = function()
   local state = outdated_state()
   eq(finish.state_outdated_count(state), 1)
-  expect_match(finish.state_blocker(state), "1 outdated draft blocks GitHub: b moves to the body, D deletes", true)
+  expect_match(finish.state_blocker(state), "1 outdated draft blocks GitHub: m moves to a line, b to the body, D deletes", true)
   eq(finish.state_send_begin(state), nil)
 end
 

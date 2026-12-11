@@ -57,6 +57,8 @@ local M = {}
 ---@field mark_reviewed_next string|false
 ---@field next_hunk string|false
 ---@field prev_hunk string|false
+---@field forward string|false move a PR review to the PR's new head
+---@field move_draft string|false put the draft picked with m on the finish screen on the cursor line
 
 ---@class FathomCodediffConfig
 ---@field readonly boolean
@@ -111,6 +113,9 @@ M.defaults = {
     -- Both modes and the file panel (off by default)
     toggle_reviewed_stay = false,
     mark_reviewed_next = false,
+    -- Pull request reviews
+    forward = "<leader>vf",
+    move_draft = "<leader>vm",
     -- Help
     show_help = "?",
     -- Popup keymaps

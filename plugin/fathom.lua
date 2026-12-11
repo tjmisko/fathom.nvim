@@ -16,6 +16,13 @@ local subcommands = {
     end,
     desc = "Bring back the review's diff panes and file panel (:Fathom view reset)",
   },
+  forward = { fn = function(args) require("fathom.pr").forward(args[1]) end, desc = "Move the PR review to the PR's new head, carrying the drafts (:Fathom forward [force])" },
+  move = {
+    fn = function(_, opts)
+      require("fathom.pr").draft_move(opts.range > 0 and { opts.line1, opts.line2 } or nil)
+    end,
+    desc = "Put the draft picked with m on the finish screen on the cursor line (or :'<,'>Fathom move)",
+  },
   open = { fn = function() require("fathom").open() end, desc = "Open codediff with review" },
   commits = { fn = function(args) require("fathom").open_commits(args[1], args[2]) end, desc = "Select commits to review (optional: SHA or rev1 rev2)" },
   branch = { fn = function(args) require("fathom").open_branch(args[1], args[2]) end, desc = "Review a branch against its base (TARGET [BASE], or pick target and optionally base)" },
@@ -71,6 +78,11 @@ end, {
       return vim.tbl_filter(function(c)
         return c:find(arg_lead, 1, true) == 1
       end, { "reset" })
+    end
+    if parts[2] == "forward" and typing_second then
+      return vim.tbl_filter(function(c)
+        return c:find(arg_lead, 1, true) == 1
+      end, { "force" })
     end
     -- If still typing first arg (subcommand), complete subcommands
     if #parts <= 2 then

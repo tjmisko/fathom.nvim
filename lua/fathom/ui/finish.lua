@@ -201,7 +201,7 @@ function M.state_blocker(state)
   local outdated = M.state_outdated_count(state)
   if state.send.github and outdated > 0 then
     return string.format(
-      "%d outdated draft%s GitHub: b moves to the body, D deletes",
+      "%d outdated draft%s GitHub: m moves to a line, b to the body, D deletes",
       outdated,
       outdated == 1 and " blocks" or "s block"
     )
@@ -1526,6 +1526,21 @@ local function keys_setup(screen)
     review_save(screen)
     draw(screen)
   end)
+  map("m", function()
+    local draft = state.review.drafts[state.cursor]
+    if not draft or not draft.anchor or state.sending then
+      return
+    end
+    if state.review.submission then
+      notify("The review is being submitted; drafts are frozen", vim.log.levels.WARN)
+      return
+    end
+    screen.session.move_pending = { id = draft.id, store_id = draft.store_id }
+    draft_open(screen)
+    local keys = (require("fathom.config").get().keymaps or {}).move_draft
+    local key = type(keys) == "string" and keys ~= "" and (keys .. " or ") or ""
+    notify("Put the cursor on the draft's new line, then " .. key .. ":Fathom move")
+  end)
   map("D", function()
     local draft = state.review.drafts[state.cursor]
     if not draft then
@@ -1682,6 +1697,7 @@ function M.open(session)
       { " j/k ", "FathomKey" }, { "move  ", "FathomMuted" },
       { "space ", "FathomKey" }, { "expand  ", "FathomMuted" },
       { "o ", "FathomKey" }, { "open  ", "FathomMuted" },
+      { "m ", "FathomKey" }, { "move  ", "FathomMuted" },
       { "b ", "FathomKey" }, { "body  ", "FathomMuted" },
       { "D ", "FathomKey" }, { "delete  ", "FathomMuted" },
       { "q ", "FathomKey" }, { "pause  ", "FathomMuted" },

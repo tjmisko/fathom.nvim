@@ -570,7 +570,7 @@ T["open fast"]["should say so when the background fetch finds new commits"] = fu
   start()
   cache_write()
   open_review()
-  E.wait_for([[table.concat(_G.notes, "\n"):find("has new commits on GitHub") ~= nil]], "the new commits notice")
+  E.wait_for([[table.concat(_G.notes, "\n"):find("#7 moved 1 commit ahead", 1, true) ~= nil]], "the new commits notice")
 end
 
 T["open fast"]["should pin the review to the worktree head and say so when the pr ref moved past it"] = function()
@@ -589,7 +589,8 @@ T["open fast"]["should pin the review to the worktree head and say so when the p
   open_review()
   eq(child.lua_get([[require("fathom.pr").session.pr_oid]]), worktree_head)
   eq(child.lua_get([[require("fathom.pr").session.pr_oid_remote]]), moved_head)
-  E.wait_for([[table.concat(_G.notes, "\n"):find("has new commits on GitHub") ~= nil]], "the new commits notice")
+  E.wait_for([[table.concat(_G.notes, "\n"):find("#7 moved 1 commit ahead", 1, true) ~= nil]], "the new commits notice")
+  expect_match(notes(), "<leader>vf or :Fathom forward moves the review to it, or keep reviewing " .. worktree_head:sub(1, 7), true)
 end
 
 T["open fast"]["should keep a created worktree after the review and reuse it"] = function()
@@ -1298,6 +1299,156 @@ T["finish"]["should treat closing the review tab another way as a pause"] = func
   E.wait_for(NO_SESSION, "the session to end")
   eq(child.lua_get([[require("fathom.storage").get_storage_path()]]) ~= state_dir() .. "/comments.json", true)
   eq(vim.fn.filereadable(state_dir() .. "/comments.json"), 1)
+end
+
+T["forward"] = MiniTest.new_set()
+
+-- Push a commit to the PR on origin: a.txt goes from two/x/y to TWO/inserted/x/y,
+-- so line 1 is edited and line 3 (y) moves to line 4.
+local function pr_push_moved()
+  local seed = T_DIR .. "/seed"
+  vim.fn.writefile({ "TWO", "inserted", "x", "y" }, seed .. "/a.txt")
+  E.git(seed, "commit", "-q", "-am", "moved")
+  E.git(seed, "push", "-q", origin, "feature")
+  E.git(origin, "update-ref", "refs/pull/7/head", "refs/heads/feature")
+  return vim.trim(E.git(origin, "rev-parse", "feature"))
+end
+
+-- A pull that names the new head: fetch it in the background and announce it.
+local function pull_names(oid)
+  child.lua([[
+    local pr = require("fathom.pr")
+    pr._head_oid_apply(pr.session, { head_oid = ... })
+  ]], { oid })
+end
+
+T["forward"]["should carry a draft, mark another outdated and reopen the diff on the new head"] = function()
+  start()
+  open_review()
+  local pinned = child.lua_get([[require("fathom.pr").session.pr_oid]])
+  child.lua([[
+    local store = require("fathom.store")
+    _G.carried_id = store.add("a.txt", 3, "note", "on y").id
+    _G.outdated_id = store.add("a.txt", 1, "issue", "on two").id
+    -- A draft only the review file holds, on the same line as the carried one.
+    local core = require("fathom.core.review")
+    local pr = require("fathom.pr")
+    local review = assert(core.review_new({ repo = pr.session.repo.slug, pr = 7, commit = pr.session.pr_oid }))
+    assert(core.review_draft_add(review, { type = "question", anchor = { path = "a.txt", side = "RIGHT", line = 3 }, body = "core draft" }))
+    assert(core.review_save(review))
+  ]])
+  local new = pr_push_moved()
+  pull_names(new)
+  E.wait_for([[table.concat(_G.notes, "\n"):find("#7 moved 1 commit ahead", 1, true) ~= nil]], "the moved notice", 10000)
+  eq(child.lua_get([[require("fathom.pr").session.pr_oid_remote]]), new)
+  -- Not moving keeps the review on the commit read.
+  eq(child.lua_get([[require("fathom.pr").session.pr_oid]]), pinned)
+
+  child.cmd("Fathom forward")
+  E.wait_for([[table.concat(_G.notes, "\n"):find("Moved #7 to", 1, true) ~= nil]], "the move", 10000)
+  expect_match(notes(), "Moved #7 to " .. new:sub(1, 7) .. ": 2 drafts carried, 1 outdated", true)
+  eq(child.lua_get([[require("fathom.pr").session.pr_oid]]), new)
+  eq(vim.trim(E.git(agent, "rev-parse", "HEAD")), new)
+  E.wait_for([[#require("fathom.pr").review_windows(require("fathom.pr").session) == 3]], "the reopened diff", 15000)
+
+  local carried = child.lua_get([[require("fathom.store").get(_G.carried_id)]])
+  eq({ carried.line, carried.outdated }, { 4, nil })
+  local outdated = child.lua_get([[require("fathom.store").get(_G.outdated_id)]])
+  eq({ outdated.line, outdated.outdated }, { 1, true })
+  local saved = child.lua_get([[require("fathom.core.review").review_load_pr(...)]], { slug(), 7 })
+  eq(saved.commit, new)
+  eq(saved.drafts[1].anchor, { commit = new, path = "a.txt", side = "RIGHT", line = 4 })
+
+  -- The finish screen marks it and keeps it from GitHub until it is fixed.
+  finish_screen()
+  local text = finish_text()
+  expect_match(text, "outdated", true)
+  expect_match(text, "1 outdated draft blocks GitHub", true)
+  expect_match(text, "core draft", true)
+  child.type_keys("<CR>")
+  eq(log_read("check.log"), "")
+end
+
+T["forward"]["should send outdated drafts to the agent prompt, marked, and fix one with m and :Fathom move"] = function()
+  start()
+  vim.fn.mkdir(T_DIR .. "/pi-editor-1", "p")
+  local prompt = T_DIR .. "/pi-editor-1/prompt.md"
+  vim.fn.writefile({ "draft" }, prompt)
+  child.cmd("edit " .. prompt)
+  quit_stub()
+  open_review()
+  child.lua([[_G.outdated_id = require("fathom.store").add("a.txt", 1, "issue", "on two").id]])
+  local new = pr_push_moved()
+  pull_names(new)
+  E.wait_for([[require("fathom.pr").session.pr_oid_remote ~= nil]], "the moved head", 10000)
+  child.cmd("Fathom forward")
+  E.wait_for([[table.concat(_G.notes, "\n"):find("Moved #7 to", 1, true) ~= nil]], "the move", 10000)
+  E.wait_for([[#require("fathom.pr").review_windows(require("fathom.pr").session) == 3]], "the reopened diff", 15000)
+  E.wait_ready("a.txt")
+
+  -- m picks it; :Fathom move puts it on the cursor line.
+  finish_screen()
+  child.type_keys("m")
+  E.wait_for([[require("fathom.ui.finish")._current() == nil]], "the finish screen to close")
+  E.wait_for([[require("fathom.pr").session.move_pending ~= nil]], "the picked draft")
+  child.lua([[vim.wait(200)]])
+  child.lua([[vim.api.nvim_win_set_cursor(0, { 1, 0 })]])
+  child.cmd("Fathom move")
+  local moved = child.lua_get([[require("fathom.store").get(_G.outdated_id)]])
+  eq({ moved.line, moved.outdated }, { 1, nil })
+  expect_match(notes(), "Moved the draft to a.txt:1", true)
+
+  -- Outdated again for the prompt test: the export carries the marker.
+  child.lua([[require("fathom.store").relocate(_G.outdated_id, { line = 1, outdated = true })]])
+  finish_screen()
+  expect_match(finish_text(), "Send to pi", true)
+  child.type_keys("<CR>")
+  E.wait_for(NO_SESSION, "the review to end")
+  expect_match(table.concat(vim.fn.readfile(prompt), "\n"), "`a.txt:1` (outdated) - on two", true)
+end
+
+T["forward"]["should refuse to move while the worktree has uncommitted changes"] = function()
+  start()
+  open_review()
+  local pinned = child.lua_get([[require("fathom.pr").session.pr_oid]])
+  local new = pr_push_moved()
+  pull_names(new)
+  E.wait_for([[require("fathom.pr").session.pr_oid_remote ~= nil]], "the moved head", 10000)
+  edit_agent()
+  child.cmd("Fathom forward")
+  E.wait_for([[table.concat(_G.notes, "\n"):find("uncommitted changes", 1, true) ~= nil]], "the refusal")
+  eq(vim.trim(E.git(agent, "rev-parse", "HEAD")), pinned)
+  eq(child.lua_get([[require("fathom.pr").session.pr_oid]]), pinned)
+end
+
+T["forward"]["should ask for force when the pr head was rewritten, and reset to it with force"] = function()
+  start()
+  open_review()
+  local pinned = child.lua_get([[require("fathom.pr").session.pr_oid]])
+  child.lua([[_G.kept_id = require("fathom.store").add("a.txt", 3, "note", "on y").id]])
+  local seed = T_DIR .. "/seed"
+  E.git(seed, "reset", "-q", "--hard", "main")
+  vim.fn.writefile({ "rewritten", "x", "y" }, seed .. "/a.txt")
+  E.git(seed, "commit", "-q", "-am", "rewritten")
+  E.git(seed, "push", "-q", "-f", origin, "feature")
+  E.git(origin, "update-ref", "refs/pull/7/head", "refs/heads/feature")
+  local new = vim.trim(E.git(origin, "rev-parse", "feature"))
+  pull_names(new)
+  E.wait_for([[table.concat(_G.notes, "\n"):find("#7 was rewritten", 1, true) ~= nil]], "the rewritten notice", 10000)
+  child.cmd("Fathom forward")
+  E.wait_for([[table.concat(_G.notes, "\n"):find("forward force resets", 1, true) ~= nil]], "the refusal")
+  eq(vim.trim(E.git(agent, "rev-parse", "HEAD")), pinned)
+  child.cmd("Fathom forward force")
+  E.wait_for([[table.concat(_G.notes, "\n"):find("Moved #7 to", 1, true) ~= nil]], "the move", 10000)
+  eq(vim.trim(E.git(agent, "rev-parse", "HEAD")), new)
+  eq(child.lua_get([[require("fathom.store").get(_G.kept_id).line]]), 3)
+end
+
+T["forward"]["should say so when the pr head has not moved"] = function()
+  start()
+  open_review()
+  child.cmd("Fathom forward")
+  E.wait_for([[table.concat(_G.notes, "\n"):find("is still at", 1, true) ~= nil]], "the notice")
 end
 
 return T
