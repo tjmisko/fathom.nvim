@@ -2081,6 +2081,32 @@ end
 
 local resetting = false
 
+---Let go of codediff's session for a review tab that was closed without
+---autocmds (reset_view). codediff's cleanup deletes the session's revision
+---buffers unless another session has recorded them as its own. The new
+---review tab reuses a revision buffer by name (same commit, same path) and
+---shows it before its session records it; deleting it then closes that pane,
+---and closing a pane ends the new diff. A buffer still shown in a window is
+---left to the tab that shows it.
+---@param tab integer the closed tab
+function M._review_tab_release(tab)
+  local ok, lifecycle = pcall(require, "codediff.ui.lifecycle")
+  if not ok then
+    return
+  end
+  local diff = lifecycle.get_session(tab)
+  if not diff then
+    return
+  end
+  for _, field in ipairs({ "original_bufnr", "modified_bufnr", "result_bufnr" }) do
+    local buf = diff[field]
+    if type(buf) == "number" and vim.api.nvim_buf_is_valid(buf) and #vim.fn.win_findbuf(buf) > 0 then
+      diff[field] = -1
+    end
+  end
+  pcall(lifecycle.cleanup, tab)
+end
+
 ---:Fathom view reset: put back the two diff panes and the file panel, in a
 ---fresh tab that replaces the review tab. Comments, reviewed marks and edits
 ---are kept; other windows in the review tab (fugitive, help) close with it.
@@ -2112,7 +2138,7 @@ function M.reset_view()
     -- noautocmd: the review's TabClosed handlers would end the session.
     vim.cmd("noautocmd " .. vim.api.nvim_tabpage_get_number(old_tab) .. "tabclose")
     -- codediff missed TabClosed too: let go of the old tab's diff.
-    pcall(require("codediff.ui.lifecycle").cleanup, old_tab)
+    M._review_tab_release(old_tab)
     vim.api.nvim_set_current_tabpage(tab)
   end)
 end

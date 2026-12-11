@@ -887,6 +887,99 @@ T["view"]["should bring back both diff panes and the file panel after they were 
   finish_screen("qa")
 end
 
+-- The review tab's diff: its codediff session and its revision (old side) buffer.
+local OLD_SIDE = [[(function()
+  local s = require("fathom.pr").session
+  local diff = require("codediff.ui.lifecycle").get_session(s.tab)
+  return { tab = s.tab, buf = diff.original_bufnr, name = vim.api.nvim_buf_get_name(diff.original_bufnr) }
+end)()]]
+
+T["view"]["should keep a revision buffer another tab shows when the closed review tab is let go"] = function()
+  start()
+  open_review()
+  local old = child.lua_get(OLD_SIDE)
+  expect_match(old.name, "^codediff://")
+  -- What a reopened tab looks like before codediff records the buffer it
+  -- reused: a window shows it, and no session names it.
+  child.cmd("tabnew")
+  child.cmd("split")
+  child.api.nvim_win_set_buf(0, old.buf)
+  local shown_in = child.api.nvim_get_current_win()
+  child.cmd("noautocmd " .. child.api.nvim_tabpage_get_number(old.tab) .. "tabclose")
+  child.lua([[require("fathom.pr")._review_tab_release(...)]], { old.tab })
+  eq(child.lua_get([[require("codediff.ui.lifecycle").get_session(...) == nil]], { old.tab }), true)
+  eq(child.api.nvim_buf_is_valid(old.buf), true)
+  eq(child.api.nvim_win_is_valid(shown_in), true)
+  eq(child.api.nvim_win_get_buf(shown_in), old.buf)
+end
+
+T["view"]["should delete the closed review tab's revision buffer when no window shows it"] = function()
+  start()
+  open_review()
+  local old = child.lua_get(OLD_SIDE)
+  child.cmd("tabnew")
+  child.cmd("noautocmd " .. child.api.nvim_tabpage_get_number(old.tab) .. "tabclose")
+  child.lua([[require("fathom.pr")._review_tab_release(...)]], { old.tab })
+  eq(child.lua_get([[require("codediff.ui.lifecycle").get_session(...) == nil]], { old.tab }), true)
+  eq(child.api.nvim_buf_is_valid(old.buf), false)
+end
+
+T["view"]["should do nothing when the tab has no codediff session"] = function()
+  start()
+  child.lua([[require("fathom.pr")._review_tab_release(vim.api.nvim_get_current_tabpage())]])
+  child.lua([[require("fathom.pr")._review_tab_release(99999)]])
+  eq(#child.api.nvim_list_tabpages(), 1)
+end
+
+-- The flake behind "timed out waiting for the reopened diff": the new tab shows
+-- the old side's revision buffer (reused by name) before its session records
+-- it, and only then is the old tab let go. Made certain here: the new session
+-- is hidden from fathom until its pane shows that buffer, and codediff records
+-- its buffers only after reset_view is done.
+T["view"]["should keep the reopened diff when the new tab shows the old side's buffer before codediff records it"] = function()
+  start()
+  open_review()
+  local old = child.lua_get(OLD_SIDE)
+  child.lua([[
+    local old_buf = ...
+    local lifecycle = require("codediff.ui.lifecycle")
+    local get_session, update_buffers = lifecycle.get_session, lifecycle.update_buffers
+    local reviewing = require("fathom.pr").session.tab
+    local function shows_old(tab)
+      for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+        if vim.api.nvim_win_get_buf(win) == old_buf then
+          return true
+        end
+      end
+      return false
+    end
+    -- Hidden from fathom only: codediff finds its own sessions this way too.
+    lifecycle.get_session = function(tab)
+      local sess = get_session(tab)
+      local caller = debug.getinfo(2, "S").source
+      if sess and caller:find("fathom/pr.lua", 1, true) and tab ~= reviewing and vim.api.nvim_tabpage_is_valid(tab) and not shows_old(tab) then
+        return nil
+      end
+      return sess
+    end
+    lifecycle.update_buffers = function(...)
+      local args = { ... }
+      if args[1] == reviewing then
+        return update_buffers(...)
+      end
+      vim.defer_fn(function()
+        update_buffers(unpack(args))
+      end, 300)
+    end
+  ]], { old.buf })
+  child.cmd("Fathom view reset")
+  E.wait_for(REOPENED, "the reopened diff", 15000)
+  eq(child.lua_get([[require("codediff.ui.lifecycle").get_session(require("fathom.pr").session.tab) ~= nil]]), true)
+  eq(child.api.nvim_buf_is_valid(old.buf), true)
+  vim.uv.sleep(400) -- the deferred recording landed; the diff is still whole
+  eq(child.lua_get(REOPENED), true)
+end
+
 T["view"]["should warn outside a pull request review"] = function()
   start()
   child.cmd("Fathom view reset")
