@@ -46,6 +46,7 @@ local M = {}
 ---@field overview FathomKey open the PR overview
 ---@field thread_open FathomKey open the thread or draft on the cursor line in a float
 ---@field forward FathomKey move a PR review to the PR's new head
+---@field pull FathomKey pull the PR review from GitHub (:Fathom pull)
 ---@field move_draft FathomKey put the draft picked with m on the finish screen on the cursor line (n, x)
 ---@field close FathomKey finish the review on the finish screen
 ---@field show_help FathomKey list fathom's keys
@@ -98,6 +99,7 @@ M.defaults = {
     overview = "<leader>vo",
     thread_open = "<leader>vt",
     forward = "<leader>vf",
+    pull = "<leader>vp",
     move_draft = "<leader>vm",
     close = "<leader>vq",
     show_help = "<leader>v?",

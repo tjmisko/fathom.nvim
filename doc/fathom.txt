@@ -75,9 +75,9 @@ worktree that is kept after the review. A checkout where a Claude Code
 process runs is refused, unless that process started this Neovim.
 
 The diff draws from the cached snapshot of the pull request, and one GraphQL
-query refreshes it in the background. The first open, with no cache, waits
-for `git fetch` and at most `pr.first_open_wait_ms` for `gh` to name the
-branches.
+query refreshes it in the background (again with |:Fathom-pull| or `R` in
+the overview). The first open, with no cache, waits for `git fetch` and at
+most `pr.first_open_wait_ms` for `gh` to name the branches.
 
 The review windows are the two diff panes and the file panel. `:q` or `:wq`
 in the last review window, `:qa` and `:wqa` anywhere in the review tab, or
@@ -259,11 +259,18 @@ NOTES ON ANY FILE                                               *fathom-notes*
 6. COMMANDS                                                  *fathom-commands*
 
 All commands start with `:Fathom`. Pull requests: |:Fathom|,
-|:Fathom-forward|, |:Fathom-move|, |:Fathom-overview|. Local reviews:
+|:Fathom-forward|, |:Fathom-move|, |:Fathom-overview|, |:Fathom-pull|. Local reviews:
 |:Fathom-open|, |:Fathom-commits|, |:Fathom-branch|, |:Fathom-note|.
 
                                                             *:Fathom-overview*
 :Fathom overview            Open the PR overview (|fathom-pr-overview|).
+
+                                                                *:Fathom-pull*
+:Fathom pull                Pull the open PR review from GitHub in the
+                            background, as `R` in the overview: the cache,
+                            the freshness, and a moved head announced as
+                            usual. Says when the pull lands, or why it
+                            failed (`<leader>vp`).
 
                                                                *:Fathom-close*
 :Fathom close               Finish the review on the finish screen (the
@@ -344,6 +351,7 @@ REVIEW BUFFERS                                       *fathom-keymaps-review*
     `overview`            `<leader>vo`     PR overview                        |n|
     `thread_open`         `<leader>vt`     Thread or draft on this line       |n|
     `forward`             `<leader>vf`     Move the PR review to the new head |n|
+    `pull`                `<leader>vp`     Pull the PR from GitHub            |n|
     `move_draft`          `<leader>vm`     Put the draft picked with `m` here  |n, x|
     `close`               `<leader>vq`     Finish the review (also `:q`, `:wq`) |n|
     `show_help`           `<leader>v?`     List these keys                    |n|

@@ -278,6 +278,31 @@ T["overview"]["should draw a refresh that lands before any tick sees it running"
   E.wait_for(string.format("(%s):find(%q, 1, true) ~= nil", OVERVIEW_TEXT, "updated just now"), "the refresh to land", 3000)
 end
 
+T["overview"]["should pull with <leader>vp from the diff and say so when the pull lands or fails"] = function()
+  start()
+  open_review()
+  -- The open's own pull has landed; then each pull answers from graphql.json, or fails.
+  E.wait_for([[not require("fathom.pr").session.refresh_running]], "the open's pull")
+  child.lua([[require("fathom.pr").session.snapshot.fetched_at = os.time() - 300]])
+  child.lua([[local path = ...
+  require("fathom.github").runner_set(function(cmd, opts, on_exit)
+    if _G.pull_fails then
+      on_exit({ code = 1, stdout = "", stderr = "HTTP 502" })
+    else
+      on_exit({ code = 0, stdout = table.concat(vim.fn.readfile(path), "\n"), stderr = "" })
+    end
+    return {}
+  end)]], { T_DIR .. "/graphql.json" })
+  child.type_keys("\\vp")
+  E.wait_for([[_G.notes[#_G.notes] == "Pulled #7 from GitHub"]], "the pull to land")
+  overview_open()
+  overview_wait("updated just now", "the fresh overview")
+  child.type_keys("q")
+  child.lua([[_G.pull_fails = true]])
+  child.cmd("Fathom pull")
+  E.wait_for([[(_G.notes[#_G.notes] or ""):find("^Could not pull #7: .*HTTP 502") ~= nil]], "the failure")
+end
+
 T["overview"]["should post a pr comment at once, showing posting until GitHub answers"] = function()
   touch("comment.hang")
   start()

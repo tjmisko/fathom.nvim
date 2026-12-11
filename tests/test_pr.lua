@@ -577,4 +577,123 @@ T["refresh"]["should not start for a session that is no longer the current one"]
   eq(session.refresh_running, nil)
 end
 
+T["pull"] = MiniTest.new_set({
+  hooks = {
+    post_case = function()
+      pr.session = nil
+      require("fathom.github").runner_set(nil)
+    end,
+  },
+})
+
+---Run `fn` with vim.notify recorded; returns the messages.
+---@param fn fun()
+---@return string[]
+local function notes_of(fn)
+  local notes = {}
+  local notify = vim.notify
+  vim.notify = function(msg) table.insert(notes, msg) end
+  local ok, err = pcall(fn)
+  vim.notify = notify
+  if not ok then
+    error(err)
+  end
+  return notes
+end
+
+---A PR session with a cached snapshot; gh's answers are queued in `answers`.
+local function pull_session_start(answers)
+  require("fathom.github").runner_set(function(_, _, on_exit)
+    table.insert(answers, on_exit)
+    return {}
+  end)
+  local session = { number = 7, repo = { slug = "o/r", remote = "origin", root = "/nonexistent" }, pr_oid = "x", snapshot = { head_oid = "x" } }
+  pr.session = session
+  return session
+end
+
+T["pull"]["should refuse and start nothing when no pull request review is open"] = function()
+  local answers = {}
+  require("fathom.github").runner_set(function(_, _, on_exit)
+    table.insert(answers, on_exit)
+    return {}
+  end)
+  pr.session = nil
+  local started
+  local notes = notes_of(function()
+    started = pr.pull()
+  end)
+  eq(started, false)
+  eq(notes, { "Not in a pull request review" })
+  eq(#answers, 0)
+end
+
+T["pull"]["should say why when the pull fails even with a cached snapshot"] = function()
+  local answers = {}
+  local session = pull_session_start(answers)
+  local notes = notes_of(function()
+    eq(pr.pull(), true)
+    eq(session.refresh_running, true)
+    eq(#answers, 1)
+    answers[1]({ code = 1, stdout = "", stderr = "HTTP 502" })
+    vim.wait(500, function()
+      return not session.refresh_running
+    end, 5)
+  end)
+  eq(#notes, 1)
+  expect_match(notes[1], "^Could not pull #7: .*HTTP 502")
+  expect_match(session.refresh_error, "HTTP 502", true)
+  eq(session.pull_report, nil)
+end
+
+T["pull"]["should say the pull landed and record the snapshot when GitHub answers"] = function()
+  local github = require("fathom.github")
+  local real_pull = github.pull
+  local landed
+  github.pull = function(_, _, _, callback)
+    landed = callback
+  end
+  local session = pull_session_start({})
+  local notes = notes_of(function()
+    eq(pr.pull(), true)
+    landed(nil, { head_oid = "x", base = "", head = "", title = "New title", body = "" })
+    vim.wait(500, function()
+      return not session.refresh_running
+    end, 5)
+  end)
+  github.pull = real_pull
+  eq(notes, { "Pulled #7 from GitHub" })
+  eq(session.title, "New title")
+  eq(type(session.refreshed_at), "number")
+end
+
+T["pull"]["should report the pull already running and not start a second when pulled twice"] = function()
+  local answers = {}
+  local session = pull_session_start(answers)
+  local notes = notes_of(function()
+    eq(pr.pull(), true)
+    eq(pr.pull(), true)
+    eq(#answers, 1)
+    answers[1]({ code = 1, stdout = "", stderr = "timeout" })
+    vim.wait(500, function()
+      return not session.refresh_running
+    end, 5)
+  end)
+  eq(#notes, 1)
+  expect_match(notes[1], "^Could not pull #7")
+end
+
+T["pull"]["should stay quiet on a background refresh with a snapshot when :Fathom pull was not run"] = function()
+  local answers = {}
+  local session = pull_session_start(answers)
+  local notes = notes_of(function()
+    eq(pr.refresh(session), true)
+    answers[1]({ code = 1, stdout = "", stderr = "HTTP 502" })
+    vim.wait(500, function()
+      return not session.refresh_running
+    end, 5)
+  end)
+  eq(notes, {})
+end
+
 return T

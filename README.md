@@ -200,6 +200,7 @@ The diff panes are the real files, always editable: fix a line while you read it
 | `<leader>vo` | PR overview |
 | `<leader>vt` | The thread or draft on this line, in a float |
 | `<leader>vf` | Move the PR review to the PR's new head |
+| `<leader>vp` | Pull the PR from GitHub (`:Fathom pull`) |
 | `<leader>vm` | Put the draft picked with `m` on the finish screen on this line (or the selected lines) |
 | `<leader>vq` | Finish the review on the finish screen (as `:q`/`:wq` in the last review window) |
 | `<leader>v?` | fathom.nvim help |
@@ -218,6 +219,7 @@ Reviewed marks are for the exact contents of both sides of the diff; if a side c
 | `:Fathom open`, `commits`, `branch` | Local reviews (above) |
 | `:Fathom close` | Finish the review on the finish screen |
 | `:Fathom overview` | PR overview |
+| `:Fathom pull` | Pull the open PR review from GitHub in the background, as `R` in the overview; says when it lands or why it failed |
 | `:Fathom forward [force]` | Move the PR review to the PR's new head |
 | `:Fathom move` | Put the draft picked with `m` on the cursor line (`:'<,'>Fathom move` for a range) |
 | `:Fathom restore` | Bring back a deleted draft, or a review archived with `x`, in the review open now |
@@ -266,6 +268,7 @@ require("fathom").setup({
     overview = "<leader>vo",
     thread_open = "<leader>vt",
     forward = "<leader>vf",
+    pull = "<leader>vp",
     move_draft = "<leader>vm",        -- n and x
     close = "<leader>vq",
     show_help = "<leader>v?",

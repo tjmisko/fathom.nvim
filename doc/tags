@@ -13,6 +13,7 @@
 :Fathom-open	fathom.txt	/*:Fathom-open*
 :Fathom-overview	fathom.txt	/*:Fathom-overview*
 :Fathom-preview	fathom.txt	/*:Fathom-preview*
+:Fathom-pull	fathom.txt	/*:Fathom-pull*
 :Fathom-restore	fathom.txt	/*:Fathom-restore*
 :Fathom-view	fathom.txt	/*:Fathom-view*
 fathom-agent	fathom.txt	/*fathom-agent*

@@ -54,7 +54,8 @@ end
 ---@field head_oid_fetching string|nil a head GitHub named that a background fetch is getting
 ---@field forward_running boolean|nil :Fathom forward is moving the review
 ---@field move_pending { id: string }|nil the draft m on the finish screen picked; :Fathom move puts it on the cursor line
----@field refresh_running boolean|nil a pull from GitHub is running (the open's, or R in the overview)
+---@field refresh_running boolean|nil a pull from GitHub is running (the open's, R in the overview, or :Fathom pull)
+---@field pull_report boolean|nil :Fathom pull is waiting to say how the running pull ends
 ---@field refreshed_at integer|nil when a pull last landed in this session
 ---@field comment_posts table[]|nil PR comments posted from the overview this session (ui/overview.lua)
 ---@field view_reopening boolean|nil reset_view is opening the review's new tab; it is current but not yet `tab`
@@ -1447,9 +1448,14 @@ function M._refresh_apply(session, refresh)
   if M.session ~= session then
     return
   end
+  -- :Fathom pull asked to hear how this one ends.
+  local report = session.pull_report
+  session.pull_report = nil
   if refresh.err then
     session.refresh_error = refresh.err
-    if not session.snapshot then
+    if report then
+      notify(string.format("Could not pull #%d: %s", session.number, refresh.err), vim.log.levels.WARN)
+    elseif not session.snapshot then
       notify(string.format("Could not read #%d from GitHub: %s", session.number, refresh.err), vim.log.levels.WARN)
     end
     return
@@ -1460,6 +1466,9 @@ function M._refresh_apply(session, refresh)
   session.refresh_error = nil
   session.refreshed_at = os.time()
   session.title = snapshot.title
+  if report then
+    notify(string.format("Pulled #%d from GitHub", session.number))
+  end
   -- Threads in the diff are drawn from the snapshot.
   pcall(function()
     require("fathom.ui.signs").refresh()
@@ -1507,6 +1516,25 @@ function M.refresh(session)
   if refresh.done then
     M._refresh_apply(session, refresh)
   end
+  return true
+end
+
+---Pull the open PR review from GitHub in the background, as R in the
+---overview does (:Fathom pull, the pull key): the cache, the freshness, and a
+---moved head announced as usual. Says when it lands or why it failed; a pull
+---already running reports instead of starting a second.
+---@return boolean started false outside a PR review
+function M.pull()
+  local session = M.session
+  if not session then
+    notify("Not in a pull request review", vim.log.levels.WARN)
+    return false
+  end
+  session.pull_report = true
+  if session.refresh_running then
+    return true
+  end
+  M.refresh(session)
   return true
 end
 

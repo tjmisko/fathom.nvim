@@ -36,10 +36,16 @@ T["should complete the review subcommands when typing the first argument"] = fun
   eq(vim.tbl_contains(names, "open"), true)
   eq(vim.tbl_contains(names, "forward"), true)
   eq(vim.tbl_contains(names, "overview"), true)
+  eq(vim.tbl_contains(names, "pull"), true)
 end
 
 T["should not offer toggle when completing subcommands"] = function()
   eq(vim.fn.getcompletion("Fathom tog", "cmdline"), {})
+end
+
+T["should say no pull request review is open when :Fathom pull runs outside one"] = function()
+  local messages = run_capturing("pull")
+  eq(messages, { "Not in a pull request review" })
 end
 
 T["should not offer sidekick when completing subcommands"] = function()

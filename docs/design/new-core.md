@@ -76,7 +76,8 @@ rename).
   with comments, your pending review if any, and issue comments. Measured at
   cost 1. Separate paginated queries only when a connection has more than 100.
 - **When:** on open, in the background, after drawing from the cache;
-  `R` in the overview; `:Fathom pull`.
+  `R` in the overview; `:Fathom pull` (`<leader>vp`), which says when the
+  pull lands or why it failed.
 - **Picker:** opening it runs one fetch of every PR head
   (`+refs/pull/*/head:refs/remotes/origin/pr/*`) and one list query, both in
   the background.
@@ -332,6 +333,7 @@ marks and file navigation), removed when the review closes.
 | overview | `<leader>vo` |
 | thread on this line | `<leader>vt` |
 | move forward | `<leader>vf` |
+| pull from GitHub | `<leader>vp` |
 | move a picked draft | `<leader>vm` |
 | finish (as `:q`/`:wq`) | `<leader>vq` |
 | help | `<leader>v?` |

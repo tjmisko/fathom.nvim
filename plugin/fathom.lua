@@ -23,6 +23,7 @@ local subcommands = {
     end,
     desc = "Put the draft picked with m on the finish screen on the cursor line (or :'<,'>Fathom move)",
   },
+  pull = { fn = function() require("fathom.pr").pull() end, desc = "Pull the open PR review from GitHub in the background, as R in the overview" },
   overview = { fn = function() require("fathom.ui.overview").open() end, desc = "Open the PR overview: description, checks and conversation; c comments" },
   restore = { fn = function() require("fathom.pr").restore() end, desc = "Bring back a draft deleted, or a review archived with x, in the review open now" },
   open = { fn = function() require("fathom").open() end, desc = "Open codediff with review" },
