@@ -381,27 +381,6 @@ function M.clear()
   vim.notify(message, vim.log.levels.INFO, { title = "fathom.nvim" })
 end
 
----@return integer drafts in the current review
-function M.count()
-  return drafts.count()
-end
-
-function M.add_note()
-  drafts.add_at_cursor("note")
-end
-
-function M.add_suggestion()
-  drafts.add_at_cursor("suggestion")
-end
-
-function M.add_issue()
-  drafts.add_at_cursor("issue")
-end
-
-function M.add_praise()
-  drafts.add_at_cursor("praise")
-end
-
 function M.toggle_readonly()
   local cfg = config.get()
   cfg.codediff.readonly = not cfg.codediff.readonly

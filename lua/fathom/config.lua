@@ -20,7 +20,6 @@ local M = {}
 ---@field name string
 ---@field icon string
 ---@field hl string
----@field line_hl string
 
 ---@class FathomKeymaps
 ---@field add_comment string|false
@@ -74,11 +73,11 @@ local M = {}
 ---@type FathomConfig
 M.defaults = {
   comment_types = {
-    note = { key = "n", name = "Note", icon = "📝", hl = "FathomNote", line_hl = "FathomNoteLine" },
-    suggestion = { key = "s", name = "Suggestion", icon = "💡", hl = "FathomSuggestion", line_hl = "FathomSuggestionLine" },
-    issue = { key = "i", name = "Issue", icon = "⚠️", hl = "FathomIssue", line_hl = "FathomIssueLine" },
-    praise = { key = "p", name = "Praise", icon = "✨", hl = "FathomPraise", line_hl = "FathomPraiseLine" },
-    question = { key = "q", name = "Question", icon = "❓", hl = "FathomQuestion", line_hl = "FathomQuestionLine" },
+    note = { key = "n", name = "Note", icon = "📝", hl = "FathomNote" },
+    suggestion = { key = "s", name = "Suggestion", icon = "💡", hl = "FathomSuggestion" },
+    issue = { key = "i", name = "Issue", icon = "⚠️", hl = "FathomIssue" },
+    praise = { key = "p", name = "Praise", icon = "✨", hl = "FathomPraise" },
+    question = { key = "q", name = "Question", icon = "❓", hl = "FathomQuestion" },
   },
   -- The comment popup's types, in <Tab> order; the first is the default.
   comment_order = { "issue", "suggestion", "question", "note" },
