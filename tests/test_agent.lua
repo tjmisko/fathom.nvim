@@ -42,22 +42,76 @@ end
 
 T["agent_detect"] = MiniTest.new_set()
 
-T["agent_detect"]["should name pi when the prompt is in a pi-editor temp dir"] = function()
-  eq(agent.agent_detect("/tmp/pi-editor-AbC123/prompt.md", {}), "pi")
-  eq(agent.agent_detect("/var/folders/xy/T/pi-editor-1/prompt.md", {}), "pi")
-end
-
-T["agent_detect"]["should name pi when PI_CODING_AGENT is set, whatever the path"] = function()
-  eq(agent.agent_detect("/home/me/notes.md", { PI_CODING_AGENT = "1" }), "pi")
-  eq(agent.agent_detect(nil, { PI_CODING_AGENT = "true" }), "pi")
-end
-
-T["agent_detect"]["should ignore PI_CODING_AGENT when it is empty"] = function()
-  eq(agent.agent_detect("/home/me/notes.md", { PI_CODING_AGENT = "" }), nil)
-end
+local TMP = { "/tmp", "/var/folders/xy/T" }
 
 T["agent_detect"]["should name Codex when the prompt is a .tmp file in ~/.codex/editor"] = function()
-  eq(agent.agent_detect("/home/me/.codex/editor/.tmpXy12.md", {}), "Codex")
+  eq(agent.agent_detect("/home/me/.codex/editor/.tmpXy12.md", {}, TMP), "Codex")
+end
+
+T["agent_detect"]["should name pi when the prompt is in a pi-editor temp dir"] = function()
+  eq(agent.agent_detect("/tmp/pi-editor-AbC123/prompt.md", {}, TMP), "pi")
+  eq(agent.agent_detect("/var/folders/xy/T/pi-editor-1/prompt.md", {}, TMP), "pi")
+end
+
+T["agent_detect"]["should name pi when AI_AGENT=pi or PI_CODING_AGENT is set and the buffer is a temp markdown file"] = function()
+  eq(agent.agent_detect("/tmp/prompt-1.md", { AI_AGENT = "pi" }, TMP), "pi")
+  eq(agent.agent_detect("/var/folders/xy/T/edit/prompt.md", { PI_CODING_AGENT = "1" }, TMP), "pi")
+end
+
+T["agent_detect"]["should name Claude Code when AI_AGENT starts with claude-code and the buffer is a temp markdown file"] = function()
+  eq(agent.agent_detect("/tmp/claude-prompt-1234.md", { AI_AGENT = "claude-code_2.1.3" }, TMP), "Claude Code")
+  eq(agent.agent_detect("/tmp/claude-prompt-1234.md", { AI_AGENT = "claude-code" }, TMP), "Claude Code")
+end
+
+T["agent_detect"]["should name Claude Code when CLAUDECODE=1 and the buffer is a temp markdown file"] = function()
+  eq(agent.agent_detect("/tmp/claude-prompt-1234.md", { CLAUDECODE = "1" }, TMP), "Claude Code")
+end
+
+T["agent_detect"]["should not name an agent from the environment when the buffer is a source file"] = function()
+  local envs = { { AI_AGENT = "pi" }, { PI_CODING_AGENT = "1" }, { AI_AGENT = "claude-code_2" }, { CLAUDECODE = "1" } }
+  for _, env in ipairs(envs) do
+    eq(agent.agent_detect("/home/me/project/lua/a.lua", env, TMP), nil)
+    -- markdown, but not under a temp dir
+    eq(agent.agent_detect("/home/me/project/README.md", env, TMP), nil)
+    -- under a temp dir, but not markdown
+    eq(agent.agent_detect("/tmp/scratch.lua", env, TMP), nil)
+  end
+end
+
+T["agent_detect"]["should not name an agent when no environment variable is set"] = function()
+  eq(agent.agent_detect("/tmp/claude-prompt-1234.md", {}, TMP), nil)
+  eq(agent.agent_detect("/home/me/notes.md", {}, TMP), nil)
+end
+
+T["agent_detect"]["should ignore environment values that only look close"] = function()
+  local path = "/tmp/prompt.md"
+  eq(agent.agent_detect(path, { AI_AGENT = "" }, TMP), nil)
+  eq(agent.agent_detect(path, { PI_CODING_AGENT = "" }, TMP), nil)
+  eq(agent.agent_detect(path, { AI_AGENT = "pi-other" }, TMP), nil)
+  eq(agent.agent_detect(path, { AI_AGENT = "my-claude-code" }, TMP), nil)
+  eq(agent.agent_detect(path, { CLAUDECODE = "0" }, TMP), nil)
+  eq(agent.agent_detect(path, { CLAUDECODE = "true" }, TMP), nil)
+end
+
+T["agent_detect"]["should not treat a directory that only shares a prefix with a temp dir as temp"] = function()
+  eq(agent.agent_detect("/tmpfoo/prompt.md", { CLAUDECODE = "1" }, TMP), nil)
+  eq(agent.agent_detect("/tmp/prompt.md", { CLAUDECODE = "1" }, { "/tmp/" }), "Claude Code")
+  eq(agent.agent_detect("/tmp/prompt.md", { CLAUDECODE = "1" }, { "", "/" }), nil)
+end
+
+T["agent_detect"]["should find temp dirs from TMPDIR, /tmp and Neovim's tempname by default"] = function()
+  local dirs = agent.temp_dirs_default({ TMPDIR = "/custom/tmp" })
+  eq(vim.tbl_contains(dirs, "/custom/tmp"), true)
+  eq(vim.tbl_contains(dirs, "/tmp"), true)
+  eq(vim.tbl_contains(dirs, vim.fs.dirname(vim.fn.tempname())), true)
+  eq(agent.agent_detect("/custom/tmp/claude-prompt.md", { TMPDIR = "/custom/tmp", CLAUDECODE = "1" }), "Claude Code")
+  eq(agent.agent_detect(vim.fn.tempname() .. ".md", { CLAUDECODE = "1" }), "Claude Code")
+end
+
+T["agent_detect"]["should still find /tmp and Neovim's temp dir when TMPDIR is not set"] = function()
+  local dirs = agent.temp_dirs_default({})
+  eq(vim.tbl_contains(dirs, "/tmp"), true)
+  eq(vim.tbl_contains(dirs, vim.fs.dirname(vim.fn.tempname())), true)
 end
 
 T["agent_detect"]["should not name an agent when the path only looks close"] = function()
@@ -72,18 +126,18 @@ T["agent_detect"]["should not name an agent when the path only looks close"] = f
     "",
   }
   for _, path in ipairs(cases) do
-    eq(agent.agent_detect(path, {}), nil)
+    eq(agent.agent_detect(path, {}, TMP), nil)
   end
-  eq(agent.agent_detect(nil, {}), nil)
+  eq(agent.agent_detect(nil, { CLAUDECODE = "1" }, TMP), nil)
 end
 
 T["agent_detect"]["should name the agent when the path uses backslashes"] = function()
-  eq(agent.agent_detect([[C:\Users\me\AppData\Local\Temp\pi-editor-9\prompt.md]], {}), "pi")
+  eq(agent.agent_detect([[C:\Users\me\AppData\Local\Temp\pi-editor-9\prompt.md]], {}, TMP), "pi")
 end
 
 T["agent_name"] = MiniTest.new_set()
 
-T["agent_name"]["should fall back to agent when the prompt path is not known"] = function()
+T["agent_name"]["should fall back to agent when no agent is detected"] = function()
   eq(agent.agent_name("/tmp/claude-prompt.md", {}), "agent")
   eq(agent.agent_name(nil, {}), "agent")
   eq(agent.agent_name("/tmp/pi-editor-1/prompt.md", {}), "pi")

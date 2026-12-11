@@ -22,7 +22,7 @@ local T = MiniTest.new_set()
 
 T["defaults"] = MiniTest.new_set()
 
-T["defaults"]["should send to the agent prompt only when opened from a file buffer"] = function()
+T["defaults"]["should send to the agent prompt when opened from a detected agent prompt"] = function()
   local state = state_with({ has_prompt = true, drafts = 1 })
   eq(state.send, { prompt = true, github = false, clipboard = false })
   eq(vim.tbl_map(function(d) return d.id end, finish.state_destinations(state)), { "prompt" })

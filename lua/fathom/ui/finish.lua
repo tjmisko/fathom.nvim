@@ -62,8 +62,8 @@ M.DESTINATIONS = {
 
 ---@class fathom.FinishState
 ---@field review fathom.Review body, decision and drafts
----@field has_prompt boolean :Fathom was called from a file buffer
----@field agent string|nil the agent named from the prompt path; nil when unknown
+---@field has_prompt boolean :Fathom was called from a buffer detected as an agent's prompt
+---@field agent string|nil the detected agent; nil when unknown
 ---@field send table<string, boolean> destinations switched on
 ---@field cursor integer 0 is the review body; 1.. the drafts
 ---@field expanded table<integer, boolean>
@@ -1033,10 +1033,11 @@ local function keys_setup(screen)
   })
 end
 
----The file buffer :Fathom was called from, as a prompt target; nil when
----there is none.
+---The buffer :Fathom was called from, as a prompt target, when it is
+---detected as an agent's prompt; nil otherwise (the destination is hidden).
 ---@param session FathomPrSession
 ---@return fathom.PromptTarget|nil
+---@return string|nil agent
 local function prompt_target(session)
   local buf = session.prompt_buf
   if not buf or not vim.api.nvim_buf_is_valid(buf) then
@@ -1046,7 +1047,11 @@ local function prompt_target(session)
   if vim.bo[buf].buftype ~= "" or name == "" then
     return nil
   end
-  return { buf = buf, path = name }
+  local detected = agent.agent_detect(name)
+  if not detected then
+    return nil
+  end
+  return { buf = buf, path = name }, detected
 end
 
 ---Open the finish screen for a PR review session.
@@ -1063,11 +1068,11 @@ function M.open(session)
     notify("Starting a new review body: " .. saved_err, vim.log.levels.WARN)
   end
   local review, persistable = M.review_from_comments(session, store.get_all(), saved)
-  local prompt = prompt_target(session)
+  local prompt, prompt_agent = prompt_target(session)
   local state = M.state_new({
     review = review,
     has_prompt = prompt ~= nil,
-    agent = prompt and agent.agent_detect(prompt.path) or nil,
+    agent = prompt_agent,
   })
 
   frame.highlights_setup()

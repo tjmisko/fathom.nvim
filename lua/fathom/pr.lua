@@ -37,7 +37,7 @@ end
 ---@field state string
 ---@field worktree string
 ---@field tab integer
----@field prompt_buf integer|nil the file buffer :Fathom was called from
+---@field prompt_buf integer|nil the file buffer :Fathom was called from; an agent prompt when detected
 ---@field quit_after boolean :Fathom ran from the command line
 ---@field base string the ref the review compares against, e.g. origin/main
 ---@field windows integer[]|nil the review windows last seen, see review_windows
@@ -1278,8 +1278,8 @@ function M.prefetch(arg, callback)
   end)
 end
 
----The buffer :Fathom was called from, when it is a file: the finish screen
----offers it as the agent prompt and writes the export there.
+---The buffer :Fathom was called from, when it is a file. The finish screen
+---offers it as the agent prompt only when agent.agent_detect names its agent.
 ---@return integer|nil
 local function prompt_buffer()
   local buf = vim.api.nvim_get_current_buf()

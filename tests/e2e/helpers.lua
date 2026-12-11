@@ -38,6 +38,9 @@ return function(child)
       vim.env.XDG_CACHE_HOME = sandbox_dir .. "/cache"
       vim.env.XDG_CONFIG_HOME = sandbox_dir .. "/config"
     end
+    -- Tests run inside agents too; their variables would make a temp
+    -- markdown buffer look like an agent's prompt. A test sets them itself.
+    vim.env.AI_AGENT, vim.env.CLAUDECODE, vim.env.PI_CODING_AGENT = nil, nil, nil
     child.restart({ "-u", "tests/e2e/child_init.lua", "-i", "NONE" })
     child.o.lines, child.o.columns = 40, 160
     child.cmd("cd " .. vim.fn.fnameescape(repo))

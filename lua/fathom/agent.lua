@@ -1,4 +1,4 @@
--- Sending a review to a coding agent: name the agent from its prompt file,
+-- Sending a review to a coding agent: detect the agent's prompt buffer,
 -- write the export into the prompt, and end the editor session with exit
 -- status 0 (agents drop the edit on a non-zero exit, so :cq is never used).
 --
@@ -13,26 +13,92 @@ local function string_nonempty(value)
   return type(value) == "string" and value ~= ""
 end
 
----The agent whose prompt file this is: "pi", "Codex", or nil when it cannot
----be told (Claude Code's prompt path is not known yet).
----@param path string|nil the prompt file
----@param env table<string, string>|nil environment; defaults to vim.env
----@return string|nil
-function M.agent_detect(path, env)
-  env = env or vim.env
-  if string_nonempty(env.PI_CODING_AGENT) then
-    return "pi"
+---@param path string
+---@return string path with forward slashes and no trailing slash
+local function path_normalize(path)
+  local normalized = path:gsub("\\", "/"):gsub("/+$", "")
+  return normalized
+end
+
+---The temp directories a prompt file may live under: $TMPDIR, /tmp, and the
+---parent of Neovim's own temp files. Each also as its resolved path, so a
+---symlinked temp dir (macOS /var -> /private/var) matches either way.
+---@param env table<string, string>
+---@return string[]
+function M.temp_dirs_default(env)
+  local candidates = { "/tmp" }
+  if string_nonempty(env.TMPDIR) then
+    table.insert(candidates, 1, env.TMPDIR)
   end
+  local ok, tempname = pcall(vim.fn.tempname)
+  if ok and string_nonempty(tempname) then
+    table.insert(candidates, vim.fs.dirname(tempname))
+  end
+  local dirs = {}
+  for _, dir in ipairs(candidates) do
+    if string_nonempty(dir) then
+      table.insert(dirs, dir)
+      local resolved = vim.fn.resolve(dir)
+      if string_nonempty(resolved) and resolved ~= dir then
+        table.insert(dirs, resolved)
+      end
+    end
+  end
+  return dirs
+end
+
+---Is `path` a markdown file somewhere under one of `temp_dirs`?
+---@param path string normalized
+---@param temp_dirs string[]
+---@return boolean
+local function path_is_temp_markdown(path, temp_dirs)
+  if not path:lower():match("%.md$") then
+    return false
+  end
+  for _, dir in ipairs(temp_dirs) do
+    if string_nonempty(dir) then
+      local prefix = path_normalize(dir) .. "/"
+      if prefix ~= "/" and path:sub(1, #prefix) == prefix then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+---The agent whose prompt file this is: "Codex", "pi", "Claude Code", or nil
+---when the buffer is not an agent's prompt.
+---
+---Codex and pi are told by the prompt's path. Environment variables (pi's
+---AI_AGENT=pi or PI_CODING_AGENT, Claude Code's AI_AGENT=claude-code* or
+---CLAUDECODE=1) count only for a markdown file under a temp directory, so an
+---editor an agent started on a source file is never taken for its prompt.
+---@param path string|nil the buffer's file
+---@param env table<string, string>|nil environment; defaults to vim.env
+---@param temp_dirs string[]|nil defaults to temp_dirs_default(env)
+---@return string|nil
+function M.agent_detect(path, env, temp_dirs)
   if not string_nonempty(path) then
     return nil
   end
   ---@cast path string
-  path = path:gsub("\\", "/")
+  env = env or vim.env
+  path = path_normalize(path)
+  if path:match("/%.codex/editor/%.tmp[^/]*%.md$") then
+    return "Codex"
+  end
   if path:match("/pi%-editor%-[^/]*/prompt%.md$") then
     return "pi"
   end
-  if path:match("/%.codex/editor/%.tmp[^/]*%.md$") then
-    return "Codex"
+  if not path_is_temp_markdown(path, temp_dirs or M.temp_dirs_default(env)) then
+    return nil
+  end
+  local ai_agent = string_nonempty(env.AI_AGENT) and env.AI_AGENT or ""
+  if ai_agent == "pi" or string_nonempty(env.PI_CODING_AGENT) then
+    return "pi"
+  end
+  if ai_agent:sub(1, #"claude-code") == "claude-code" or env.CLAUDECODE == "1" then
+    return "Claude Code"
   end
   return nil
 end

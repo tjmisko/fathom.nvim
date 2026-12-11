@@ -952,9 +952,10 @@ T["finish"]["should retry only the destinations that failed"] = function()
   expect_match(table.concat(vim.fn.readfile(T_DIR .. "/review.body"), "\n"), "retry me")
 end
 
-T["finish"]["should send to the agent prompt on enter and quit when opened from a file"] = function()
+T["finish"]["should send to the agent prompt on enter and quit when opened from pi's prompt"] = function()
   start()
-  local prompt = T_DIR .. "/prompt.md"
+  vim.fn.mkdir(T_DIR .. "/pi-editor-1", "p")
+  local prompt = T_DIR .. "/pi-editor-1/prompt.md"
   vim.fn.writefile({ "draft", "" }, prompt)
   child.cmd("edit " .. prompt)
   quit_stub()
@@ -963,7 +964,7 @@ T["finish"]["should send to the agent prompt on enter and quit when opened from 
   finish_screen()
   expect_match(finish_text(), "p ● Agent prompt")
   expect_match(finish_text(), "g ○ GitHub")
-  expect_match(finish_text(), "Send to the agent")
+  expect_match(finish_text(), "Send to pi")
   child.type_keys("<CR>")
   E.wait_for(NO_SESSION, "the review to end")
   local text = table.concat(vim.fn.readfile(prompt), "\n")
@@ -972,6 +973,42 @@ T["finish"]["should send to the agent prompt on enter and quit when opened from 
   eq(child.lua_get("_G.quit_called"), true)
   eq(child.api.nvim_buf_get_name(0), prompt)
   eq(vim.fn.filereadable(T_DIR .. "/gh.log"), 0)
+end
+
+T["finish"]["should offer the agent prompt when Claude Code's variables are set and the buffer is a temp markdown file"] = function()
+  start()
+  local prompt = T_DIR .. "/claude-prompt-1.md"
+  vim.fn.writefile({ "draft" }, prompt)
+  child.lua([[vim.env.CLAUDECODE = "1"]])
+  child.cmd("edit " .. prompt)
+  open_review()
+  child.lua([[require("fathom.store").add("a.txt", 1, "note", "hi")]])
+  finish_screen()
+  expect_match(finish_text(), "p ● Agent prompt")
+  expect_match(finish_text(), "Send to Claude Code")
+end
+
+T["finish"]["should hide the agent prompt when :Fathom runs from a source file, even inside an agent"] = function()
+  start()
+  child.lua([[vim.env.CLAUDECODE = "1"; vim.env.AI_AGENT = "claude-code_2"]])
+  local source = T_DIR .. "/main.lua"
+  vim.fn.writefile({ "return 1" }, source)
+  child.cmd("edit " .. source)
+  open_review()
+  child.lua([[require("fathom.store").add("a.txt", 1, "note", "hi")]])
+  finish_screen()
+  expect_no_match(finish_text(), "Agent prompt")
+  expect_match(finish_text(), "g ● GitHub")
+end
+
+T["finish"]["should hide the agent prompt for a markdown file when no agent is detected"] = function()
+  start()
+  local notes_file = T_DIR .. "/notes.md"
+  vim.fn.writefile({ "notes" }, notes_file)
+  child.cmd("edit " .. notes_file)
+  open_review()
+  finish_screen()
+  expect_no_match(finish_text(), "Agent prompt")
 end
 
 T["finish"]["should toggle destinations and expand drafts with their code"] = function()
