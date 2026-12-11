@@ -76,6 +76,43 @@ T["delete"]["returns false for non-existent id"] = function()
   eq(store.delete("fake_id"), false)
 end
 
+T["relocate"] = MiniTest.new_set()
+
+T["relocate"]["should move a comment to new lines and clear its outdated mark"] = function()
+  local comment = store.add("a.lua", 3, "note", "x", 5)
+  comment.outdated = true
+  eq(store.relocate(comment.id, { line = 7, line_end = 9 }), true)
+  local moved = store.get(comment.id)
+  eq({ moved.file, moved.line, moved.line_end, moved.outdated }, { "a.lua", 7, 9, nil })
+end
+
+T["relocate"]["should move a comment to another file and side"] = function()
+  local comment = store.add("old.lua", 2, "issue", "x")
+  store.add("old.lua", 4, "note", "stays")
+  eq(store.relocate(comment.id, { file = "new.lua", line = 2, side = "old" }), true)
+  eq(#store.get_for_file("old.lua"), 1)
+  eq(store.get_for_file("new.lua")[1].id, comment.id)
+  eq(store.get(comment.id).file, "new.lua")
+  eq(store.get(comment.id).side, "old")
+end
+
+T["relocate"]["should drop an emptied file and keep a single-line range as one line"] = function()
+  local comment = store.add("a.lua", 2, "note", "x")
+  store.relocate(comment.id, { file = "b.lua", line = 6, line_end = 6 })
+  eq(store.get_all_by_file()["a.lua"], nil)
+  eq(store.get(comment.id).line_end, nil)
+end
+
+T["relocate"]["should mark a comment outdated and keep its lines"] = function()
+  local comment = store.add("a.lua", 2, "note", "x", 4)
+  store.relocate(comment.id, { line = 2, line_end = 4, outdated = true })
+  eq({ store.get(comment.id).line, store.get(comment.id).line_end, store.get(comment.id).outdated }, { 2, 4, true })
+end
+
+T["relocate"]["should return false for an unknown id"] = function()
+  eq(store.relocate("nope", { line = 1 }), false)
+end
+
 T["get_all"] = MiniTest.new_set()
 
 T["get_all"]["returns all comments sorted by file and line"] = function()

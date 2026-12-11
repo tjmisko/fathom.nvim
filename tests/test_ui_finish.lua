@@ -340,6 +340,89 @@ T["submit decisions"]["should delete a draft only when nothing is being submitte
   eq(select(2, finish.state_draft_delete(state, "d1")), "sending")
 end
 
+T["outdated"] = MiniTest.new_set()
+
+local function outdated_state(opts)
+  local state = state_with(vim.tbl_extend("force", { drafts = 2 }, opts or {}))
+  state.review.drafts[2].outdated = true
+  return state
+end
+
+T["outdated"]["should block GitHub while a draft is outdated and say how to fix it"] = function()
+  local state = outdated_state()
+  eq(finish.state_outdated_count(state), 1)
+  expect_match(finish.state_blocker(state), "1 outdated draft blocks GitHub: b moves to the body, D deletes", true)
+  eq(finish.state_send_begin(state), nil)
+end
+
+T["outdated"]["should count a draft anchored off the review's commit as outdated"] = function()
+  local state = state_with({ drafts = 2 })
+  state.review.drafts[1].anchor.commit = "old"
+  state.review.drafts[2].outdated = true
+  expect_match(finish.state_blocker(state), "2 outdated drafts block GitHub", true)
+end
+
+T["outdated"]["should let the agent prompt and the clipboard take outdated drafts, marked"] = function()
+  local state = outdated_state({ has_prompt = true })
+  eq(finish.state_blocker(state), nil)
+  assert(finish.state_send_begin(state))
+  local text = require("fathom.agent").agent_export(state.review, "")
+  expect_match(text, "2. **[ISSUE]** `a.lua:2` (outdated) - Draft 2", true)
+  expect_no_match(text, "a.lua:1` (outdated)", true)
+  -- With GitHub on as well, it blocks the whole send.
+  state = outdated_state({ has_prompt = true })
+  state.send.github = true
+  expect_match(finish.state_blocker(state), "outdated draft blocks GitHub", true)
+  state.send.github = false
+  state.send.clipboard = true
+  eq(finish.state_blocker(state), nil)
+end
+
+T["outdated"]["should unblock GitHub once the outdated draft is moved, sent to the body or deleted"] = function()
+  local state = outdated_state()
+  assert(core_review.review_draft_move(state.review, "d2", { path = "a.lua", side = "RIGHT", line = 5 }))
+  eq(finish.state_blocker(state), nil)
+  state = outdated_state()
+  assert(finish.state_draft_body_move(state, "d2"))
+  eq(finish.state_blocker(state), nil)
+  expect_match(state.review.body, "`a.lua:2` at A - Draft 2", true)
+  state = outdated_state()
+  assert(finish.state_draft_delete(state, "d2"))
+  eq(finish.state_blocker(state), nil)
+end
+
+T["outdated"]["should mark outdated drafts in the list"] = function()
+  local state = outdated_state()
+  local list = finish.render_list(state, 84)
+  expect_match(list.lines[list.items[2] + 1], "outdated%s+2$")
+  expect_no_match(list.lines[list.items[1] + 1], "outdated", true)
+  for _, line in ipairs(list.lines) do
+    eq(vim.fn.strdisplaywidth(line) <= 84, true)
+  end
+end
+
+T["outdated"]["should write carried anchors and outdated marks back to the comment store"] = function()
+  local store = require("fathom.store")
+  store.clear()
+  local moved = store.add("a.lua", 2, "note", "moves")
+  local stale = store.add("a.lua", 4, "issue", "stale", 5)
+  local same = store.add("b.lua", 0, "praise", "file")
+  local review = finish.review_from_comments({ repo = { slug = "o/r" }, number = 7, pr_oid = "abc123" }, store.get_all())
+  local by_store = {}
+  for _, draft in ipairs(review.drafts) do
+    by_store[draft.store_id] = draft
+  end
+  by_store[moved.id].anchor = { commit = "new", path = "c.lua", side = "LEFT", line = 9 }
+  by_store[stale.id].outdated = true
+  eq(finish.review_store_apply(review, store), 2)
+  eq({ store.get(moved.id).file, store.get(moved.id).line, store.get(moved.id).side }, { "c.lua", 9, "old" })
+  eq({ store.get(stale.id).line, store.get(stale.id).line_end, store.get(stale.id).outdated }, { 4, 5, true })
+  eq(store.get(same.id).line, 0)
+  -- Again, nothing changed.
+  eq(finish.review_store_apply(review, store), 0)
+  store.clear()
+end
+
 T["clipboard"] = MiniTest.new_set()
 
 T["clipboard"]["should copy and report no error when a provider is present"] = function()

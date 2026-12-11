@@ -184,7 +184,9 @@ function M.agent_export(review, header)
   for index, draft in ipairs(drafts) do
     local marker = string.format("%d. ", index)
     local text = lines_clean(draft.body)
-    table.insert(out, string.format("%s**[%s]** `%s` - %s", marker, draft.type:upper(), draft_location(draft), text[1] or ""))
+    -- An outdated draft's lines are on a commit the review moved past.
+    local outdated = draft.outdated and " (outdated)" or ""
+    table.insert(out, string.format("%s**[%s]** `%s`%s - %s", marker, draft.type:upper(), draft_location(draft), outdated, text[1] or ""))
     local indent = string.rep(" ", #marker)
     for i = 2, #text do
       table.insert(out, text[i] == "" and "" or (indent .. text[i]))

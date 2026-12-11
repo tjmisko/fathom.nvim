@@ -177,6 +177,17 @@ T["agent_export"]["should mark old-side lines with ~ and file drafts with the pa
   expect_match(text, "3. **[PRAISE]** `c.lua` - Nice.", true)
 end
 
+T["agent_export"]["should mark an outdated draft after its location and keep its old lines"] = function()
+  local text = agent.agent_export({
+    body = "",
+    drafts = { draft({ outdated = true }), draft({ id = "d2", body = "Fresh." }) },
+  }, "")
+  eq(vim.split(text, "\n"), {
+    "1. **[ISSUE]** `lua/a.lua:3` (outdated) - Fix this.",
+    "2. **[ISSUE]** `lua/a.lua:3` - Fresh.",
+  })
+end
+
 T["agent_export"]["should be empty when there is neither a body nor a draft"] = function()
   eq(agent.agent_export({ body = "", drafts = {} }, "HEADER"), "")
   eq(agent.agent_export({ body = "  \n ", drafts = {} }, "HEADER"), "")

@@ -12,6 +12,7 @@ local storage = require("fathom.storage")
 ---@field text string
 ---@field created_at number
 ---@field branch? string branch checked out when the comment was made
+---@field outdated? boolean moving the review to a new head could not carry it; its lines are on the old head
 
 ---@type table<string, Comment[]>
 M.comments = {}
@@ -192,6 +193,39 @@ function M.move(id, line, line_end)
   comment.line_end = (line_end and line_end ~= line) and line_end or nil
   persist()
   return true
+end
+
+---Re-anchor a comment: its file, lines, side and outdated mark (moving the
+---review to a new head, or fixing an outdated comment). Line 0 is a file
+---comment. Fields left nil keep their value, except line_end and outdated,
+---which are set as given.
+---@param id string
+---@param fields { file: string|nil, line: number|nil, line_end: number|nil, side: "old"|"new"|nil, outdated: boolean|nil }
+---@return boolean
+function M.relocate(id, fields)
+  for file, comments in pairs(M.comments) do
+    for i, comment in ipairs(comments) do
+      if comment.id == id then
+        local target = fields.file or file
+        comment.line = fields.line or comment.line
+        comment.line_end = (fields.line_end and fields.line_end ~= comment.line) and fields.line_end or nil
+        comment.side = fields.side or comment.side
+        comment.outdated = fields.outdated == true or nil
+        if target ~= file then
+          table.remove(comments, i)
+          if #comments == 0 then
+            M.comments[file] = nil
+          end
+          comment.file = target
+          M.comments[target] = M.comments[target] or {}
+          table.insert(M.comments[target], comment)
+        end
+        persist()
+        return true
+      end
+    end
+  end
+  return false
 end
 
 ---@param id string

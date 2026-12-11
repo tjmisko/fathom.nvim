@@ -163,6 +163,33 @@ local function state_has_content(state)
   return vim.trim(state.review.body or "") ~= "" or #state.review.drafts > 0
 end
 
+---Is the draft outdated: marked so when the review moved forward, or
+---anchored to a commit other than the review's?
+---@param review fathom.Review
+---@param draft fathom.Draft
+---@return boolean
+function M.draft_outdated(review, draft)
+  if draft.outdated then
+    return true
+  end
+  return draft.anchor ~= nil and draft.anchor.commit ~= review.commit
+end
+
+---How many drafts are outdated. They block GitHub until fixed (moved to a
+---line, into the body, or deleted); the agent prompt and the clipboard take
+---them marked.
+---@param state fathom.FinishState
+---@return integer
+function M.state_outdated_count(state)
+  local count = 0
+  for _, draft in ipairs(state.review.drafts) do
+    if M.draft_outdated(state.review, draft) then
+      count = count + 1
+    end
+  end
+  return count
+end
+
 ---Why Enter cannot send now; nil when it can.
 ---@param state fathom.FinishState
 ---@return string|nil
@@ -170,6 +197,14 @@ function M.state_blocker(state)
   local destinations = M.state_destinations(state)
   if #destinations == 0 then
     return state.has_prompt and "Choose where it goes: p, g or y" or "Choose where it goes: g or y"
+  end
+  local outdated = M.state_outdated_count(state)
+  if state.send.github and outdated > 0 then
+    return string.format(
+      "%d outdated draft%s GitHub: b moves to the body, D deletes",
+      outdated,
+      outdated == 1 and " blocks" or "s block"
+    )
   end
   if state_has_content(state) then
     return nil
@@ -669,6 +704,42 @@ function M.review_for_file(review)
   return copy
 end
 
+---Write the store drafts' anchors and outdated marks back to the comment
+---store (after moving the review forward). Only comments that changed are
+---written.
+---@param review fathom.Review
+---@param store table the comment store module
+---@return integer written
+function M.review_store_apply(review, store)
+  local written = 0
+  for _, draft in ipairs(review.drafts) do
+    local comment = draft.source == "store" and draft.store_id and store.get(draft.store_id) or nil
+    if comment and draft.anchor then
+      local anchor = draft.anchor
+      local fields = {
+        file = anchor.path,
+        line = anchor.line or 0,
+        line_end = anchor.line_end,
+        side = anchor.side == "LEFT" and "old" or "new",
+        outdated = draft.outdated == true,
+      }
+      local changed = comment.file ~= fields.file
+        or comment.line ~= fields.line
+        or (comment.line_end or comment.line) ~= (fields.line_end or fields.line)
+        or (anchor.line and (comment.side or "new") ~= fields.side)
+        or (comment.outdated == true) ~= fields.outdated
+      if changed then
+        if not anchor.line then
+          fields.side = nil
+        end
+        store.relocate(draft.store_id, fields)
+        written = written + 1
+      end
+    end
+  end
+  return written
+end
+
 -- Drawing -----------------------------------------------------------------------
 
 ---@param draft fathom.Draft
@@ -910,6 +981,9 @@ function M.render_list(state, width, code_read)
     local moved = M.state_draft_to_body(state, draft) and (BODY_MARK .. "  ") or ""
     if state.refused and state.refused[draft.id] then
       moved = "refused  " .. moved
+    end
+    if M.draft_outdated(state.review, draft) then
+      moved = "outdated  " .. moved
     end
     local path = draft.anchor and draft.anchor.path or ""
     path = path_fit(path, math.max(1, width - PAD - TEXT_COL - frame.text_width(range) - frame.text_width(moved) - 2))
@@ -1607,7 +1681,9 @@ function M.open(session)
     footer = {
       { " j/k ", "FathomKey" }, { "move  ", "FathomMuted" },
       { "space ", "FathomKey" }, { "expand  ", "FathomMuted" },
-      { "o ", "FathomKey" }, { "open in diff  ", "FathomMuted" },
+      { "o ", "FathomKey" }, { "open  ", "FathomMuted" },
+      { "b ", "FathomKey" }, { "body  ", "FathomMuted" },
+      { "D ", "FathomKey" }, { "delete  ", "FathomMuted" },
       { "q ", "FathomKey" }, { "pause  ", "FathomMuted" },
       { "x ", "FathomKey" }, { "archive ", "FathomMuted" },
     },

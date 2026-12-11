@@ -81,6 +81,10 @@ function M.render_for_buffer(bufnr, side, file_override)
     local hl = type_info and type_info.hl or "FathomSign"
     local line_hl = type_info and type_info.line_hl
     local name = type_info and type_info.name or comment.type
+    if comment.outdated then
+      -- Its lines are on the head the review moved past.
+      name = "outdated " .. name
+    end
     local virt_lines = build_comment_box(comment.text, name, hl)
 
     if comment.line == 0 then
