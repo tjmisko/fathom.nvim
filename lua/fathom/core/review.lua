@@ -689,7 +689,9 @@ end
 
 ---Bring an archived review back as the live one (:Fathom restore). Refused
 ---when a live review already exists for the same PR or branch, so restoring
----never overwrites drafts. A restored review drops its submission record.
+---never overwrites drafts. The submission record comes back with it (rule 5):
+---a submitted review stays frozen and cannot be sent again, and an
+---interrupted one is still checked against GitHub before it is resent.
 ---@param archived_path string
 ---@return fathom.Review|nil
 ---@return string|nil err
@@ -705,7 +707,6 @@ function M.review_restore(archived_path)
   if storage.file_exists(live_path) then
     return nil, "a review is already open for this; finish or archive it first"
   end
-  review.submission = nil
   local written, write_err = storage.json_write(live_path, review, M.VERSION)
   if not written then
     return nil, write_err
