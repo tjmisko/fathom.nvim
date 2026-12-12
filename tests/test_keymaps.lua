@@ -2,101 +2,11 @@
 -- default takes over one of Vim's own commands or Neovim's default mappings.
 local H = dofile("tests/helpers.lua")
 local eq = H.eq
+local native_keys = dofile("tests/native_keys.lua")
+local native_commands, builtin_mappings, collision = native_keys.commands, native_keys.builtin_mappings, native_keys.collision
 
 local config = require("fathom.config")
 local keymaps = require("fathom.keymaps")
-
----Vim's notation in index.txt ("CTRL-W CTRL-B", "d{motion}", "[ CTRL-D") as
----the bytes Neovim matches typed keys against.
----@param command string
----@return string|nil
-local function index_command_keys(command)
-  command = command:gsub("%b{}", "")
-  local parts = {}
-  for token in command:gmatch("%S+") do
-    local ctrl = token:match("^CTRL%-(.+)$")
-    if ctrl then
-      token = "<C-" .. ctrl .. ">"
-    end
-    table.insert(parts, token)
-  end
-  if #parts == 0 then
-    return nil
-  end
-  local ok, keys = pcall(vim.keycode, table.concat(parts))
-  if not ok or keys == "" then
-    return nil
-  end
-  return keys
-end
-
----Every Normal-mode and Visual-mode command (text objects included) listed in
----$VIMRUNTIME/doc/index.txt, as key bytes.
----@return string[]
-local function native_commands()
-  local path = vim.env.VIMRUNTIME .. "/doc/index.txt"
-  local lines = vim.fn.readfile(path)
-  local commands = {}
-  local in_section = false
-  for _, line in ipairs(lines) do
-    if line:find("*normal-index*", 1, true) or line:find("*visual-index*", 1, true) then
-      in_section = true
-    elseif line:find("*operator-pending-index*", 1, true) or line:find("*ex-edit-index*", 1, true) then
-      in_section = false
-    elseif in_section then
-      -- |tag|<Tab>command<Tab>note and action; *tag* for some mouse keys.
-      -- "g{char} ... see |g| below" names a prefix whose commands are
-      -- listed in their own section, not a command.
-      local command, action = line:match("^[|*][^|*]+[|*]%s+([^\t]+)(.*)$")
-      local prefix_only = command and command:find("{char}%s*$") and action:find("see |", 1, true)
-      local keys = command and not prefix_only and index_command_keys(vim.trim(command))
-      if keys then
-        table.insert(commands, keys)
-      end
-    end
-  end
-  return commands
-end
-
----Neovim's default mappings in Normal and Visual mode, as `nvim --clean`
----has them, keyed by mode. <Plug> mappings are not keys anyone types.
----@return table<string, string[]>
-local function builtin_mappings()
-  local script = [[
-    local out = {}
-    for _, mode in ipairs({ "n", "x" }) do
-      for _, map in ipairs(vim.api.nvim_get_keymap(mode)) do
-        if not map.lhs:find("^<Plug>") then
-          table.insert(out, mode .. "\t" .. map.lhs)
-        end
-      end
-    end
-    io.stdout:write(table.concat(out, "\n"))
-  ]]
-  local result = vim.system({ vim.v.progpath, "--clean", "--headless", "-c", "lua " .. script:gsub("\n", " "), "-c", "qa!" }, { text = true }):wait()
-  local by_mode = { n = {}, x = {} }
-  for _, line in ipairs(vim.split(result.stdout or "", "\n", { trimempty = true })) do
-    local mode, lhs = line:match("^(%a)\t(.+)$")
-    if mode then
-      table.insert(by_mode[mode], vim.keycode(lhs))
-    end
-  end
-  return by_mode
-end
-
----What `keys` (bytes) collides with among `taken`: the same keys, a prefix of
----them (typing them would wait or fire early), or keys that start with them.
----@param keys string
----@param taken string[]
----@return string|nil
-local function collision(keys, taken)
-  for _, other in ipairs(taken) do
-    if keys == other or vim.startswith(other, keys) or vim.startswith(keys, other) then
-      return other
-    end
-  end
-  return nil
-end
 
 ---The keys the default config maps buffer-locally in a review buffer and on
 ---the file panel, by mode, with the default leader (backslash).
@@ -160,6 +70,14 @@ T["native keys"]["should report a collision when a key is a prefix of a native c
   eq(collision(vim.keycode("g"), natives) ~= nil, true) -- would wait before gg
   eq(collision(vim.keycode("dn"), natives) ~= nil, true) -- d is an operator
   eq(collision(vim.keycode("<leader>va"):gsub("<leader>", "\\"), natives), nil)
+end
+
+T["native keys"]["should keep text objects and motions but not insert commands when listing what Visual mode has"] = function()
+  local natives = native_keys.commands("x")
+  for _, lhs in ipairs({ "iw", "gf", "]c", "t", "d", "aw" }) do
+    eq({ lhs, vim.tbl_contains(natives, vim.keycode(lhs)) }, { lhs, lhs ~= "gf" })
+  end
+  eq(vim.tbl_contains(natives, "i"), false)
 end
 
 T["defaults"] = MiniTest.new_set()
