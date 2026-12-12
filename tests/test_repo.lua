@@ -133,10 +133,10 @@ end
 
 T["branches_list"]["should carry the last commit's subject and a relative date"] = function()
   local branches = repo.branches_list(dir)
-  eq(#branches, 1)
-  eq(branches[1].name, "main")
-  eq(branches[1].subject, "base")
-  eq(branches[1].date ~= "", true)
+  local summaries = vim.tbl_map(function(branch)
+    return { branch.name, branch.subject, branch.date:match("ago$") }
+  end, branches)
+  eq(summaries, { { "main", "base", "ago" } })
 end
 
 T["branches_list"]["should keep a subject whole when it has pipes in it"] = function()

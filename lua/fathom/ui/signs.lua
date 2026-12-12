@@ -652,6 +652,18 @@ function M.render_plain_buffer(buf)
   end
 end
 
+---The 1-based line a tracking extmark sits on now.
+---@param buf integer
+---@param mark_id integer|nil
+---@return integer|nil line nil without a mark, or when it is gone
+local function track_line(buf, mark_id)
+  if not mark_id then
+    return nil
+  end
+  local row = vim.api.nvim_buf_get_extmark_by_id(buf, ns_track, mark_id, {})[1]
+  return row and row + 1
+end
+
 ---Edits move the extmarks; write the lines the drafts ended up on back to the
 ---review, so notes keep pointing at the same code after lines are added or
 ---removed above them. Only a working-tree review moves (drafts.drafts_relocate).
@@ -670,14 +682,11 @@ function M.sync_positions(buf)
   local moves = {}
   for id, ids in pairs(marks) do
     local draft = require("fathom.core.review").review_draft_find(review, id)
-    local start = vim.api.nvim_buf_get_extmark_by_id(buf, ns_track, ids.start, {})
-    if draft and draft.anchor and draft.anchor.line and start and start[1] then
-      local stop = ids.stop and vim.api.nvim_buf_get_extmark_by_id(buf, ns_track, ids.stop, {}) or nil
-      local line = start[1] + 1
-      local line_end = (stop and stop[1]) and (stop[1] + 1) or nil
-      if line_end and line_end <= line then
-        line_end = nil
-      end
+    local line = track_line(buf, ids.start)
+    if draft and draft.anchor and draft.anchor.line and line then
+      local last = track_line(buf, ids.stop)
+      -- A range whose lines were deleted down to one is a single line now.
+      local line_end = last and last > line and last or nil
       if line ~= draft.anchor.line or line_end ~= draft.anchor.line_end then
         moves[id] = { line = line, line_end = line_end }
       end
