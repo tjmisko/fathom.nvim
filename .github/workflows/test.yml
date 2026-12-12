@@ -1,33 +1,27 @@
-name: Tests
+name: CI
 
 on:
+  pull_request:
   push:
     branches: [main]
-  pull_request:
-    branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
-  test:
-    name: test (nvim ${{ matrix.neovim }})
-    runs-on: ubuntu-latest
+  suites:
     strategy:
       fail-fast: false
       matrix:
-        neovim: [stable, nightly]
+        version: [stable, nightly]
+        suite: [test, test-e2e]
+    name: make ${{ matrix.suite }} on Neovim ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Neovim
-        uses: rhysd/action-setup-vim@febef33995d6649302e9d88dda81e071b68f16a7 # v1.6.1
+      - uses: rhysd/action-setup-vim@febef33995d6649302e9d88dda81e071b68f16a7 # v1.6.1
         with:
           neovim: true
-          version: ${{ matrix.neovim }}
-
-      - name: Install test deps (mini.test, codediff.nvim, nui.nvim)
-        run: make deps
-
-      - name: Run unit tests
-        run: make test
-
-      - name: Run e2e tests
-        run: make test-e2e
+          version: ${{ matrix.version }}
+      - run: make ${{ matrix.suite }}
