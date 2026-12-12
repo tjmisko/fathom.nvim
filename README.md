@@ -2,7 +2,7 @@
 
 Read what an agent changed, fast, and send it precise feedback: into the agent's own prompt, to GitHub as a pull request review, to the clipboard, or as a PR comment or issue. fathom.nvim reviews GitHub pull requests and local changes (the working tree, commits, branches) in [codediff.nvim](https://github.com/esmuellert/codediff.nvim)'s side-by-side diff.
 
-fathom.nvim started as a fork of [review.nvim](https://github.com/georgeguimaraes/review.nvim) by George Guimarães, and still contains its code; see [NOTICE](NOTICE). It also takes ideas from [octo.nvim](https://github.com/pwntester/octo.nvim). review.nvim was inspired by [tuicr](https://github.com/agavra/tuicr).
+fathom.nvim was inspired by [review.nvim](https://github.com/georgeguimaraes/review.nvim) by George Guimarães, and is built on codediff.nvim by Yanuo Ma; see [NOTICE](NOTICE). It also takes ideas from [octo.nvim](https://github.com/pwntester/octo.nvim). review.nvim was inspired by [tuicr](https://github.com/agavra/tuicr).
 
 ![fathom.nvim demo: typed comments in a codediff view, then the export](assets/demo.gif)
 
@@ -316,4 +316,4 @@ Some end-to-end tests compare the screen with references in `tests/e2e/screensho
 
 fathom.nvim uses the Apache License, Version 2.0. See [LICENSE](LICENSE) for details.
 
-Portions copyright 2025 George Guimarães, from [review.nvim](https://github.com/georgeguimaraes/review.nvim). See [NOTICE](NOTICE).
+Inspired by [review.nvim](https://github.com/georgeguimaraes/review.nvim) by George Guimarães and built on [codediff.nvim](https://github.com/esmuellert/codediff.nvim). See [NOTICE](NOTICE).

@@ -1,6 +1,8 @@
 *fathom.txt*  Read an agent's work, fast, and send it precise feedback
 
-Author: Tristan Misko (forked from review.nvim by George Guimarães)
+Author: Tristan Misko
+Credit: inspired by review.nvim by George Guimarães; built on codediff.nvim
+        by Yanuo Ma
 License: Apache License, Version 2.0
 
 ==============================================================================

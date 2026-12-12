@@ -1,7 +1,8 @@
 fathom.nvim
 Copyright 2026 Tristan Misko
 
-This product started as a fork of review.nvim
-(https://github.com/georgeguimaraes/review.nvim),
-Copyright 2025 George Guimarães, licensed under the Apache License,
-Version 2.0. It contains code from review.nvim, modified by Tristan Misko.
+fathom.nvim was inspired by review.nvim
+(https://github.com/georgeguimaraes/review.nvim) by George Guimarães.
+
+It is built on codediff.nvim (https://github.com/esmuellert/codediff.nvim)
+by Yanuo Ma, which draws its diffs and file panel.
