@@ -1,26 +1,45 @@
--- Shared expectations for mini.test cases.
-local H = {}
+-- Expectations every test file loads with dofile("tests/helpers.lua"):
+-- mini.test's equality pair plus truthiness and Lua-pattern (or plain) string
+-- matching, with failure messages that print what was seen.
+local helpers = {}
 
-H.eq = MiniTest.expect.equality
-H.neq = MiniTest.expect.no_equality
+---Describe a pattern expectation's failure: what was looked for, and in what.
+---@param subject any
+---@param pattern string
+---@return string
+local function pattern_failure(subject, pattern)
+  return string.format("Looked for %s\nin %s", vim.inspect(pattern), vim.inspect(subject))
+end
 
-H.expect_truthy = MiniTest.new_expectation("truthy value", function(value)
-  return value and true or false
-end, function(value)
-  return "Observed: " .. vim.inspect(value)
+---Whether `subject` is a string containing `pattern`.
+---@param subject any
+---@param pattern string
+---@param plain boolean|nil true to look for `pattern` literally
+---@return boolean
+local function string_contains(subject, pattern, plain)
+  if type(subject) ~= "string" then
+    return false
+  end
+  return string.find(subject, pattern, 1, plain == true) ~= nil
+end
+
+helpers.eq = MiniTest.expect.equality
+helpers.neq = MiniTest.expect.no_equality
+
+helpers.expect_truthy = MiniTest.new_expectation("a value other than nil and false", function(subject)
+  return subject ~= nil and subject ~= false
+end, function(subject)
+  return "Got " .. vim.inspect(subject)
 end)
 
--- `plain` skips Lua pattern magic, like string.find's fourth argument.
-H.expect_match = MiniTest.new_expectation("string matching", function(str, pattern, plain)
-  return type(str) == "string" and str:find(pattern, 1, plain) ~= nil
-end, function(str, pattern)
-  return "Pattern: " .. vim.inspect(pattern) .. "\nObserved string: " .. vim.inspect(str)
-end)
+---expect_match(subject, pattern, plain): subject is a string with `pattern`
+---in it; `plain` turns off Lua pattern magic.
+helpers.expect_match = MiniTest.new_expectation("a string containing the pattern", string_contains, pattern_failure)
 
-H.expect_no_match = MiniTest.new_expectation("string not matching", function(str, pattern, plain)
-  return type(str) == "string" and str:find(pattern, 1, plain) == nil
-end, function(str, pattern)
-  return "Pattern: " .. vim.inspect(pattern) .. "\nObserved string: " .. vim.inspect(str)
-end)
+---expect_no_match(subject, pattern, plain): subject is a string without
+---`pattern` in it. A value that is not a string fails both.
+helpers.expect_no_match = MiniTest.new_expectation("a string without the pattern", function(subject, pattern, plain)
+  return type(subject) == "string" and not string_contains(subject, pattern, plain)
+end, pattern_failure)
 
-return H
+return helpers
