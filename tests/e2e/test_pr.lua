@@ -1,11 +1,10 @@
 -- :Fathom N reviews a pull request in the checkout that has its branch, and
 -- :q / :wq in its last window, or :qa anywhere in it, end it on the finish screen. gh is a stub; git is real.
-local H = dofile("tests/helpers.lua")
-local eq, expect_match, expect_no_match = H.eq, H.expect_match, H.expect_no_match
+local helpers = dofile("tests/helpers.lua")
+local eq, expect_match, expect_no_match = helpers.eq, helpers.expect_match, helpers.expect_no_match
 local child = MiniTest.new_child_neovim()
 local E = dofile("tests/e2e/helpers.lua")(child)
 
-local sandbox = E.sandbox()
 local saved_path = vim.env.PATH
 
 -- origin has main and feature; PR 7 points at feature. repo is a clone with
@@ -229,22 +228,14 @@ local function fake_claude_in(dir, ppid_of)
   end
 end
 
-local T = MiniTest.new_set({
-  hooks = {
-    pre_case = function()
-      vim.fn.delete(sandbox .. "/state", "rf")
-      vim.fn.delete(sandbox .. "/data", "rf")
-      setup_repos()
-    end,
-    post_case = function()
-      vim.env.PATH = saved_path
-      vim.fn.delete(T_DIR, "rf")
-    end,
-    post_once = function()
-      child.stop()
-      vim.fn.delete(sandbox, "rf")
-    end,
-  },
+-- start() restarts the child once a case has set up the repositories
+-- and the agent it needs.
+local T = E.suite({
+  before = setup_repos,
+  after = function()
+    vim.env.PATH = saved_path
+    vim.fn.delete(T_DIR, "rf")
+  end,
 })
 
 T["open"] = MiniTest.new_set()

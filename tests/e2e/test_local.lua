@@ -2,27 +2,16 @@
 -- review file, edit, delete into the archive, :Fathom restore, and finishing
 -- on the finish screen (GitHub hidden) to the clipboard and to a detected
 -- agent prompt. Also ui.virtual_text, :wqa, x, and a commit range.
-local H = dofile("tests/helpers.lua")
-local eq, expect_match, expect_no_match = H.eq, H.expect_match, H.expect_no_match
+local helpers = dofile("tests/helpers.lua")
+local eq, expect_match, expect_no_match = helpers.eq, helpers.expect_match, helpers.expect_no_match
 local child = MiniTest.new_child_neovim()
 local E = dofile("tests/e2e/helpers.lua")(child)
-
-local sandbox = E.sandbox()
 
 local BASE = { "local M = {}", "", "function M.a()", "  return 1", "end", "", "return M" }
 local NEW = { "local M = {}", "", "function M.a()", "  if true then", "    return 2", "  end", "end", "", "return M" }
 
+---@type string the case's repository: api.lua committed as BASE, NEW on disk
 local repo
-
-local function make_repo()
-  local dir = E.tempdir()
-  vim.fn.writefile(BASE, dir .. "/api.lua")
-  E.git(dir, "init", "-q", "--initial-branch=main")
-  E.git(dir, "add", ".")
-  E.git(dir, "commit", "-q", "-m", "init")
-  vim.fn.writefile(NEW, dir .. "/api.lua")
-  return dir
-end
 
 local STUBS = [[
   _G.answers, _G.notes = {}, {}
@@ -89,24 +78,14 @@ local SIGN_ROWS = [[(function()
   return out
 end)()]]
 
-local T = MiniTest.new_set({
-  hooks = {
-    pre_case = function()
-      vim.fn.delete(sandbox .. "/data", "rf")
-      repo = make_repo()
-      E.restart(repo)
-      child.lua(STUBS)
-    end,
-    post_case = function()
-      if repo then
-        vim.fn.delete(repo, "rf")
-      end
-    end,
-    post_once = function()
-      child.stop()
-      vim.fn.delete(sandbox, "rf")
-    end,
-  },
+local T = E.suite({
+  start = function()
+    repo = E.repo_with_changes({ ["api.lua"] = BASE }, { ["api.lua"] = NEW })
+    return repo
+  end,
+  before = function()
+    child.lua(STUBS)
+  end,
 })
 
 T["should keep drafts in the local review file, edit, delete to the archive, restore, and finish to the clipboard"] = function()

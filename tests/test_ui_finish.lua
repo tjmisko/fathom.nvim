@@ -1,5 +1,7 @@
-local H = dofile("tests/helpers.lua")
-local eq, expect_match, expect_no_match = H.eq, H.expect_match, H.expect_no_match
+-- The finish screen (ui/finish.lua): its header, list, keys and sending,
+-- on core reviews built in memory.
+local helpers = dofile("tests/helpers.lua")
+local eq, expect_match, expect_no_match = helpers.eq, helpers.expect_match, helpers.expect_no_match
 
 local finish = require("fathom.ui.finish")
 local core_review = require("fathom.core.review")
