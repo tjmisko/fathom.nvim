@@ -1,12 +1,8 @@
 -- The PR's review focus: Core files first in the panel, then Peripheral, then
 -- the rest, each row with its intent and the open file's intent pinned above.
-local H = dofile("tests/helpers.lua")
-local eq, expect_match = H.eq, H.expect_match
+local E = dofile("tests/e2e/helpers.lua")()
+local child, eq, expect_match = E.child, E.eq, E.expect_match
 local expect = MiniTest.expect
-local child = MiniTest.new_child_neovim()
-local E = dofile("tests/e2e/helpers.lua")(child)
-
-local sandbox = E.sandbox()
 
 local LINES = 40 -- must match E.restart
 
@@ -25,44 +21,37 @@ local FOCUS = {
   },
 }
 
-local function make_repo()
-  local dir = E.tempdir()
+---FILES, each three lines whose second is `line_two`.
+---@param line_two string
+---@return table<string, string[]>
+local function every_file(line_two)
+  local files = {}
   for _, name in ipairs(FILES) do
-    vim.fn.mkdir(vim.fs.dirname(dir .. "/" .. name), "p")
-    vim.fn.writefile({ "one", "two", "three" }, dir .. "/" .. name)
+    files[name] = { "one", line_two, "three" }
   end
-  E.git(dir, "init", "-q", "--initial-branch=main")
-  E.git(dir, "add", ".")
-  E.git(dir, "commit", "-q", "-m", "init")
-  for _, name in ipairs(FILES) do
-    vim.fn.writefile({ "one", "changed", "three" }, dir .. "/" .. name)
-  end
-  return dir
+  return files
 end
 
+---@type string, string the case's repository and its focus file
 local repo, focus_file
 
-local T = MiniTest.new_set({
-  hooks = {
-    pre_case = function()
-      vim.fn.delete(sandbox .. "/data/nvim/fathom", "rf")
-      repo = make_repo()
-      focus_file = vim.fn.tempname() .. ".json"
-      vim.fn.writefile({ vim.json.encode(FOCUS) }, focus_file)
-      E.restart(repo)
-      -- A full-width panel, as in a typical setup for this
-      child.lua([[require("codediff.config").options.explorer.position = "bottom"
-        require("codediff.config").options.explorer.height = 8]])
-    end,
-    post_case = function()
-      vim.fn.delete(repo, "rf")
-      vim.fn.delete(focus_file)
-    end,
-    post_once = function()
-      child.stop()
-      vim.fn.delete(sandbox, "rf")
-    end,
-  },
+local T = E.suite({
+  start = function()
+    repo = E.repo_with_changes(every_file("two"), every_file("changed"))
+    return repo
+  end,
+  before = function()
+    focus_file = vim.fn.tempname() .. ".json"
+    vim.fn.writefile({ vim.json.encode(FOCUS) }, focus_file)
+    -- A panel across the whole width leaves room for the intents.
+    child.lua([[
+      local explorer = require("codediff.config").options.explorer
+      explorer.position, explorer.height = "bottom", 8
+    ]])
+  end,
+  after = function()
+    vim.fn.delete(focus_file)
+  end,
 })
 
 local function enable_focus(file)
@@ -81,15 +70,6 @@ local function panel_order()
     end
   end
   return order
-end
-
-local function row(name)
-  for _, line in ipairs(vim.split(child.lua_get(E.EXPLORER_TEXT), "\n")) do
-    if line:find(name, 1, true) then
-      return line
-    end
-  end
-  return ""
 end
 
 local function winbar_text()
@@ -112,7 +92,7 @@ T["should keep codediff's order when focus is off"] = function()
   child.cmd("Fathom open")
   E.wait_ready("README.md")
   eq(panel_order(), FILES)
-  expect_match(row("session.rs"), "^  ")
+  expect_match(E.panel_row("session.rs"), "^  ")
 end
 
 T["should keep codediff's order when the focus file is missing"] = function()
@@ -165,11 +145,11 @@ T["should mark core rows and show intents when focus is enabled"] = function()
   enable_focus()
   child.cmd("Fathom open")
   E.wait_ready("src/session.rs")
-  expect_match(row("session.rs"), "^▎ .*session%.rs src/  Make a session survive its agent restarting%.")
-  expect_match(row("agent.rs"), "^▎ .*agent%.rs src/ ")
-  expect_match(row("x.md"), "^  .*x%.md docs/  Explain the new restart behaviour%.")
-  expect_match(row("a.c"), "Vendored update of X%.")
-  expect_match(row("README.md"), "^  .*README%.md ")
+  expect_match(E.panel_row("session.rs"), "^▎ .*session%.rs src/  Make a session survive its agent restarting%.")
+  expect_match(E.panel_row("agent.rs"), "^▎ .*agent%.rs src/ ")
+  expect_match(E.panel_row("x.md"), "^  .*x%.md docs/  Explain the new restart behaviour%.")
+  expect_match(E.panel_row("a.c"), "Vendored update of X%.")
+  expect_match(E.panel_row("README.md"), "^  .*README%.md ")
 end
 
 T["should pin the open file's intent in the panel winbar when it has one"] = function()
@@ -196,7 +176,7 @@ T["should cut the intents with an ellipsis when the panel is narrow"] = function
   child.cmd("Fathom open")
   E.wait_ready("src/session.rs")
   E.wait_for([[vim.wo[require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Core", 1, true) ~= nil]], "intent in winbar")
-  expect_match(row("session.rs"), "^▎ .*session%.rs src/  Make a ses…")
+  expect_match(E.panel_row("session.rs"), "^▎ .*session%.rs src/  Make a ses…")
   expect_match(winbar_text(), "│ Core Make a %a+… 0/5   $")
 end
 

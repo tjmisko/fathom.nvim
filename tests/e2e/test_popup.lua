@@ -1,9 +1,7 @@
 -- The comment popup: placement over the diff, type cycling and colors, and
 -- submitting with :wq.
-local helpers = dofile("tests/helpers.lua")
-local eq, expect_match = helpers.eq, helpers.expect_match
-local child = MiniTest.new_child_neovim()
-local E = dofile("tests/e2e/helpers.lua")(child)
+local E = dofile("tests/e2e/helpers.lua")()
+local child, eq, expect_match = E.child, E.eq, E.expect_match
 
 ---api.lua's thirty numbered lines, line 15 changed when `edited`.
 ---@param edited boolean

@@ -2,10 +2,8 @@
 -- skipping marked files while codediff's file keys visit all, marks that lapse
 -- when a side changes, the panel's count, hunk counts and pinned header,
 -- the optional toggle keys, and marks in branch reviews.
-local helpers = dofile("tests/helpers.lua")
-local eq, expect_match = helpers.eq, helpers.expect_match
-local child = MiniTest.new_child_neovim()
-local E = dofile("tests/e2e/helpers.lua")(child)
+local E = dofile("tests/e2e/helpers.lua")()
+local child, eq, expect_match = E.child, E.eq, E.expect_match
 
 local FILE_NAMES = { "alpha.lua", "beta.lua", "gamma.lua" }
 local MODULE_COMMITTED = { "local mod = {}", "", "return mod" }
@@ -53,23 +51,11 @@ local function repo_replace(dir)
   E.restart(repo)
 end
 
----The panel's row for `name`, "" when it has none.
----@param name string
----@return string
-local function panel_row(name)
-  for _, row in ipairs(vim.split(child.lua_get(E.EXPLORER_TEXT), "\n")) do
-    if row:find(name, 1, true) then
-      return row
-    end
-  end
-  return ""
-end
-
 ---The files whose panel row has a check mark, comma separated.
 ---@return string
 local function files_marked()
   return table.concat(vim.tbl_filter(function(name)
-    return panel_row(name):find(CHECK_MARK, 1, true) ~= nil
+    return E.panel_row(name):find(CHECK_MARK, 1, true) ~= nil
   end, FILE_NAMES), ",")
 end
 
@@ -323,9 +309,9 @@ T["panel"]["should show each file's added and changed hunk counts in one column"
   review_open()
   E.wait_for(string.format("(%s):find('+1', 1, true) ~= nil", E.EXPLORER_TEXT), "the hunk counts")
   -- alpha: one added hunk; gamma: a changed line and an added one.
-  expect_match(panel_row("alpha.lua"), "%+1  ")
-  expect_match(panel_row("gamma.lua"), "%+1 ~1  ")
-  eq(panel_row("beta.lua"):find("+1", 1, true), panel_row("alpha.lua"):find("+1", 1, true))
+  expect_match(E.panel_row("alpha.lua"), "%+1  ")
+  expect_match(E.panel_row("gamma.lua"), "%+1 ~1  ")
+  eq(E.panel_row("beta.lua"):find("+1", 1, true), E.panel_row("alpha.lua"):find("+1", 1, true))
 end
 
 T["panel"]["should keep the group row scrolled out of view when the header is pinned"] = function()
@@ -457,7 +443,7 @@ for _, branch_case in ipairs({
     child.type_keys("\\vr")
     E.wait_ready("beta.lua")
     check_mark_wait(true)
-    expect_match(panel_row("alpha.lua"), CHECK_MARK, true)
+    expect_match(E.panel_row("alpha.lua"), CHECK_MARK, true)
     child.type_keys("\\vr")
     E.wait_ready("gamma.lua")
 

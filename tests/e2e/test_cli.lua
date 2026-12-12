@@ -1,7 +1,7 @@
 -- `nvim -l lua/fathom/cli.lua prefetch <pr>`, run as a real process on a
 -- fixture repository with gh stubbed.
-local H = dofile("tests/helpers.lua")
-local eq, expect_match = H.eq, H.expect_match
+local helpers = dofile("tests/helpers.lua")
+local eq, expect_match, git = helpers.eq, helpers.expect_match, helpers.git
 
 local CLI = vim.fn.getcwd() .. "/lua/fathom/cli.lua"
 
@@ -16,13 +16,6 @@ case "$1 $2" in
   *) echo "unexpected gh $*" >&2; exit 1 ;;
 esac
 ]]
-
-local function git(dir, ...)
-  local cmd = { "git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ... }
-  local out = vim.fn.system(cmd)
-  assert(vim.v.shell_error == 0, table.concat(cmd, " ") .. "\n" .. out)
-  return out
-end
 
 local function setup_repos()
   T_DIR = vim.uv.fs_realpath(vim.fn.tempname()) or vim.fn.tempname()

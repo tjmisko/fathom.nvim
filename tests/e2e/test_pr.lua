@@ -1,9 +1,7 @@
 -- :Fathom N reviews a pull request in the checkout that has its branch, and
 -- :q / :wq in its last window, or :qa anywhere in it, end it on the finish screen. gh is a stub; git is real.
-local helpers = dofile("tests/helpers.lua")
-local eq, expect_match, expect_no_match = helpers.eq, helpers.expect_match, helpers.expect_no_match
-local child = MiniTest.new_child_neovim()
-local E = dofile("tests/e2e/helpers.lua")(child)
+local E = dofile("tests/e2e/helpers.lua")()
+local child, eq, expect_match, expect_no_match = E.child, E.eq, E.expect_match, E.expect_no_match
 
 local saved_path = vim.env.PATH
 

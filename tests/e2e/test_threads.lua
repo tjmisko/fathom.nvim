@@ -2,13 +2,10 @@
 -- between them across files, the thread float (<leader>vt), and a reply
 -- draft made with r that shows on the finish screen. gh is a stub; git is
 -- real.
-local H = dofile("tests/helpers.lua")
-local eq, expect_match = H.eq, H.expect_match
-local child = MiniTest.new_child_neovim()
-local E = dofile("tests/e2e/helpers.lua")(child)
+local E = dofile("tests/e2e/helpers.lua")()
+local child, eq, expect_match = E.child, E.eq, E.expect_match
 
-local sandbox = E.sandbox()
-local saved_path = vim.env.PATH
+local path_before = vim.env.PATH
 
 local T_DIR, repo, origin
 
@@ -97,7 +94,7 @@ local function setup_repos()
 end
 
 local function start()
-  vim.env.PATH = T_DIR .. "/bin:" .. saved_path
+  vim.env.PATH = T_DIR .. "/bin:" .. path_before
   E.restart(repo)
   child.lua([[
     _G.notes = {}
@@ -180,23 +177,13 @@ local function finish_text()
   end)()]])
 end
 
-local T = MiniTest.new_set({
-  hooks = {
-    pre_case = function()
-      vim.fn.delete(sandbox .. "/state", "rf")
-      vim.fn.delete(sandbox .. "/data", "rf")
-      vim.fn.delete(sandbox .. "/cache", "rf")
-      setup_repos()
-    end,
-    post_case = function()
-      vim.env.PATH = saved_path
-      vim.fn.delete(T_DIR, "rf")
-    end,
-    post_once = function()
-      child.stop()
-      vim.fn.delete(sandbox, "rf")
-    end,
-  },
+-- Each case calls start() itself, once its fixture files are as it needs.
+local T = E.suite({
+  before = setup_repos,
+  after = function()
+    vim.env.PATH = path_before
+    vim.fn.delete(T_DIR, "rf")
+  end,
 })
 
 T["should draw signs for a draft and for cached threads, and walk them with ]n and [n across files"] = function()

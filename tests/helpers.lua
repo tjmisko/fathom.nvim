@@ -1,6 +1,6 @@
--- Expectations every test file loads with dofile("tests/helpers.lua"):
--- mini.test's equality pair plus truthiness and Lua-pattern (or plain) string
--- matching, with failure messages that print what was seen.
+-- What every test file loads with dofile("tests/helpers.lua"): mini.test's
+-- equality pair plus truthiness and Lua-pattern (or plain) string matching,
+-- with failure messages that print what was seen, and git for fixtures.
 local helpers = {}
 
 ---Describe a pattern expectation's failure: what was looked for, and in what.
@@ -41,5 +41,19 @@ helpers.expect_match = MiniTest.new_expectation("a string containing the pattern
 helpers.expect_no_match = MiniTest.new_expectation("a string without the pattern", function(subject, pattern, plain)
   return type(subject) == "string" and not string_contains(subject, pattern, plain)
 end, pattern_failure)
+
+---Run git in `dir` with a fixed identity and no signing; error with the
+---output when it fails.
+---@param dir string
+---@return string output
+function helpers.git(dir, ...)
+  local argv = { "git", "-C", dir, "-c", "user.name=fathom-test", "-c", "user.email=test@fathom.invalid", "-c", "commit.gpgsign=false" }
+  vim.list_extend(argv, { ... })
+  local output = vim.fn.system(argv)
+  if vim.v.shell_error == 0 then
+    return output
+  end
+  error(string.format("%s exited %d:\n%s", table.concat(argv, " "), vim.v.shell_error, output))
+end
 
 return helpers

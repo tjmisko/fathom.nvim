@@ -1,10 +1,8 @@
 -- Vim's own keys in a review: codediff maps several of them (q, t, gf, ...)
 -- in its diff tabs, and none of those maps may be in a review's.
-local helpers = dofile("tests/helpers.lua")
 local native_keys = dofile("tests/native_keys.lua")
-local eq, expect_match, expect_no_match = helpers.eq, helpers.expect_match, helpers.expect_no_match
-local child = MiniTest.new_child_neovim()
-local E = dofile("tests/e2e/helpers.lua")(child)
+local E = dofile("tests/e2e/helpers.lua")()
+local child, eq, expect_match, expect_no_match = E.child, E.eq, E.expect_match, E.expect_no_match
 
 -- Plain text: a ftplugin of the file's own maps no keys on it.
 local FILE_FIRST, FILE_SECOND = "first.txt", "second.txt"

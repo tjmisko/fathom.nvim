@@ -1,10 +1,8 @@
 -- :Fathom branch: a branch reviewed from where it left its base, so what
 -- the base did since stays out; the branch picker and the base picker; and
 -- the branch's own review file.
-local helpers = dofile("tests/helpers.lua")
-local eq, expect_match, expect_no_match = helpers.eq, helpers.expect_match, helpers.expect_no_match
-local child = MiniTest.new_child_neovim()
-local E = dofile("tests/e2e/helpers.lua")(child)
+local E = dofile("tests/e2e/helpers.lua")()
+local child, eq, expect_match, expect_no_match = E.child, E.eq, E.expect_match, E.expect_no_match
 
 local PARSER_ON_MAIN = { "local parser = {}", "", "function parser.words(text)", "  return vim.split(text, ' ')", "end", "", "return parser" }
 local PARSER_ON_TOPIC = {

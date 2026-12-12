@@ -1,10 +1,8 @@
 -- :Fathom note and friends on ordinary file buffers, no diff open: notes
 -- are drawn where they are, follow the file as it is written, and belong to
 -- the working tree's review like any other draft.
-local helpers = dofile("tests/helpers.lua")
-local eq, expect_match = helpers.eq, helpers.expect_match
-local child = MiniTest.new_child_neovim()
-local E = dofile("tests/e2e/helpers.lua")(child)
+local E = dofile("tests/e2e/helpers.lua")()
+local child, eq, expect_match = E.child, E.eq, E.expect_match
 
 local CONFIG_COMMITTED = { "local config = {}", "", "function config.load(path)", "  return dofile(path)", "end", "", "return config" }
 local CONFIG_EDITED = {

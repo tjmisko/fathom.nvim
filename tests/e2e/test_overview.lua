@@ -1,13 +1,10 @@
 -- The PR overview (:Fathom overview, <leader>vo) in a review: the PR and its
 -- conversation from the cache, a PR comment posted at once, and a draft made
 -- into an issue from the finish screen. gh is a stub; git is real.
-local H = dofile("tests/helpers.lua")
-local eq, expect_match, expect_no_match = H.eq, H.expect_match, H.expect_no_match
-local child = MiniTest.new_child_neovim()
-local E = dofile("tests/e2e/helpers.lua")(child)
+local E = dofile("tests/e2e/helpers.lua")()
+local child, eq, expect_match, expect_no_match = E.child, E.eq, E.expect_match, E.expect_no_match
 
-local sandbox = E.sandbox()
-local saved_path = vim.env.PATH
+local path_before = vim.env.PATH
 
 local T_DIR, repo, origin
 
@@ -99,7 +96,7 @@ local function setup_repos()
 end
 
 local function start()
-  vim.env.PATH = T_DIR .. "/bin:" .. saved_path
+  vim.env.PATH = T_DIR .. "/bin:" .. path_before
   E.restart(repo)
   child.lua([[
     _G.notes, _G.opened = {}, {}
@@ -173,23 +170,13 @@ local function compose(text)
   E.wait_for(IN_OVERVIEW, "back in the overview")
 end
 
-local T = MiniTest.new_set({
-  hooks = {
-    pre_case = function()
-      vim.fn.delete(sandbox .. "/state", "rf")
-      vim.fn.delete(sandbox .. "/data", "rf")
-      vim.fn.delete(sandbox .. "/cache", "rf")
-      setup_repos()
-    end,
-    post_case = function()
-      vim.env.PATH = saved_path
-      vim.fn.delete(T_DIR, "rf")
-    end,
-    post_once = function()
-      child.stop()
-      vim.fn.delete(sandbox, "rf")
-    end,
-  },
+-- Each case calls start() itself, once its fixture files are as it needs.
+local T = E.suite({
+  before = setup_repos,
+  after = function()
+    vim.env.PATH = path_before
+    vim.fn.delete(T_DIR, "rf")
+  end,
 })
 
 T["overview"] = MiniTest.new_set()

@@ -1,11 +1,13 @@
--- What the e2e files share. Each file owns one child Neovim and builds its
--- helpers around it:
---   local child = MiniTest.new_child_neovim()
---   local E = dofile("tests/e2e/helpers.lua")(child)
+-- What the e2e files share. Loading this file gives a file its own child
+-- Neovim (E.child), the expectations of tests/helpers.lua (E.eq, ...) and the
+-- helpers below, all in one table:
+--   local E = dofile("tests/e2e/helpers.lua")()
+--   local child, eq = E.child, E.eq
 -- Strings in UPPER case are Lua expressions to evaluate in the child.
----@param child table a MiniTest child Neovim
-return function(child)
-  local E = {}
+return function()
+  local E = dofile("tests/helpers.lua")
+  local child = MiniTest.new_child_neovim()
+  E.child = child
 
   ---@type string|nil the directory the child's XDG dirs live under
   local xdg_root = nil
@@ -27,20 +29,6 @@ return function(child)
     local dir = vim.fn.tempname()
     vim.fn.mkdir(dir, "p")
     return assert(vim.uv.fs_realpath(dir))
-  end
-
-  ---Run git in `dir` with a fixed identity and no signing; error with the
-  ---output when it fails.
-  ---@param dir string
-  ---@return string output
-  function E.git(dir, ...)
-    local argv = { "git", "-C", dir, "-c", "user.name=fathom-e2e", "-c", "user.email=e2e@fathom.invalid", "-c", "commit.gpgsign=false" }
-    vim.list_extend(argv, { ... })
-    local output = vim.fn.system(argv)
-    if vim.v.shell_error == 0 then
-      return output
-    end
-    error(string.format("%s exited %d:\n%s", table.concat(argv, " "), vim.v.shell_error, output))
   end
 
   ---Write `files` (name to lines) into `dir`.
@@ -102,8 +90,9 @@ return function(child)
     return MiniTest.new_set({
       hooks = {
         pre_case = function()
-          vim.fn.delete(xdg_root .. "/data", "rf")
-          vim.fn.delete(xdg_root .. "/state", "rf")
+          for _, kind in ipairs({ "data", "state", "cache" }) do
+            vim.fn.delete(xdg_root .. "/" .. kind, "rf")
+          end
           if spec.start then
             case_dir = spec.start()
             E.restart(case_dir)
@@ -203,6 +192,14 @@ return function(child)
     end
     return ""
   end)()]]
+
+  ---The first line of the file panel with `text` in it, "" when none has.
+  ---@param text string
+  ---@return string
+  function E.panel_row(text)
+    local rows = child.lua_get(E.EXPLORER_TEXT)
+    return rows:match("[^\n]*" .. vim.pesc(text) .. "[^\n]*") or ""
+  end
 
   return E
 end

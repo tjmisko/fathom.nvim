@@ -2,10 +2,8 @@
 -- Neovim: whose keys are where, focus, highlighting without FileType,
 -- editable buffers, and keys surviving slow git, slow codediff and tab
 -- changes.
-local helpers = dofile("tests/helpers.lua")
-local eq, neq, expect_match, expect_no_match = helpers.eq, helpers.neq, helpers.expect_match, helpers.expect_no_match
-local child = MiniTest.new_child_neovim()
-local E = dofile("tests/e2e/helpers.lua")(child)
+local E = dofile("tests/e2e/helpers.lua")()
+local child, eq, neq, expect_match, expect_no_match = E.child, E.eq, E.neq, E.expect_match, E.expect_no_match
 
 -- The panel lists CHANGELOG.md first (capitals sort first), so a review
 -- opens on it: a markdown file, as the FileType case needs.

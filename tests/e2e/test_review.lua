@@ -2,10 +2,8 @@
 -- with the real codediff.nvim: open, comment through the compose float,
 -- move between files, delete, export, and send from the finish screen.
 -- Several cases compare the screen with tests/e2e/screenshots/.
-local helpers = dofile("tests/helpers.lua")
-local eq, expect_match, expect_no_match = helpers.eq, helpers.expect_match, helpers.expect_no_match
-local child = MiniTest.new_child_neovim()
-local E = dofile("tests/e2e/helpers.lua")(child)
+local E = dofile("tests/e2e/helpers.lua")()
+local child, eq, expect_match, expect_no_match = E.child, E.eq, E.expect_match, E.expect_no_match
 
 local SCREEN_ROWS = 40 -- E.restart's 'lines'
 

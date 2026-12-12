@@ -10,11 +10,10 @@ local storage = require("fathom.core.storage")
 
 local repo, root
 
+---Git in the case's repository, its output trimmed.
+---@return string
 local function git(...)
-  local cmd = { "git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ... }
-  local out = vim.fn.system(cmd)
-  assert(vim.v.shell_error == 0, out)
-  return vim.trim(out)
+  return vim.trim(H.git(repo, ...))
 end
 
 local T = MiniTest.new_set({

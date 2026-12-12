@@ -1,17 +1,8 @@
 -- repo.lua: the repository's root and paths, branches and commits.
-local H = dofile("tests/helpers.lua")
-local eq = H.eq
+local helpers = dofile("tests/helpers.lua")
+local eq, git = helpers.eq, helpers.git
 
 local repo = require("fathom.repo")
-
-local function git(dir, ...)
-  local cmd = { "git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ... }
-  local out = vim.fn.system(cmd)
-  if vim.v.shell_error ~= 0 then
-    error("git failed: " .. table.concat(cmd, " ") .. "\n" .. out)
-  end
-  return out
-end
 
 -- Commits within a test land in the same second, so pin the committer date
 -- to make "most recent first" deterministic.
@@ -179,7 +170,7 @@ T["commits_list"]["should list commits newest first with their fields when asked
   eq(#commits, 2)
   eq(commits[1].subject, "second | with a pipe")
   eq(commits[2].subject, "base")
-  eq(commits[1].author, "t")
+  eq(commits[1].author, "fathom-test")
   eq(#commits[1].hash, 40)
   eq(vim.startswith(commits[1].hash, commits[1].hash_short), true)
 end

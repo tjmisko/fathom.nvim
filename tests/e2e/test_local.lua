@@ -2,10 +2,8 @@
 -- review file, edit, delete into the archive, :Fathom restore, and finishing
 -- on the finish screen (GitHub hidden) to the clipboard and to a detected
 -- agent prompt. Also ui.virtual_text, :wqa, x, and a commit range.
-local helpers = dofile("tests/helpers.lua")
-local eq, expect_match, expect_no_match = helpers.eq, helpers.expect_match, helpers.expect_no_match
-local child = MiniTest.new_child_neovim()
-local E = dofile("tests/e2e/helpers.lua")(child)
+local E = dofile("tests/e2e/helpers.lua")()
+local child, eq, expect_match, expect_no_match = E.child, E.eq, E.expect_match, E.expect_no_match
 
 local BASE = { "local M = {}", "", "function M.a()", "  return 1", "end", "", "return M" }
 local NEW = { "local M = {}", "", "function M.a()", "  if true then", "    return 2", "  end", "end", "", "return M" }
