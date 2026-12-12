@@ -1,6 +1,7 @@
 -- The review's keys: buffer-local maps on the two diff buffers (every
 -- action) and on the file panel (reviewed marks and file navigation),
 -- removed when the review closes. Each action is a config.keymaps option.
+-- It also keeps codediff's maps off Vim's own keys in a review's tab.
 local M = {}
 
 local config = require("fathom.config")
@@ -17,6 +18,80 @@ local diff_tab = require("fathom.diff_tab")
 local maps_by_buffer = {}
 ---@type integer|nil autocmds that map buffers entering the diff windows
 local maps_augroup = nil
+
+-- The view keys codediff maps by default that are Vim's own commands or
+-- Neovim's default mappings: macros, till, go to file (three of them), line
+-- up, the comment operator, middle of the line, Rot13. Its ]c, [c, do and dp
+-- do what diff mode's do, so they stay. tests/e2e/test_native_keys.lua looks
+-- for any codediff adds.
+M.CODEDIFF_KEYS_NATIVE = { "q", "t", "gf", "]f", "[f", "-", "gc", "gm", "g?" }
+
+---@type table<string, true> CODEDIFF_KEYS_NATIVE as the bytes typed
+local codediff_bytes_native = {}
+for _, lhs in ipairs(M.CODEDIFF_KEYS_NATIVE) do
+  codediff_bytes_native[vim.keycode(lhs)] = true
+end
+
+---@type table<integer, true> review tabs where codediff leaves Vim's keys alone
+local tabs_native = {}
+---@type function|nil fathom's stand-in for codediff's set_tab_keymap
+local set_tab_keymap_native = nil
+
+---Whether codediff's map of `lhs` is kept off `tabpage`: the tab is a
+---review's and the key is Vim's.
+---@param tabpage integer
+---@param lhs string
+---@return boolean
+function M.codediff_key_withheld(tabpage, lhs)
+  return tabs_native[tabpage] == true and codediff_bytes_native[vim.keycode(lhs)] == true
+end
+
+---Have codediff skip Vim's keys whenever it maps its view keys on a review's
+---tab (it does on every file switch and layout change). Its other tabs get
+---them all.
+---@param lifecycle table
+local function codediff_set_tab_keymap_wrap(lifecycle)
+  local set_tab_keymap = lifecycle.set_tab_keymap
+  if not set_tab_keymap or set_tab_keymap == set_tab_keymap_native then
+    return
+  end
+  set_tab_keymap_native = function(tabpage, mode, lhs, ...)
+    if not tabs_native[tabpage] then
+      return set_tab_keymap(tabpage, mode, lhs, ...)
+    end
+    local lhs_kept = vim.tbl_filter(function(key)
+      return not M.codediff_key_withheld(tabpage, key)
+    end, config.keys(lhs))
+    if #lhs_kept == 0 then
+      return true
+    end
+    return set_tab_keymap(tabpage, mode, lhs_kept, ...)
+  end
+  lifecycle.set_tab_keymap = set_tab_keymap_native
+end
+
+---Give Vim's keys back on `tabpage`, a review's: remove the view keys
+---codediff has mapped over them, on the diff buffers and the file panel, and
+---keep it from mapping them again. The panel's own list keys stay.
+---@param tabpage integer
+function M.native_keys_keep(tabpage)
+  local lifecycle = diff_tab.lifecycle()
+  if not lifecycle or tabs_native[tabpage] then
+    return
+  end
+  codediff_set_tab_keymap_wrap(lifecycle)
+  tabs_native[tabpage] = true
+  if not lifecycle.del_buf_keymap then
+    return
+  end
+  local buf_old, buf_new = lifecycle.get_buffers(tabpage)
+  local explorer = diff_tab.explorer(tabpage)
+  for _, buf in pairs({ buf_old or -1, buf_new or -1, explorer and explorer.bufnr or -1 }) do
+    for _, lhs in ipairs(M.CODEDIFF_KEYS_NATIVE) do
+      lifecycle.del_buf_keymap(tabpage, buf, "n", lhs)
+    end
+  end
+end
 
 ---@param direction "next"|"prev"
 local function file_step(direction)

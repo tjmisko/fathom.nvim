@@ -236,16 +236,12 @@ T["should keep a commit range's drafts on its new commit, apart from the working
   eq(child.lua_get([[require("fathom.drafts").count()]]), 0)
 end
 
-T["should close the review tab and keep the drafts when codediff's q is pressed in the diff"] = function()
+T["should keep the drafts for the next open when the review tab is closed without the finish screen"] = function()
   open_review()
   add_comment(4, "keep me")
-  -- q in the diff is codediff's quit, not Vim's macro recording (README).
-  eq(child.lua_get([[vim.fn.maparg("q", "n", false, true).desc]]), "Close codediff tab")
-  eq(child.lua_get([[vim.fn.maparg("t", "n", false, true).desc]]), "Toggle diff layout")
-  child.type_keys("q")
+  child.cmd("tabclose")
   E.wait_for(NO_LOCAL, "the review to end")
   E.wait_for([[vim.fn.tabpagenr("$") == 1]], "the review tab closed")
-  eq(child.fn.reg_recording(), "")
   open_review()
   eq(child.lua_get(E.DRAFTS .. "[1].body"), "keep me")
 end

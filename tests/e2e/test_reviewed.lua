@@ -1,5 +1,5 @@
 -- Reviewed marks in a real review: marking and moving on, ]F and [F
--- skipping marked files while codediff's ]f visits all, marks that lapse
+-- skipping marked files while codediff's file keys visit all, marks that lapse
 -- when a side changes, the panel's count, hunk counts and pinned header,
 -- the optional toggle keys, and marks in branch reviews.
 local helpers = dofile("tests/helpers.lua")
@@ -14,6 +14,9 @@ local CHECK_MARK = "✓"
 
 -- Keys for the two reviewed actions that are off by default.
 local KEY_TOGGLE_STAY, KEY_MARK_NEXT = "\\vs", "\\vn"
+-- Keys for codediff's own file steps: its defaults are Vim's ]f and [f, which
+-- a review leaves to Vim.
+local KEY_FILE_NEXT, KEY_FILE_PREV = "\\fn", "\\fp"
 
 ---@type string the case's repository
 local repo
@@ -141,6 +144,13 @@ local function toggle_keys_map()
   ]], KEY_TOGGLE_STAY, KEY_MARK_NEXT))
 end
 
+local function codediff_file_keys_set()
+  child.lua(string.format([[
+    local view = require("codediff.config").options.keymaps.view
+    view.next_file, view.prev_file = %q, %q
+  ]], KEY_FILE_NEXT, KEY_FILE_PREV))
+end
+
 local function review_open()
   child.cmd("Fathom open")
   E.wait_ready("alpha.lua")
@@ -176,13 +186,14 @@ T["marking"]["should check the file in the panel and open the next one when the 
   eq(files_marked(), "alpha.lua")
 end
 
-T["marking"]["should skip marked files with F keys and visit every file with codediff's f keys"] = function()
+T["marking"]["should skip marked files with F keys and visit every file with codediff's file keys"] = function()
+  codediff_file_keys_set()
   review_open()
-  child.type_keys("]f")
+  child.type_keys(KEY_FILE_NEXT)
   E.wait_ready("beta.lua")
   child.type_keys("\\vr") -- beta is marked; gamma opens
   E.wait_ready("gamma.lua")
-  child.type_keys("]f") -- around to alpha
+  child.type_keys(KEY_FILE_NEXT) -- around to alpha
   E.wait_ready("alpha.lua")
 
   child.type_keys("]F") -- past the marked beta
@@ -191,7 +202,7 @@ T["marking"]["should skip marked files with F keys and visit every file with cod
 
   child.type_keys("[F") -- back past the marked beta
   E.wait_ready("alpha.lua")
-  child.type_keys("]f")
+  child.type_keys(KEY_FILE_NEXT)
   E.wait_ready("beta.lua")
   eq(files_marked(), "beta.lua")
 end
@@ -265,7 +276,7 @@ end
 
 T["marking"]["should open the first file when a review without marks is resumed"] = function()
   review_open()
-  child.type_keys("]f")
+  child.type_keys("]F")
   E.wait_ready("beta.lua")
   child.cmd("tabclose")
   child.lua([[require("fathom.diff_tab").session_detach()]])
@@ -344,11 +355,12 @@ T["toggle keys"]["should mark and unmark the shown file and stay on it when the 
 end
 
 T["toggle keys"]["should mark and move on and never unmark when the mark-next key is pressed on a marked file"] = function()
+  codediff_file_keys_set()
   review_open()
   child.type_keys(KEY_MARK_NEXT)
   E.wait_ready("beta.lua")
   eq(files_marked(), "alpha.lua")
-  child.type_keys("[f") -- codediff's key, onto the marked alpha
+  child.type_keys(KEY_FILE_PREV) -- codediff's key, onto the marked alpha
   E.wait_ready("alpha.lua")
   child.type_keys(KEY_MARK_NEXT)
   E.wait_ready("beta.lua")

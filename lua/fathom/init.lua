@@ -144,7 +144,7 @@ local function local_review_pending(codediff_args)
   local session = review_local.session
   if session and vim.api.nvim_tabpage_is_valid(session.tab) then
     vim.api.nvim_set_current_tabpage(session.tab)
-    notify("Already in a local review; finish it first (q)", vim.log.levels.WARN)
+    notify("Already in a local review; :wqa to finish it first", vim.log.levels.WARN)
     return nil
   end
   return {

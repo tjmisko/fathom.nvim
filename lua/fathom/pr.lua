@@ -1068,6 +1068,7 @@ local function open_review_tab(worktree, head, base)
     vim.cmd("noautocmd " .. vim.api.nvim_tabpage_get_number(scratch_tab) .. "tabclose")
   end
   if tab then
+    require("fathom.keymaps").native_keys_keep(tab)
     in_tab(tab, function()
       vim.cmd.tcd(vim.fn.fnameescape(worktree))
     end)
@@ -1714,7 +1715,7 @@ function M.open(arg)
   local local_session = require("fathom.review_local").session
   if local_session and vim.api.nvim_tabpage_is_valid(local_session.tab) then
     vim.api.nvim_set_current_tabpage(local_session.tab)
-    notify("Already in a local review; finish it first (q)", vim.log.levels.WARN)
+    notify("Already in a local review; :wqa to finish it first", vim.log.levels.WARN)
     return
   end
   local spec, err = M.parse_spec(arg)

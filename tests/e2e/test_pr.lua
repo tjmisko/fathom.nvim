@@ -878,6 +878,25 @@ T["view"]["should bring back both diff panes and the file panel after they were 
   finish_screen("qa")
 end
 
+T["view"]["should leave q, t and ]f to Vim when a pull request opens and when its view is reset"] = function()
+  local CODEDIFF_MAPS = [[(function()
+    local found = {}
+    for _, buf in pairs({ require("codediff.ui.lifecycle").get_buffers(vim.api.nvim_get_current_tabpage()) }) do
+      for _, map in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
+        if vim.tbl_contains(require("fathom.keymaps").CODEDIFF_KEYS_NATIVE, map.lhs) then table.insert(found, map.lhs) end
+      end
+    end
+    return found
+  end)()]]
+  start()
+  open_review()
+  eq(child.lua_get(CODEDIFF_MAPS), {})
+  child.cmd("Fathom view reset")
+  E.wait_for(REOPENED, "the reopened diff", 15000)
+  E.wait_ready("a.txt")
+  eq(child.lua_get(CODEDIFF_MAPS), {})
+end
+
 -- The review tab's diff: its codediff session and its revision (old side) buffer.
 local OLD_SIDE = [[(function()
   local s = require("fathom.pr").session

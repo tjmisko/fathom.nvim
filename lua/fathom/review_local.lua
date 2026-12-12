@@ -386,6 +386,7 @@ function M.session_start(tab, pending)
     quit_after = pending.quit_after,
   }
   M.session = session
+  require("fathom.keymaps").native_keys_keep(tab)
   require("fathom.reviewed").reset()
   require("fathom.pr")._enter_map()
   require("fathom.pr").review_windows(session)

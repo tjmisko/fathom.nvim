@@ -122,15 +122,15 @@ T["should keep codediff's order when the focus file is missing"] = function()
   eq(panel_order(), FILES)
 end
 
-T["should walk files in focus order when moving with ]f"] = function()
+T["should walk files in focus order when moving with ]F"] = function()
   enable_focus()
   child.cmd("Fathom open")
   E.wait_ready("src/session.rs")
   for i = 2, #IN_FOCUS_ORDER do
-    child.type_keys("]f")
+    child.type_keys("]F")
     E.wait_ready(IN_FOCUS_ORDER[i])
   end
-  child.type_keys("]f") -- wraps around
+  child.type_keys("]F") -- wraps around
   E.wait_ready("src/session.rs")
 end
 
@@ -179,11 +179,11 @@ T["should pin the open file's intent in the panel winbar when it has one"] = fun
   E.wait_for([[vim.wo[require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Core", 1, true) ~= nil]], "intent in winbar")
   expect_match(winbar_text(), "│ Core Make a session survive its agent restarting%. +0/5   $")
 
-  child.type_keys("]f")
+  child.type_keys("]F")
   E.wait_ready("src/agent.rs")
   E.wait_for([[vim.wo[require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Core", 1, true) == nil]], "no intent for agent.rs")
 
-  child.type_keys("]f")
+  child.type_keys("]F")
   E.wait_ready("docs/x.md")
   E.wait_for([[vim.wo[require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage()).winid].winbar:find("Peripheral", 1, true) ~= nil]], "peripheral intent")
   expect_match(winbar_text(), "│ Peripheral Explain the new restart behaviour%.")

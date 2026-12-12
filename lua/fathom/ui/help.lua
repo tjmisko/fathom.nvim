@@ -1,5 +1,5 @@
 -- The key list (show_help, <leader>v? by default): every enabled review
--- action by section, then codediff's own view keys. A float of fathom's own,
+-- action by section, then the view keys codediff has here. A float of fathom's own,
 -- so q, <Esc> and ? close it.
 local M = {}
 
@@ -47,6 +47,18 @@ local function keys_label(keys)
   return table.concat(vim.tbl_map(M.key_label, keys), " ")
 end
 
+---The keys of codediff's view action `name` that work in the current tab: in
+---a review, not the ones that are Vim's.
+---@param view table codediff's keymaps.view options
+---@param name string
+---@return string[]
+local function codediff_keys(view, name)
+  local tabpage = vim.api.nvim_get_current_tabpage()
+  return vim.tbl_filter(function(key)
+    return not require("fathom.keymaps").codediff_key_withheld(tabpage, key)
+  end, config.keys(view[name]))
+end
+
 ---The entries by section: fathom's enabled actions, then codediff's keys.
 ---@return table<string, { key: string, desc: string }[]>
 local function entries_by_section()
@@ -61,12 +73,12 @@ local function entries_by_section()
 
   local ok, codediff_config = pcall(require, "codediff.config")
   local view = ok and codediff_config.options and codediff_config.options.keymaps and codediff_config.options.keymaps.view or {}
-  local file_next, file_prev = config.keys(view.next_file), config.keys(view.prev_file)
+  local file_next, file_prev = codediff_keys(view, "next_file"), codediff_keys(view, "prev_file")
   if #file_next > 0 and #file_prev > 0 then
     table.insert(sections.Navigation, { key = file_next[1] .. " " .. file_prev[1], desc = "Next/previous file, reviewed or not (codediff)" })
   end
   for _, extra in ipairs({ { name = "toggle_layout", desc = "Toggle the layout (codediff)" }, { name = "show_help", desc = "codediff's help" } }) do
-    local keys = config.keys(view[extra.name])
+    local keys = codediff_keys(view, extra.name)
     if #keys > 0 then
       table.insert(sections.Actions, { key = keys[1], desc = extra.desc })
     end

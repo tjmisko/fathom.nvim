@@ -49,7 +49,11 @@ local function codediff_check()
 
   -- codediff has renamed these before: get_paths' return shape (July 2026),
   -- get_explorer to get_panel (4.0.6).
-  api_check("codediff.ui.lifecycle", { "get_session", "get_buffers", "get_paths", "get_windows", "get_git_context", "set_tab_keymap" }, "Reviews will not open")
+  api_check("codediff.ui.lifecycle", { "get_session", "get_buffers", "get_paths", "get_windows", "get_git_context" }, "Reviews will not open")
+  local keymap_missing = M.functions_missing("codediff.ui.lifecycle", { "set_tab_keymap", "del_buf_keymap" })
+  if #keymap_missing > 0 then
+    report.warn("codediff's keymaps cannot be changed for a review", { "Its q, t and others will cover Vim's keys in the diff. Update codediff.nvim" })
+  end
   local panel_missing = M.functions_missing("codediff.ui.lifecycle", { "get_panel" })
   local explorer_missing = M.functions_missing("codediff.ui.lifecycle", { "get_explorer" })
   if #panel_missing > 0 and #explorer_missing > 0 then
