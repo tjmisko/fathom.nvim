@@ -134,6 +134,23 @@ T["should walk files in focus order when moving with ]f"] = function()
   E.wait_ready("src/session.rs")
 end
 
+T["should leave a markdown file's filetype and ftplugin alone when codediff has the next path but not yet its buffer"] = function()
+  child.cmd("Fathom open")
+  E.wait_ready("README.md")
+  vim.uv.sleep(300) -- the deferred setup of the first file
+  -- Undoing markdown's ftplugin unmaps keys twice: E31, though silent.
+  local seen = child.lua([[
+    local lifecycle = require("codediff.ui.lifecycle")
+    local get_paths = lifecycle.get_paths
+    lifecycle.get_paths = function() return "src/session.rs", "src/session.rs" end
+    vim.v.errmsg = ""
+    require("fathom.diff_tab").file_changed(vim.api.nvim_get_current_tabpage())
+    lifecycle.get_paths = get_paths
+    return { vim.bo.filetype, vim.v.errmsg }
+  ]])
+  eq(seen, { "markdown", "" })
+end
+
 T["should skip to the next unreviewed file in focus order when marking"] = function()
   enable_focus()
   child.cmd("Fathom open")

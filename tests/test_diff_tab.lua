@@ -235,6 +235,65 @@ T["when_diff_buffer"]["should never call when the tab has no diff session"] = fu
   eq(calls, 0)
 end
 
+T["file_changed"] = MiniTest.new_set()
+
+---Register `buf_right` on both sides under `path` and run file_changed on
+---it, with no treesitter parser for any language. Returns the filetypes it
+---fired FileType for.
+---@param path string
+---@return string[]
+local function file_changed_run(path)
+  lifecycle_use({
+    get_session = function()
+      return nil
+    end,
+    get_buffers = function()
+      return buf_right, buf_right
+    end,
+    get_paths = function()
+      return path, path
+    end,
+    get_git_context = function()
+      return nil
+    end,
+  })
+  local treesitter_start = vim.treesitter.start
+  vim.treesitter.start = function()
+    error("no parser")
+  end
+  local filetypes_fired = {}
+  local autocmd = vim.api.nvim_create_autocmd("FileType", {
+    callback = function(event)
+      table.insert(filetypes_fired, event.match)
+    end,
+  })
+  local ran, run_error = pcall(diff_tab.file_changed, vim.api.nvim_get_current_tabpage())
+  vim.api.nvim_del_autocmd(autocmd)
+  vim.treesitter.start = treesitter_start
+  vim.wait(80) -- the deferred redraw, while the stand-in is there
+  diff_tab.session_detach()
+  assert(ran, run_error)
+  return filetypes_fired
+end
+
+T["file_changed"]["should set the filetype once when the same file is set up again"] = function()
+  vim.api.nvim_buf_set_name(buf_right, "/nowhere/session.rs")
+  eq(file_changed_run("/nowhere/session.rs"), { "rust" })
+  eq(file_changed_run("/nowhere/session.rs"), {})
+  eq(vim.bo[buf_right].filetype, "rust")
+end
+
+T["file_changed"]["should keep the last file's filetype when codediff has the next path but not yet its buffer"] = function()
+  vim.api.nvim_buf_set_name(buf_right, "/nowhere/README.md")
+  vim.bo[buf_right].filetype = "markdown"
+  eq(file_changed_run("/nowhere/session.rs"), {})
+  eq(vim.bo[buf_right].filetype, "markdown")
+end
+
+T["file_changed"]["should go by codediff's path when the buffer has no name"] = function()
+  eq(file_changed_run("/nowhere/session.rs"), { "rust" })
+end
+
 T["file_plain"] = MiniTest.new_set()
 
 T["file_plain"]["should give the repository path when the buffer is a named file in the repository"] = function()

@@ -87,14 +87,19 @@ end
 ---Highlight a diff buffer by its file name. Treesitter is started directly:
 ---setting 'filetype' fires FileType autocmds other plugins attach with
 ---(markdown renderers, for one), which get in the way of fathom's floats.
----'filetype' is the fallback when the language has no parser.
+---'filetype' is the fallback when the language has no parser, and only when
+---it differs: setting it runs the ftplugin again, undoing the old one first.
+---The buffer's own name decides. On a file switch codediff records the new
+---paths before the new buffers, so `path` may be another file's; it is used
+---only for a buffer without a name.
 ---@param buf integer|nil
 ---@param path string|table|nil
 local function buffer_syntax_set(buf, path)
   if not buf or not vim.api.nvim_buf_is_valid(buf) then
     return
   end
-  local name = path_text(path)
+  local buf_name = vim.api.nvim_buf_get_name(buf)
+  local name = buf_name ~= "" and buf_name or path_text(path)
   if not name then
     return
   end
@@ -104,6 +109,9 @@ local function buffer_syntax_set(buf, path)
   end
   local language = vim.treesitter.language.get_lang(filetype) or filetype
   if pcall(vim.treesitter.start, buf, language) then
+    return
+  end
+  if vim.bo[buf].filetype == filetype then
     return
   end
   vim.bo[buf].filetype = filetype
