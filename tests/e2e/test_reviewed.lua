@@ -1,477 +1,458 @@
--- Marking files as reviewed: <leader>vr marks and moves on, ]F skips reviewed files,
--- ]f still visits every file, and a mark drops when the file changes.
-local H = dofile("tests/helpers.lua")
-local eq, expect_match = H.eq, H.expect_match
+-- Reviewed marks in a real review: marking and moving on, ]F and [F
+-- skipping marked files while codediff's ]f visits all, marks that lapse
+-- when a side changes, the panel's count, hunk counts and pinned header,
+-- the optional toggle keys, and marks in branch reviews.
+local helpers = dofile("tests/helpers.lua")
+local eq, expect_match = helpers.eq, helpers.expect_match
 local child = MiniTest.new_child_neovim()
 local E = dofile("tests/e2e/helpers.lua")(child)
 
-local sandbox = E.sandbox()
+local FILE_NAMES = { "alpha.lua", "beta.lua", "gamma.lua" }
+local MODULE_COMMITTED = { "local mod = {}", "", "return mod" }
+local MODULE_EDITED = { "local mod = {}", "", "mod.ready = true", "", "return mod" }
+local CHECK_MARK = "✓"
 
-local FILES = { "a.lua", "b.lua", "c.lua" }
+-- Keys for the two reviewed actions that are off by default.
+local KEY_TOGGLE_STAY, KEY_MARK_NEXT = "\\vs", "\\vn"
 
-local function make_repo()
-  local dir = E.tempdir()
-  for _, name in ipairs(FILES) do
-    vim.fn.writefile({ "local M = {}", "", "return M" }, dir .. "/" .. name)
+---@type string the case's repository
+local repo
+
+---`lines` for every file in FILE_NAMES.
+---@param lines string[]
+---@return table<string, string[]>
+local function every_file(lines)
+  local files = {}
+  for _, name in ipairs(FILE_NAMES) do
+    files[name] = lines
   end
-  E.git(dir, "init", "-q", "--initial-branch=main")
-  E.git(dir, "add", ".")
-  E.git(dir, "commit", "-q", "-m", "init")
-  for _, name in ipairs(FILES) do
-    vim.fn.writefile({ "local M = {}", "", "M.changed = true", "", "return M" }, dir .. "/" .. name)
-  end
+  return files
+end
+
+---A repository whose topic branch edits every file, with `checkout`
+---checked out.
+---@param checkout "topic"|"main"
+---@return string dir
+local function repo_with_topic(checkout)
+  local dir = E.repo_with_changes(every_file(MODULE_COMMITTED))
+  E.git(dir, "switch", "-q", "-c", "topic")
+  E.files_write(dir, every_file(MODULE_EDITED))
+  E.git(dir, "commit", "-q", "-am", "topic edits")
+  E.git(dir, "switch", "-q", checkout)
   return dir
 end
 
----The explorer row for `name`, so tests can look for the check mark on it.
-local function row(name)
-  for _, line in ipairs(vim.split(child.lua_get(E.EXPLORER_TEXT), "\n")) do
-    if line:find(name, 1, true) then
-      return line
+---Start the case over on `dir` instead of the suite's repository.
+---@param dir string
+local function repo_replace(dir)
+  vim.fn.delete(repo, "rf")
+  repo = dir
+  E.restart(repo)
+end
+
+---The panel's row for `name`, "" when it has none.
+---@param name string
+---@return string
+local function panel_row(name)
+  for _, row in ipairs(vim.split(child.lua_get(E.EXPLORER_TEXT), "\n")) do
+    if row:find(name, 1, true) then
+      return row
     end
   end
   return ""
 end
 
-local function reviewed_rows()
-  local rows = {}
-  for _, name in ipairs(FILES) do
-    if row(name):find("✓", 1, true) then
-      table.insert(rows, name)
-    end
-  end
-  return table.concat(rows, ",")
+---The files whose panel row has a check mark, comma separated.
+---@return string
+local function files_marked()
+  return table.concat(vim.tbl_filter(function(name)
+    return panel_row(name):find(CHECK_MARK, 1, true) ~= nil
+  end, FILE_NAMES), ",")
 end
 
----The explorer row under the explorer window's cursor.
-local function explorer_cursor_row()
-  return child.lua_get([[(function()
-    local e = require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage())
-    local line = vim.api.nvim_win_get_cursor(e.winid)[1]
-    return vim.api.nvim_buf_get_lines(e.bufnr, line - 1, line, false)[1]
-  end)()]])
+---@param present boolean
+local function check_mark_wait(present)
+  local test = present and "~= nil" or "== nil"
+  E.wait_for(string.format("(%s):find(%q, 1, true) %s", E.EXPLORER_TEXT, CHECK_MARK, test), present and "a check mark" or "no check mark")
 end
 
-local repo
+local PANEL = [[require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage())]]
 
-local T = MiniTest.new_set({
-  hooks = {
-    pre_case = function()
-      vim.fn.delete(sandbox .. "/data/nvim/fathom", "rf")
-      repo = make_repo()
-      E.restart(repo)
-    end,
-    post_case = function()
-      if repo then
-        vim.fn.delete(repo, "rf")
-      end
-    end,
-    post_once = function()
-      child.stop()
-      vim.fn.delete(sandbox, "rf")
-    end,
-  },
-})
-
-local function open_review()
-  child.cmd("Fathom open")
-  E.wait_ready("a.lua")
+---The panel row the panel's cursor is on.
+---@return string
+local function panel_cursor_row()
+  return child.lua_get(string.format([[(function()
+    local panel = %s
+    local row = vim.api.nvim_win_get_cursor(panel.winid)[1]
+    return vim.api.nvim_buf_get_lines(panel.bufnr, row - 1, row, false)[1]
+  end)()]], PANEL))
 end
 
-T["should mark the file and move to the next one when <leader>vr is pressed"] = function()
-  open_review()
-  child.type_keys("\\vr")
-  E.wait_ready("b.lua")
-  E.wait_for(string.format([[(%s):find("✓", 1, true) ~= nil]], E.EXPLORER_TEXT), "check mark")
-  eq(reviewed_rows(), "a.lua")
+---The panel's winbar as drawn.
+---@return string
+local function panel_winbar()
+  return child.lua_get(string.format([[(function()
+    local panel = %s
+    return vim.api.nvim_eval_statusline(vim.wo[panel.winid].winbar, { winid = panel.winid, use_winbar = true }).str
+  end)()]], PANEL))
 end
 
-T["should skip reviewed files with ]F and not with codediff's ]f"] = function()
-  open_review()
-  child.type_keys("]f")
-  E.wait_ready("b.lua")
-  child.type_keys("\\vr") -- marks b.lua, moves to c.lua
-  E.wait_ready("c.lua")
-  child.type_keys("]f")
-  E.wait_ready("a.lua")
-
-  child.type_keys("]F")
-  E.wait_ready("c.lua")
-  expect_match(explorer_cursor_row(), "c%.lua")
-
-  child.type_keys("]f") -- wraps to a.lua
-  E.wait_ready("a.lua")
-  child.type_keys("]f")
-  E.wait_ready("b.lua")
-  eq(reviewed_rows(), "b.lua")
-end
-
-T["a mark drops when the file changes"] = function()
-  open_review()
-  child.type_keys("\\vr")
-  E.wait_ready("b.lua")
-  eq(reviewed_rows(), "a.lua")
-
-  vim.fn.writefile({ "local M = {}", "", "M.changed = 2", "", "return M" }, repo .. "/a.lua")
-  -- codediff only re-renders when the file list changes; any render picks up the new blobs
-  child.lua([[require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage()).tree:render()]])
-  E.wait_for(string.format([[(%s):find("✓", 1, true) == nil]], E.EXPLORER_TEXT), "check mark gone")
-
-  -- The next save drops the stale mark of a.lua
-  child.type_keys("\\vr")
-  E.wait_for([[require("fathom.reviewed").count() == 1]], "stale mark pruned")
-  eq(reviewed_rows(), "b.lua")
-end
-
----The explorer window's winbar, evaluated.
-local function winbar_text()
-  return child.lua_get([[(function()
-    local e = require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage())
-    return vim.api.nvim_eval_statusline(vim.wo[e.winid].winbar, { winid = e.winid, use_winbar = true }).str
-  end)()]])
-end
-
-T["should pin the reviewed count in the panel's winbar when a file is marked"] = function()
-  open_review()
-  E.wait_for(string.format([[(%s):find("0/3", 1, true) ~= nil]], "vim.wo[require('fathom.diff_tab').explorer(vim.api.nvim_get_current_tabpage()).winid].winbar"), "0/3")
-  child.type_keys("\\vr")
-  E.wait_ready("b.lua")
-  E.wait_for(string.format([[(%s):find("1/3", 1, true) ~= nil]], "vim.wo[require('fathom.diff_tab').explorer(vim.api.nvim_get_current_tabpage()).winid].winbar"), "1/3")
-  expect_match(winbar_text(), "^ Changes .*1/3   $")
-end
-
-T["should keep the winbar header visible when the panel scrolls"] = function()
-  open_review()
-  child.lua([[(function()
-    local e = require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage())
-    vim.api.nvim_win_call(e.winid, function() vim.fn.winrestview({ topline = 3 }) end)
-  end)()]])
-  expect_match(winbar_text(), "0/3")
-end
-
-T["should show each file's hunk counts on its row when the file has changes"] = function()
-  vim.fn.writefile({ "local M = { x = 1 }", "", "return M", "", "-- end" }, repo .. "/c.lua")
-  open_review()
-  -- a.lua: one added hunk; c.lua: one changed line and lines added at the end
-  E.wait_for(string.format([[(%s):find("+1", 1, true) ~= nil]], E.EXPLORER_TEXT), "hunk counts")
-  expect_match(row("a.lua"), "%+1  ")
-  expect_match(row("c.lua"), "%+1 ~1  ")
-  local a_col = row("a.lua"):find("+1", 1, true)
-  eq(row("b.lua"):find("+1", 1, true), a_col)
-end
-
-T["should open the first unreviewed file when a review with marks is resumed"] = function()
-  open_review()
-  child.type_keys("\\vr") -- marks a.lua
-  E.wait_ready("b.lua")
-  child.cmd("tabclose")
-  child.lua([[require("fathom.diff_tab").session_detach()]])
-  child.cmd("Fathom open")
-  E.wait_ready("b.lua")
-  eq(child.lua_get([[require("fathom.diff_tab").cursor_position()]]), "b.lua")
-end
-
-T["should open the first file when a resumed review has no marks"] = function()
-  open_review()
-  child.cmd("tabclose")
-  child.lua([[require("fathom.diff_tab").session_detach()]])
-  child.cmd("Fathom open")
-  E.wait_ready("a.lua")
-end
-
-local EXPLORER_VIEW = [[(function()
-  local e = require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage())
-  return vim.api.nvim_win_call(e.winid, function()
+---The panel window's { topline, cursor line }.
+local PANEL_VIEW = string.format([[(function()
+  local panel = %s
+  return vim.api.nvim_win_call(panel.winid, function()
     local view = vim.fn.winsaveview()
     return { view.topline, view.lnum }
   end)
-end)()]]
+end)()]], PANEL)
 
-T["should keep the group row out of view when the panel has a pinned header"] = function()
-  open_review()
-  E.wait_for(EXPLORER_VIEW .. "[1] == 2", "group row scrolled out")
-  -- Moving onto it in the panel scrolls it out again
-  child.lua([[(function()
-    local e = require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage())
-    vim.api.nvim_set_current_win(e.winid)
-  end)()]])
-  child.type_keys("gg")
-  E.wait_for(EXPLORER_VIEW .. "[1] == 2", "group row scrolled out after gg")
-  eq(child.lua_get(EXPLORER_VIEW), { 2, 2 })
+---The file shown in the diff, as the panel has it.
+---@return string
+local function file_shown()
+  return child.lua_get(PANEL .. ".data.current_file_path")
 end
 
-T["should move between files with every key when next_file and prev_file are lists"] = function()
-  child.lua([[
-    local km = require("fathom.config").get().keymaps
-    km.next_file, km.prev_file = { "<Tab>", "<C-Down>" }, { "<S-Tab>", "<C-Up>" }
-  ]])
-  open_review()
-  child.type_keys("<C-Down>")
-  E.wait_ready("b.lua")
-  child.type_keys("<C-Down>")
-  E.wait_ready("c.lua")
-  child.type_keys("<C-Up>")
-  E.wait_ready("b.lua")
-  child.type_keys("<Tab>")
-  E.wait_ready("c.lua")
-end
-
-T["should say all files are reviewed when <leader>vr marks the last, and :Fathom clear drops the marks"] = function()
-  open_review()
-  child.type_keys("\\vr")
-  E.wait_ready("b.lua")
-  child.type_keys("\\vr")
-  E.wait_ready("c.lua")
-  child.type_keys("\\vr")
-  E.wait_for([[vim.fn.execute("messages"):find("Reviewed every file (3/3)", 1, true) ~= nil]], "all reviewed message")
-  eq(child.lua_get([[require("fathom.diff_tab").cursor_position()]]), "c.lua")
-  eq(reviewed_rows(), "a.lua,b.lua,c.lua")
-
-  child.cmd("Fathom clear")
-  E.wait_for(string.format([[(%s):find("✓", 1, true) == nil]], E.EXPLORER_TEXT), "marks cleared")
-  E.wait_for([[vim.fn.execute("messages"):find("Reviewed marks dropped", 1, true) ~= nil]], "clear message")
-end
-
-T["x on the finish screen clears the marks even with no comments"] = function()
-  open_review()
-  child.type_keys("\\vr")
-  E.wait_ready("b.lua")
-  child.type_keys("\\vq")
-  E.wait_for([[vim.bo.filetype == "fathom_finish"]], "the finish screen")
-  child.type_keys("x")
-  E.wait_for([[vim.fn.tabpagenr("$") == 1]], "review closed")
-  eq(child.lua_get([[require("fathom.reviewed").count()]]), 0)
-
-  open_review()
-  eq(reviewed_rows(), "")
-end
-
-T["marks persist across restarts"] = function()
-  open_review()
-  child.type_keys("\\vr")
-  E.wait_ready("b.lua")
-  E.restart(repo)
-  child.cmd("Fathom open")
-  E.wait_ready("b.lua") -- resumes on the first unreviewed file
-  E.wait_for(string.format([[(%s):find("✓", 1, true) ~= nil]], E.EXPLORER_TEXT), "check mark after restart")
-  eq(reviewed_rows(), "a.lua")
-end
-
-local function map_toggles()
-  child.lua([[
-    local km = require("fathom.config").get().keymaps
-    km.toggle_reviewed_stay = "<Space><Space>"
-    km.mark_reviewed_next = "<C-CR>"
-  ]])
-end
-
----Focus the file panel with its cursor on the row for `name`.
-local function focus_explorer_row(name)
-  child.lua(string.format([[
-    local e = require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage())
-    vim.api.nvim_set_current_win(e.winid)
-    for line, text in ipairs(vim.api.nvim_buf_get_lines(e.bufnr, 0, -1, false)) do
-      if text:find(%q, 1, true) then
-        vim.api.nvim_win_set_cursor(e.winid, { line, 0 })
-        return
-      end
-    end
-    error("no explorer row for " .. %q)
-  ]], name, name))
-end
-
-local OPEN_FILE = [[require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage()).data.current_file_path]]
-
-local function open_file()
-  return child.lua_get(OPEN_FILE)
-end
-
-T["should toggle the open file and stay on it when toggle_reviewed_stay is pressed in a diff pane"] = function()
-  map_toggles()
-  open_review()
-  child.type_keys("<Space><Space>")
-  E.wait_for(string.format([[(%s):find("✓", 1, true) ~= nil]], E.EXPLORER_TEXT), "check mark")
-  eq(reviewed_rows(), "a.lua")
-  eq(open_file(), "a.lua")
-
-  child.type_keys("<Space><Space>")
-  E.wait_for(string.format([[(%s):find("✓", 1, true) == nil]], E.EXPLORER_TEXT), "check mark gone")
-  eq(open_file(), "a.lua")
-end
-
-T["should never unmark and should move to the next unreviewed file when mark_reviewed_next is pressed"] = function()
-  map_toggles()
-  open_review()
-  child.type_keys("<C-CR>")
-  E.wait_ready("b.lua")
-  eq(reviewed_rows(), "a.lua")
-
-  child.type_keys("[f") -- back to the reviewed a.lua
-  E.wait_ready("a.lua")
-  child.type_keys("<C-CR>")
-  E.wait_ready("b.lua")
-  eq(reviewed_rows(), "a.lua")
-end
-
-T["should toggle the row under the cursor and keep the open file when toggle_reviewed_stay is pressed in the file panel"] = function()
-  map_toggles()
-  open_review()
-  focus_explorer_row("c.lua")
-  child.type_keys("<Space><Space>")
-  E.wait_for(string.format([[(%s):find("✓", 1, true) ~= nil]], E.EXPLORER_TEXT), "check mark")
-  eq(reviewed_rows(), "c.lua")
-  eq(open_file(), "a.lua")
-
-  child.type_keys("<Space><Space>")
-  E.wait_for(string.format([[(%s):find("✓", 1, true) == nil]], E.EXPLORER_TEXT), "check mark gone")
-end
-
-T["should ignore group rows when toggle_reviewed_stay is pressed on them in the file panel"] = function()
-  map_toggles()
-  open_review()
-  -- The first group row is scrolled out of view; the staged one stays
-  focus_explorer_row("Staged Changes")
-  child.type_keys("<Space><Space>")
-  vim.uv.sleep(200)
-  eq(reviewed_rows(), "")
-  eq(child.lua_get([[require("fathom.reviewed").count()]]), 0)
-end
-
-T["should mark the row under the cursor and open the next unreviewed file after it when mark_reviewed_next is pressed in the file panel"] = function()
-  map_toggles()
-  open_review()
-  focus_explorer_row("b.lua")
-  child.type_keys("<C-CR>")
-  E.wait_for(OPEN_FILE .. [[ == "c.lua"]], "c.lua open")
-  eq(reviewed_rows(), "b.lua")
-end
-
-T["should keep working on each file and print nothing when mark_reviewed_next is pressed repeatedly in branch mode"] = function()
-  vim.fn.delete(repo, "rf")
-  repo = E.tempdir()
-  E.git(repo, "init", "-q", "--initial-branch=main")
-  for _, name in ipairs(FILES) do
-    vim.fn.writefile({ "local M = {}", "", "return M" }, repo .. "/" .. name)
-  end
-  E.git(repo, "add", ".")
-  E.git(repo, "commit", "-q", "-m", "base")
-  E.git(repo, "checkout", "-q", "-b", "feature")
-  for _, name in ipairs(FILES) do
-    vim.fn.writefile({ "local M = {}", "", "M.x = 2", "", "return M" }, repo .. "/" .. name)
-  end
-  E.git(repo, "commit", "-q", "-am", "feature work")
-  E.git(repo, "checkout", "-q", "main")
-  E.restart(repo)
-  map_toggles()
-  child.cmd("Fathom branch feature main")
-  E.wait_ready("a.lua")
-  child.cmd("messages clear")
-
-  child.type_keys("<C-CR>")
-  E.wait_ready("b.lua")
-  child.type_keys("<C-CR>")
-  E.wait_ready("c.lua")
-  eq(reviewed_rows(), "a.lua,b.lua")
-  -- With cmdheight=0 any message raises a hit-enter prompt that eats the next key.
-  eq(child.lua_get([[vim.trim(vim.fn.execute("messages"))]]), "")
-end
-
-local function open_editable_review()
-  child.cmd("Fathom open")
-  E.wait_for([[require("fathom.diff_tab").cursor_position() == "a.lua"]], "a.lua open", 15000)
-  E.wait_for([[vim.bo.modifiable and vim.fn.maparg("<Space><Space>", "n") ~= ""]], "editable right pane", 15000)
-end
-
+---@return integer
 local function mark_count()
   return child.lua_get([[require("fathom.reviewed").count()]])
 end
 
-T["should keep the mark when a reviewed file is edited and written in the review"] = function()
-  map_toggles()
-  open_editable_review()
-  child.type_keys("<Space><Space>")
-  E.wait_for(string.format([[(%s):find("✓", 1, true) ~= nil]], E.EXPLORER_TEXT), "check mark")
-
-  child.type_keys("ggI-- tidy ", "<Esc>", ":w<CR>")
-  E.wait_for([[vim.fn.readfile("a.lua")[1]:find("tidy", 1, true) ~= nil]], "file written")
-  child.lua([[require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage()).tree:render()]])
-  eq(reviewed_rows(), "a.lua")
-  eq(mark_count(), 1)
+---Put the cursor in the panel on the row containing `text`.
+---@param text string
+local function panel_row_focus(text)
+  child.lua(string.format([[
+    local panel = %s
+    vim.api.nvim_set_current_win(panel.winid)
+    for row, line in ipairs(vim.api.nvim_buf_get_lines(panel.bufnr, 0, -1, false)) do
+      if line:find(%q, 1, true) then
+        vim.api.nvim_win_set_cursor(panel.winid, { row, 0 })
+        return
+      end
+    end
+    error("the panel has no row with " .. %q)
+  ]], PANEL, text, text))
 end
 
-T["should leave an unreviewed file unreviewed when it is edited and written"] = function()
-  map_toggles()
-  open_editable_review()
-  child.type_keys("ggI-- tidy ", "<Esc>", ":w<CR>")
-  E.wait_for([[vim.fn.readfile("a.lua")[1]:find("tidy", 1, true) ~= nil]], "file written")
-  eq(reviewed_rows(), "")
+local function toggle_keys_map()
+  child.lua(string.format([[
+    local keymaps = require("fathom.config").get().keymaps
+    keymaps.toggle_reviewed_stay = %q
+    keymaps.mark_reviewed_next = %q
+  ]], KEY_TOGGLE_STAY, KEY_MARK_NEXT))
+end
+
+local function review_open()
+  child.cmd("Fathom open")
+  E.wait_ready("alpha.lua")
+end
+
+---Re-render the panel: codediff only redraws it when the file list
+---changes, and a changed blob needs a draw to show.
+local function panel_render()
+  child.lua(PANEL .. ".tree:render()")
+end
+
+---Edit the first line of the file in the modified pane and write it.
+---@param file string
+local function file_edit_and_write(file)
+  child.type_keys("ggI-- reviewed and tidied: ", "<Esc>", ":w<CR>")
+  E.wait_for(string.format([[vim.fn.readfile(%q)[1]:find("tidied", 1, true) ~= nil]], file), file .. " written")
+end
+
+local T = E.suite({
+  start = function()
+    repo = E.repo_with_changes(every_file(MODULE_COMMITTED), every_file(MODULE_EDITED))
+    return repo
+  end,
+})
+
+T["marking"] = MiniTest.new_set()
+
+T["marking"]["should check the file in the panel and open the next one when the mark key is pressed"] = function()
+  review_open()
+  child.type_keys("\\vr")
+  E.wait_ready("beta.lua")
+  check_mark_wait(true)
+  eq(files_marked(), "alpha.lua")
+end
+
+T["marking"]["should skip marked files with F keys and visit every file with codediff's f keys"] = function()
+  review_open()
+  child.type_keys("]f")
+  E.wait_ready("beta.lua")
+  child.type_keys("\\vr") -- beta is marked; gamma opens
+  E.wait_ready("gamma.lua")
+  child.type_keys("]f") -- around to alpha
+  E.wait_ready("alpha.lua")
+
+  child.type_keys("]F") -- past the marked beta
+  E.wait_ready("gamma.lua")
+  expect_match(panel_cursor_row(), "gamma.lua", true)
+
+  child.type_keys("[F") -- back past the marked beta
+  E.wait_ready("alpha.lua")
+  child.type_keys("]f")
+  E.wait_ready("beta.lua")
+  eq(files_marked(), "beta.lua")
+end
+
+T["marking"]["should drop a mark when its file changes and forget it at the next mark"] = function()
+  review_open()
+  child.type_keys("\\vr")
+  E.wait_ready("beta.lua")
+  eq(files_marked(), "alpha.lua")
+
+  E.files_write(repo, { ["alpha.lua"] = { "local mod = {}", "", "mod.ready = false", "", "return mod" } })
+  panel_render()
+  check_mark_wait(false)
+
+  -- Saving beta's mark prunes alpha's, which is for blobs no longer there.
+  child.type_keys("\\vr")
+  E.wait_for([[require("fathom.reviewed").count() == 1]], "the lapsed mark pruned")
+  eq(files_marked(), "beta.lua")
+end
+
+T["marking"]["should say every file is reviewed and stay when the last file is marked, and clear drops the marks"] = function()
+  review_open()
+  for _, next_name in ipairs({ "beta.lua", "gamma.lua" }) do
+    child.type_keys("\\vr")
+    E.wait_ready(next_name)
+  end
+  child.type_keys("\\vr")
+  E.wait_for([[vim.fn.execute("messages"):find("Reviewed every file (3/3)", 1, true) ~= nil]], "the every-file message")
+  eq(child.lua_get([[require("fathom.diff_tab").cursor_position()]]), "gamma.lua")
+  eq(files_marked(), "alpha.lua,beta.lua,gamma.lua")
+
+  child.cmd("Fathom clear")
+  check_mark_wait(false)
+  E.wait_for([[vim.fn.execute("messages"):find("Reviewed marks dropped", 1, true) ~= nil]], "the clear message")
+end
+
+T["marking"]["should clear the marks when x on the finish screen ends a review with no drafts"] = function()
+  review_open()
+  child.type_keys("\\vr")
+  E.wait_ready("beta.lua")
+  child.type_keys("\\vq")
+  E.wait_for([[vim.bo.filetype == "fathom_finish"]], "the finish screen")
+  child.type_keys("x")
+  E.wait_for([[vim.fn.tabpagenr("$") == 1]], "the review ended")
+  eq(mark_count(), 0)
+
+  review_open()
+  eq(files_marked(), "")
+end
+
+T["marking"]["should keep the marks when Neovim is restarted"] = function()
+  review_open()
+  child.type_keys("\\vr")
+  E.wait_ready("beta.lua")
+  E.restart(repo)
+  child.cmd("Fathom open")
+  E.wait_ready("beta.lua") -- the first unmarked file
+  check_mark_wait(true)
+  eq(files_marked(), "alpha.lua")
+end
+
+T["marking"]["should open the first unmarked file when a review with marks is resumed"] = function()
+  review_open()
+  child.type_keys("\\vr")
+  E.wait_ready("beta.lua")
+  child.cmd("tabclose")
+  child.lua([[require("fathom.diff_tab").session_detach()]])
+  child.cmd("Fathom open")
+  E.wait_ready("beta.lua")
+end
+
+T["marking"]["should open the first file when a review without marks is resumed"] = function()
+  review_open()
+  child.type_keys("]f")
+  E.wait_ready("beta.lua")
+  child.cmd("tabclose")
+  child.lua([[require("fathom.diff_tab").session_detach()]])
+  child.cmd("Fathom open")
+  E.wait_ready("alpha.lua")
+end
+
+T["marking"]["should move with every key of next_file and prev_file when they are lists"] = function()
+  child.lua([[
+    local keymaps = require("fathom.config").get().keymaps
+    keymaps.next_file = { "]F", "<C-Down>" }
+    keymaps.prev_file = { "[F", "<C-Up>" }
+  ]])
+  review_open()
+  child.type_keys("<C-Down>")
+  E.wait_ready("beta.lua")
+  child.type_keys("]F")
+  E.wait_ready("gamma.lua")
+  child.type_keys("<C-Up>")
+  E.wait_ready("beta.lua")
+  child.type_keys("[F")
+  E.wait_ready("alpha.lua")
+end
+
+T["panel"] = MiniTest.new_set()
+
+T["panel"]["should show the marked count out of all files in the panel's winbar"] = function()
+  review_open()
+  E.wait_for(string.format("vim.wo[%s.winid].winbar:find('0/3', 1, true) ~= nil", PANEL), "0/3")
+  child.type_keys("\\vr")
+  E.wait_ready("beta.lua")
+  E.wait_for(string.format("vim.wo[%s.winid].winbar:find('1/3', 1, true) ~= nil", PANEL), "1/3")
+  expect_match(panel_winbar(), "^ Changes .*1/3   $")
+end
+
+T["panel"]["should keep the winbar when the panel is scrolled"] = function()
+  review_open()
+  child.lua(string.format([[vim.api.nvim_win_call(%s.winid, function() vim.fn.winrestview({ topline = 3 }) end)]], PANEL))
+  expect_match(panel_winbar(), "0/3", true)
+end
+
+T["panel"]["should show each file's added and changed hunk counts in one column"] = function()
+  E.files_write(repo, { ["gamma.lua"] = { "local mod = { name = 'gamma' }", "", "return mod", "", "-- gamma ends here" } })
+  review_open()
+  E.wait_for(string.format("(%s):find('+1', 1, true) ~= nil", E.EXPLORER_TEXT), "the hunk counts")
+  -- alpha: one added hunk; gamma: a changed line and an added one.
+  expect_match(panel_row("alpha.lua"), "%+1  ")
+  expect_match(panel_row("gamma.lua"), "%+1 ~1  ")
+  eq(panel_row("beta.lua"):find("+1", 1, true), panel_row("alpha.lua"):find("+1", 1, true))
+end
+
+T["panel"]["should keep the group row scrolled out of view when the header is pinned"] = function()
+  review_open()
+  E.wait_for(PANEL_VIEW .. "[1] == 2", "the group row out of view")
+  child.lua(string.format("vim.api.nvim_set_current_win(%s.winid)", PANEL))
+  child.type_keys("gg")
+  E.wait_for(PANEL_VIEW .. "[1] == 2", "the group row out of view after gg")
+  eq(child.lua_get(PANEL_VIEW), { 2, 2 })
+end
+
+T["toggle keys"] = MiniTest.new_set({
+  hooks = {
+    pre_case = toggle_keys_map,
+  },
+})
+
+T["toggle keys"]["should mark and unmark the shown file and stay on it when the stay key is pressed in a diff pane"] = function()
+  review_open()
+  child.type_keys(KEY_TOGGLE_STAY)
+  check_mark_wait(true)
+  eq(files_marked(), "alpha.lua")
+  eq(file_shown(), "alpha.lua")
+  child.type_keys(KEY_TOGGLE_STAY)
+  check_mark_wait(false)
+  eq(file_shown(), "alpha.lua")
+end
+
+T["toggle keys"]["should mark and move on and never unmark when the mark-next key is pressed on a marked file"] = function()
+  review_open()
+  child.type_keys(KEY_MARK_NEXT)
+  E.wait_ready("beta.lua")
+  eq(files_marked(), "alpha.lua")
+  child.type_keys("[f") -- codediff's key, onto the marked alpha
+  E.wait_ready("alpha.lua")
+  child.type_keys(KEY_MARK_NEXT)
+  E.wait_ready("beta.lua")
+  eq(files_marked(), "alpha.lua")
+end
+
+T["toggle keys"]["should toggle the row under the panel's cursor and keep the shown file when the stay key is pressed in the panel"] = function()
+  review_open()
+  panel_row_focus("gamma.lua")
+  child.type_keys(KEY_TOGGLE_STAY)
+  check_mark_wait(true)
+  eq(files_marked(), "gamma.lua")
+  eq(file_shown(), "alpha.lua")
+  child.type_keys(KEY_TOGGLE_STAY)
+  check_mark_wait(false)
+end
+
+T["toggle keys"]["should do nothing when the stay key is pressed on a group row"] = function()
+  review_open()
+  -- The first group row is scrolled out of view; the staged group's is not.
+  panel_row_focus("Staged Changes")
+  child.type_keys(KEY_TOGGLE_STAY)
+  vim.uv.sleep(200)
+  eq(files_marked(), "")
   eq(mark_count(), 0)
 end
 
-T["should keep the mark on own edits when reviewing the checked-out branch against its base"] = function()
-  vim.fn.delete(repo, "rf")
-  repo = E.tempdir()
-  E.git(repo, "init", "-q", "--initial-branch=main")
-  for _, name in ipairs(FILES) do
-    vim.fn.writefile({ "local M = {}", "", "return M" }, repo .. "/" .. name)
-  end
-  E.git(repo, "add", ".")
-  E.git(repo, "commit", "-q", "-m", "base")
-  E.git(repo, "checkout", "-q", "-b", "feature")
-  for _, name in ipairs(FILES) do
-    vim.fn.writefile({ "local M = {}", "", "M.x = 2", "", "return M" }, repo .. "/" .. name)
-  end
-  E.git(repo, "commit", "-q", "-am", "feature work")
-  E.restart(repo)
-  map_toggles()
-  child.cmd("Fathom branch feature main")
-  E.wait_for([[require("fathom.diff_tab").cursor_position() == "a.lua"]], "a.lua open", 15000)
-  E.wait_for([[vim.bo.modifiable]], "editable right pane", 15000)
+T["toggle keys"]["should mark the row under the panel's cursor and open the next unmarked file after it when mark-next is pressed in the panel"] = function()
+  review_open()
+  panel_row_focus("beta.lua")
+  child.type_keys(KEY_MARK_NEXT)
+  E.wait_for(PANEL .. [[.data.current_file_path == "gamma.lua"]], "gamma.lua shown")
+  eq(files_marked(), "beta.lua")
+end
 
-  child.type_keys("<Space><Space>")
-  E.wait_for(string.format([[(%s):find("✓", 1, true) ~= nil]], E.EXPLORER_TEXT), "check mark")
-  child.type_keys("ggI-- tidy ", "<Esc>", ":w<CR>")
-  E.wait_for([[vim.fn.readfile("a.lua")[1]:find("tidy", 1, true) ~= nil]], "file written")
-  child.lua([[require("fathom.diff_tab").explorer(vim.api.nvim_get_current_tabpage()).tree:render()]])
-  eq(reviewed_rows(), "a.lua")
+T["toggle keys"]["should keep a mark when the marked file is edited and written in the review"] = function()
+  review_open()
+  E.wait_for(string.format([[vim.bo.modifiable and vim.fn.maparg(%q, "n") ~= ""]], KEY_TOGGLE_STAY), "the editable pane with the keys")
+  child.type_keys(KEY_TOGGLE_STAY)
+  check_mark_wait(true)
+  file_edit_and_write("alpha.lua")
+  panel_render()
+  eq(files_marked(), "alpha.lua")
   eq(mark_count(), 1)
 end
 
--- Revision mode: the old side comes from the base commit and the new side from
--- the target commit or the working tree.
-local function make_branch_repo()
-  local dir = E.tempdir()
-  E.git(dir, "init", "-q", "--initial-branch=main")
-  vim.fn.writefile({ "local M = {}", "", "return M" }, dir .. "/api.lua")
-  vim.fn.writefile({ "local M = {}", "", "return M" }, dir .. "/utils.lua")
-  E.git(dir, "add", ".")
-  E.git(dir, "commit", "-q", "-m", "base")
-  E.git(dir, "checkout", "-q", "-b", "feature")
-  vim.fn.writefile({ "local M = {}", "", "M.x = 2", "", "return M" }, dir .. "/api.lua")
-  vim.fn.writefile({ "local M = {}", "", "M.x = 2", "", "return M" }, dir .. "/utils.lua")
-  E.git(dir, "commit", "-q", "-am", "feature work")
-  return dir
+T["toggle keys"]["should leave an unmarked file unmarked when it is edited and written in the review"] = function()
+  review_open()
+  E.wait_for(string.format([[vim.bo.modifiable and vim.fn.maparg(%q, "n") ~= ""]], KEY_TOGGLE_STAY), "the editable pane with the keys")
+  file_edit_and_write("alpha.lua")
+  eq(files_marked(), "")
+  eq(mark_count(), 0)
 end
 
-for _, case in ipairs({
-  { name = "current branch (working tree side)", checkout = "feature" },
-  { name = "another branch (commit side)", checkout = "main" },
-}) do
-  T["revision mode marks and skips: " .. case.name] = function()
-    vim.fn.delete(repo, "rf")
-    repo = make_branch_repo()
-    E.git(repo, "checkout", "-q", case.checkout)
-    E.restart(repo)
-    child.cmd("Fathom branch feature")
-    E.wait_ready("api.lua")
-    child.type_keys("\\vr")
-    E.wait_ready("utils.lua")
-    E.wait_for(string.format([[(%s):find("✓", 1, true) ~= nil]], E.EXPLORER_TEXT), "check mark")
-    expect_match(row("api.lua"), "✓")
+T["branch reviews"] = MiniTest.new_set()
 
-    child.type_keys("]F") -- api.lua is reviewed, so there is nowhere else to go
-    E.wait_for([[vim.fn.execute("messages"):find("Every other file is reviewed", 1, true) ~= nil]], "nowhere to go")
-    eq(child.lua_get([[require("fathom.diff_tab").cursor_position()]]), "utils.lua")
+T["branch reviews"]["should keep a mark when the checked-out branch's marked file is edited and written"] = function()
+  repo_replace(repo_with_topic("topic"))
+  toggle_keys_map()
+  child.cmd("Fathom branch topic main")
+  E.wait_ready("alpha.lua")
+  E.wait_for([[vim.bo.modifiable]], "the editable pane")
+  child.type_keys(KEY_TOGGLE_STAY)
+  check_mark_wait(true)
+  file_edit_and_write("alpha.lua")
+  panel_render()
+  eq(files_marked(), "alpha.lua")
+  eq(mark_count(), 1)
+end
+
+T["branch reviews"]["should mark and move on with no message when mark-next is pressed again and again on a branch not checked out"] = function()
+  repo_replace(repo_with_topic("main"))
+  toggle_keys_map()
+  child.cmd("Fathom branch topic main")
+  E.wait_ready("alpha.lua")
+  child.cmd("messages clear")
+  child.type_keys(KEY_MARK_NEXT)
+  E.wait_ready("beta.lua")
+  child.type_keys(KEY_MARK_NEXT)
+  E.wait_ready("gamma.lua")
+  eq(files_marked(), "alpha.lua,beta.lua")
+  -- With cmdheight=0 a message brings a hit-enter prompt that eats a key.
+  eq(child.lua_get([[vim.trim(vim.fn.execute("messages"))]]), "")
+end
+
+for _, branch_case in ipairs({
+  { checkout = "topic", what = "the branch is checked out (its new side is the working tree)" },
+  { checkout = "main", what = "the branch is not checked out (its new side is a commit)" },
+}) do
+  T["branch reviews"]["should mark, then find nowhere else to go with F, when " .. branch_case.what] = function()
+    repo_replace(repo_with_topic(branch_case.checkout))
+    child.cmd("Fathom branch topic")
+    E.wait_ready("alpha.lua")
+    child.type_keys("\\vr")
+    E.wait_ready("beta.lua")
+    check_mark_wait(true)
+    expect_match(panel_row("alpha.lua"), CHECK_MARK, true)
+    child.type_keys("\\vr")
+    E.wait_ready("gamma.lua")
+
+    -- Every other file is marked.
+    child.type_keys("]F")
+    E.wait_for([[vim.fn.execute("messages"):find("Every other file is reviewed", 1, true) ~= nil]], "the nowhere-to-go message")
+    eq(child.lua_get([[require("fathom.diff_tab").cursor_position()]]), "gamma.lua")
   end
 end
 
