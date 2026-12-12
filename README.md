@@ -4,8 +4,6 @@ Read what an agent changed, fast, and send it precise feedback: into the agent's
 
 fathom.nvim was inspired by [review.nvim](https://github.com/georgeguimaraes/review.nvim) by George Guimarães, and is built on codediff.nvim by Yanuo Ma; see [NOTICE](NOTICE). It also takes ideas from [octo.nvim](https://github.com/pwntester/octo.nvim). review.nvim was inspired by [tuicr](https://github.com/agavra/tuicr).
 
-![fathom.nvim demo: typed comments in a codediff view, then the export](assets/demo.gif)
-
 ## Where a review starts
 
 - **In the agent.** Claude Code, Codex and pi open `$EDITOR` on their prompt when you press Ctrl+G. Run `:Fathom` (a pull request) or `:Fathom open` (the working tree) in that buffer; when you finish, the feedback is written into the prompt and Neovim exits so the agent picks it up.
@@ -170,8 +168,6 @@ A branch you have checked out is compared from where it left its base to the wor
 Reopen a local review after its branch moved and the drafts are carried to the new commit; any that cannot be carried come back outdated. In a working-tree review, notes on a file you edit and write move with their lines.
 
 ## Notes on any file
-
-![fathom.nvim notes demo: notes left on files with no diff open, then found in the review and the export](assets/notes.gif)
 
 No diff needed. `:Fathom note` on a line of any file in the repository opens the comment float; `:'<,'>Fathom note` takes the selected lines. The note shows on the buffer as you read, and in the working tree's review (`:Fathom open`) beside its other drafts. `:Fathom edit`, `:Fathom delete` and `:Fathom list` work in any buffer, and a note keeps to its line when you edit and write the file.
 
