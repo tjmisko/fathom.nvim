@@ -12,8 +12,8 @@ local TARGET_CACHED_MS = 100
 local RUNS_CACHED = 5
 local RUNS_FIRST = 3
 
-local child = MiniTest.new_child_neovim()
-local E = dofile("tests/e2e/helpers.lua")(child)
+local E = dofile("tests/e2e/helpers.lua")()
+local child = E.child
 
 local saved_path = vim.env.PATH
 local sandbox = E.sandbox()
