@@ -367,12 +367,23 @@ REVIEW BUFFERS                                         *fathom-keymaps-review*
 The `add_*` actions and `move_draft` work in Visual mode too, on the
 selected lines; the rest are Normal mode keys.
 
-codediff keeps its own view keys, set in its config: `]f` and `[f` visit
-every file, `t` switches the layout, `g?` is its help, and `q` closes the
-review tab without the finish screen (the drafts stay and the next open
-resumes them). Set codediff's `keymaps.view.quit` or `toggle_layout` to
-`false` to give `q` or `t` back to Vim. `]f` is also Vim's `gf` and <Tab>
-is CTRL-I, so neither is a fathom default; you may still map them.
+codediff's own view keys, set in its config, work in a review too, except
+the ones that are Vim's or Neovim's: `q` `t` `gf` `]f` `[f` `-` `gc` `gm`
+and `g?` do there what they do anywhere else. To have one of those actions
+in a review, give it another key: >lua
+    require("codediff").setup({ keymaps = { view = {
+      toggle_layout = "<leader>i",
+      next_file = "<leader>j", -- every file, marked or not
+    } } })
+<codediff's `]c` `[c` `do` and `dp` do what |diff-mode|'s do, and stay. So do
+its list keys in the file panel (<CR> opens a file, `i` switches between list
+and tree). A diff you open with `:CodeDiff` yourself keeps all its keys.
+
+Closing the review tab some other way, with |:tabclose| for example, skips
+the finish screen: the drafts stay and the next open resumes them.
+
+`]f` is also Vim's `gf` and <Tab> is CTRL-I, so neither is a fathom default;
+you may still map them.
 
 THE COMMENT FLOAT                                       *fathom-keymaps-popup*
 
@@ -520,7 +531,8 @@ fathom before review files existed are not read, moved or deleted.
 
 Done with a file? `<leader>vr` puts a check mark on it in the file panel
 and opens the next file without one; on a marked file it takes the mark
-off. `]F` and `[F` skip marked files, codediff's `]f` and `[f` do not.
+off. `]F` and `[F` skip marked files; codediff's `next_file` and `prev_file`
+do not, once given keys of their own (|fathom-keymaps-review|).
 They work in the file panel too, unless codediff maps the same key there.
 
 A mark holds for the exact contents of both sides of the diff; change

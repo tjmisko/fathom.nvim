@@ -23,7 +23,7 @@ Seeing the diff never waits on GitHub. A pull request you have opened before dra
 
 You are reading code nobody labored over: mostly an agent's. When a line is wrong, the quickest fix is usually your own, made right there. The right-hand side of the diff is the real file, so change it and `:w`; that is part of the review, not a detour from it. Save comments for what the agent or a colleague should do or understand.
 
-So fathom leaves Vim alone. In the diff, `i` still inserts, `d` still deletes and `K` still asks the language server; every review action is a key you can change, under `<leader>v` by default. The diff view itself belongs to codediff, which keeps a few single keys of its own there (`q` closes the review tab, `t` switches the layout); its config can turn them off. Single-key shortcuts appear only in windows fathom owns, such as the finish screen.
+So fathom leaves Vim alone. In the diff, `i` still inserts, `d` still deletes and `K` still asks the language server; every review action is a key you can change, under `<leader>v` by default. codediff's own single keys that would cover Vim's (`q`, `t`, `gf` and others) are off in a review. Single-key shortcuts appear only in windows fathom owns, such as the finish screen.
 
 ## Install
 
@@ -200,7 +200,9 @@ The diff panes hold the real files and stay editable. fathom maps none of Vim's 
 
 Off until you give them keys: one per comment type (`add_note`, `add_suggestion`, `add_issue`, `add_praise`), archiving every draft (`clear_comments`), marking that stays on the file (`toggle_reviewed_stay`) or never unmarks (`mark_reviewed_next`), and hunk jumps (`next_hunk`, `prev_hunk`).
 
-codediff's own view keys stay codediff's: `]f`/`[f` visit every file, marked or not; `t` switches the layout; `g?` is its help; `q` closes the review tab without the finish screen (the drafts stay, and the next open resumes them). Set its `keymaps.view.quit` or `toggle_layout` to `false` to give `q` or `t` back to Vim.
+codediff's own view keys work too, such as `]c`/`[c` between hunks and `<leader>b` for the file panel, except the ones that are Vim's or Neovim's own: `q`, `t`, `gf`, `]f`, `[f`, `-`, `gc`, `gm` and `g?` do in a review what they do anywhere else. To have one of those actions in a review, give it another key in codediff's config, say `keymaps.view.toggle_layout = "<leader>i"` or `next_file = "<leader>j"` (every file, marked or not). In the file panel codediff's list keys (`<CR>` opens a file, `i` switches between list and tree) stay. Diffs you open with `:CodeDiff` yourself keep all of codediff's keys.
+
+Closing the review tab some other way, with `:tabclose` for example, skips the finish screen: the drafts stay, and the next open resumes them.
 
 The comment float is a markdown buffer: `:w` keeps the text, `<C-s>` or `:wq` saves the comment, `q` or `Esc` in Normal mode cancels, and `<Tab>`/`<S-Tab>` step through the types.
 

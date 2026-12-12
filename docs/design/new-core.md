@@ -317,9 +317,14 @@ unit test checks the defaults against `$VIMRUNTIME/doc/index.txt` and
 `nvim --clean`. `K` stays LSP hover; `]f` (Vim's `gf`) and `<Tab>`
 (`CTRL-I`) are native, so they are not defaults.
 
-The diff buffers also carry codediff's own view keys, which fathom leaves to
-codediff's config: `q` (close the tab; the review ends without the finish
-screen, drafts kept), `t` (layout), `g?` (help), `]f`/`[f` and others.
+The same holds for codediff's view keys. In a review's tab fathom removes the
+ones that are Vim's commands or Neovim's default mappings (`q`, `t`, `gf`,
+`]f`, `[f`, `-`, `gc`, `gm`, `g?`) and keeps codediff from mapping them again
+on file switches and layout changes; an e2e test checks every buffer-local map
+on the diff buffers. codediff's `]c`, `[c`, `do` and `dp` do what diff mode's
+do, and stay, as do its other keys and any action its config moves to a free
+key. The file panel is a list, not a file: codediff's own list keys stay
+there. A tab opened with `:CodeDiff` is not a review and keeps every key.
 
 One flat `keymaps` table; every action takes a key, a list of keys, or
 `false`. Buffer-local in the review's diff buffers (and the file panel, for
