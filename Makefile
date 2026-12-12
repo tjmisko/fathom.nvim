@@ -1,58 +1,47 @@
-.PHONY: test test-file test-e2e test-live test-all bench deps demo
+# fathom.nvim development tasks. `make` runs the unit tests.
+#
+#   make test        unit tests
+#   make test-e2e    a real codediff.nvim in child Neovims
+#   make test-file   one file: make test-file FILE=tests/test_config.lua
+#   make test-all    unit and e2e
+#   make test-live   real GitHub, in the sandbox tjmisko/fathom-ops (needs gh)
+#   make bench       how long :Fathom takes to show a diff; never fails
 
-# Tests persist comments via stdpath("data"); point that at a scratch dir.
-TEST_HOME = $(CURDIR)/.tests
-NVIM_TEST = XDG_DATA_HOME=$(TEST_HOME)/data XDG_STATE_HOME=$(TEST_HOME)/state XDG_CACHE_HOME=$(TEST_HOME)/cache XDG_CONFIG_HOME=$(TEST_HOME)/config \
-	nvim --headless --noplugin -u tests/minimal_init.lua
+SCRATCH := $(CURDIR)/.tests
 
-# Unit tests: tests/test_*.lua, run in-process
+# Reviews, caches and state written by a run stay out of your own.
+SCRATCH_ENV := $(foreach kind,DATA STATE CACHE CONFIG,XDG_$(kind)_HOME=$(SCRATCH)/$(shell echo $(kind) | tr A-Z a-z))
+HEADLESS := nvim --headless --noplugin
+RUNNER := $(SCRATCH_ENV) $(HEADLESS) -u tests/minimal_init.lua
+
+# gh reads its login from the real config directory, not the scratch one.
+GH_LOGIN := $(or $(GH_CONFIG_DIR),$(or $(XDG_CONFIG_HOME),$(HOME)/.config)/gh)
+
+.DEFAULT_GOAL := test
+.PHONY: test test-e2e test-file test-all test-live bench deps
+
 test: deps/mini.test
-	$(NVIM_TEST) -c "lua MiniTest.run({ collect = { find_files = function() return vim.fn.globpath('tests', 'test_*.lua', true, true) end } })"
+	FATHOM_SUITE=unit $(RUNNER) -c "luafile tests/run.lua"
 
-# Single file (unit or e2e): make test-file FILE=tests/test_store.lua
-test-file: deps/mini.test
-	$(NVIM_TEST) -c "lua MiniTest.run_file('$(FILE)')"
+test-file: deps
+	FATHOM_FILE="$(FILE)" $(RUNNER) -c "luafile tests/run.lua"
 
-# End-to-end tests: real codediff.nvim in a child Neovim
-test-e2e: deps
-	$(NVIM_TEST) -c "lua MiniTest.run({ collect = { find_files = function() return vim.fn.globpath('tests/e2e', 'test_*.lua', true, true) end } })"
+test-e2e test-all: deps
+	FATHOM_SUITE=$(@:test-%=%) $(RUNNER) -c "luafile tests/run.lua"
 
-# Live tests against GitHub: open PRs and reviews in the sandbox repository
-# tjmisko/fathom-ops (needs gh auth). Opt-in; not part of test or test-all.
-# gh keeps its login under the real config dir, not the scratch one.
 test-live: deps/mini.test
-	GH_CONFIG_DIR="$${GH_CONFIG_DIR:-$${XDG_CONFIG_HOME:-$$HOME/.config}/gh}" \
-	$(NVIM_TEST) -c "lua MiniTest.run({ collect = { find_files = function() return vim.fn.globpath('tests/live', 'test_*.lua', true, true) end } })"
+	FATHOM_SUITE=live GH_CONFIG_DIR="$(GH_LOGIN)" $(RUNNER) -c "luafile tests/run.lua"
 
-test-all: deps
-	$(NVIM_TEST) -c "lua MiniTest.run({ collect = { find_files = function() return vim.tbl_filter(function(path) return not path:find('^tests/live/') end, vim.fn.globpath('tests', '**/test_*.lua', true, true)) end } })"
-
-# Time :Fathom to the diff on screen (cached and first open, gh hanging).
-# Prints the times and warns when the cached open is slow; never fails.
 bench: deps
-	-$(NVIM_TEST) -c "lua dofile('bench/open.lua')" -c "qa!"
+	-$(RUNNER) -c "luafile bench/open.lua" -c "qa!"
 
-DEPS = deps/mini.test deps/codediff.nvim
-
-# Clone deps and let codediff fetch its native library and watcher binary up
-# front, so the first :Fathom inside a test doesn't block on installer output.
-deps: $(DEPS)
-	nvim --headless --noplugin -u tests/e2e/child_init.lua \
-	  -c "lua require('codediff.core.diff')" \
-	  -c "lua local done = false; require('codediff.core.installer.watcher').ensure(function() done = true end); vim.wait(120000, function() return done end, 100)" \
-	  -c "qa!"
+# codediff downloads its native library on first use; tests/deps.lua does
+# that here, so no test waits on it.
+deps: deps/mini.test deps/codediff.nvim
+	$(HEADLESS) -u tests/e2e/child_init.lua -c "luafile tests/deps.lua"
 
 deps/mini.test:
-	git clone --depth 1 https://github.com/nvim-mini/mini.test $@
+	git clone --quiet --depth 1 https://github.com/nvim-mini/mini.test $@
 
 deps/codediff.nvim:
-	git clone --depth 1 https://github.com/esmuellert/codediff.nvim $@
-
-# README demo gif (needs vhs 0.11: https://github.com/charmbracelet/vhs)
-demo: deps deps/tokyonight.nvim
-	vhs assets/demo.tape
-	vhs assets/notes.tape
-	vhs assets/reviewed.tape
-
-deps/tokyonight.nvim:
-	git clone --depth 1 https://github.com/folke/tokyonight.nvim $@
+	git clone --quiet --depth 1 https://github.com/esmuellert/codediff.nvim $@
