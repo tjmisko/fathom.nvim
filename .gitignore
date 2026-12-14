@@ -1,2 +1,3 @@
 deps/
 .tests/
+proto/shots/*.ansi

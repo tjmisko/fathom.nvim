@@ -1,0 +1,6 @@
+#!/bin/sh
+# Open a prototype over a real file, with your own Neovim config:
+#   proto/run finish            as if opened from an agent's Ctrl+G
+#   FATHOM_PROTO_FROM=shell proto/run finish
+cd "$(dirname "$0")/.." || exit 1
+exec nvim lua/fathom/pr.lua -c "lua vim.defer_fn(function() dofile('proto/${1:-finish}.lua') end, 200)"

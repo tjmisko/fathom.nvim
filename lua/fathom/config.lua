@@ -1,169 +1,192 @@
+-- fathom's options: the defaults, the user's setup() merged over them, and
+-- reading key options.
 local M = {}
 
----@class FathomConfig
----@field comment_types table<string, CommentType>
----@field comment_order string[]
----@field keymaps FathomKeymaps
----@field branch { base: string|nil, pick_base: boolean }
----@field export FathomExportConfig
----@field codediff FathomCodediffConfig
----@field focus FathomFocusConfig
+---@class fathom.CommentType
+---@field key string the letter naming the type (kept for configs that set it)
+---@field name string shown in the compose float and the draft list
+---@field icon string shown before the name
+---@field hl string highlight group of its chip and signs
+
+---A key, several keys for one action, or false for none.
+---@alias FathomKey string|string[]|false
+
+---Every review action takes a FathomKey. The review-buffer keys are local to
+---the review's diff buffers (and the file panel, for reviewed marks and file
+---navigation) and go when the review closes. No default is one of Vim's own
+---commands or Neovim's default mappings (tests/test_keymaps.lua checks);
+---plain keys appear only in fathom's own windows (the popup_* keys).
+---@class FathomKeymaps
+---@field add_comment FathomKey comment on the line or selection; the popup picks the type
+---@field add_note FathomKey note on the line or selection
+---@field add_suggestion FathomKey suggestion on the line or selection
+---@field add_issue FathomKey issue on the line or selection
+---@field add_praise FathomKey praise on the line or selection
+---@field add_file_comment FathomKey comment on the whole file
+---@field edit_comment FathomKey edit the draft at the cursor
+---@field delete_comment FathomKey delete the draft at the cursor (into the archive)
+---@field list_comments FathomKey list the drafts
+---@field export_clipboard FathomKey copy the export to the clipboard and show it
+---@field clear_comments FathomKey archive every draft
+---@field toggle_reviewed FathomKey mark the file reviewed, go to the next unreviewed one (again: unmark)
+---@field toggle_reviewed_stay FathomKey toggle the file's reviewed mark and stay (file panel too)
+---@field mark_reviewed_next FathomKey mark the file reviewed, go to the next unreviewed one (file panel too)
+---@field toggle_file_panel FathomKey show or hide the file panel
+---@field overview FathomKey open the PR overview
+---@field thread_open FathomKey open the thread or draft on the cursor line in a float
+---@field forward FathomKey move a PR review to the PR's new head
+---@field pull FathomKey pull the PR review from GitHub (:Fathom pull)
+---@field move_draft FathomKey put the draft picked with m on the finish screen on the cursor line
+---@field close FathomKey finish the review on the finish screen
+---@field show_help FathomKey list fathom's keys
+---@field next_comment FathomKey next draft or thread, across files
+---@field prev_comment FathomKey previous draft or thread, across files
+---@field next_file FathomKey next unreviewed file (file panel too)
+---@field prev_file FathomKey previous unreviewed file (file panel too)
+---@field next_hunk FathomKey next hunk
+---@field prev_hunk FathomKey previous hunk
+---@field popup_submit FathomKey save the comment (compose float)
+---@field popup_cancel FathomKey cancel the comment, Normal mode (compose float)
+---@field popup_cycle_type FathomKey next comment type (compose float)
+---@field popup_cycle_type_prev FathomKey previous comment type (compose float)
+
+---@class FathomBranchConfig
+---@field base string|nil what :Fathom branch compares against; nil: origin/HEAD, main or master
+---@field pick_base boolean ask for the base in a second picker
 
 ---@class FathomExportConfig
----@field header string header block prepended to exported markdown
----@field clipboard boolean copy the markdown to the + and * registers
----@field on_export nil|fun(markdown: string, comments: Comment[]) called on every export
----@field clear_on_close boolean archive and clear comments when the review closes (q)
+---@field header string prepended to the exported markdown
+---@field clipboard boolean copy the export to the + and * registers
+---@field on_export nil|fun(markdown: string, drafts: fathom.Draft[]) called on every export
 
----@class CommentType
----@field key string
----@field name string
----@field icon string
----@field hl string
----@field line_hl string
+---@class FathomPrConfig
+---@field repo_dirs string[] where :Fathom owner/repo#18 looks for a checkout of owner/repo
+---@field worktree_cmd nil|fun(branch: string, base: string): string[] argv that creates a worktree and prints its path last
+---@field first_open_wait_ms integer how long a PR never opened before waits for gh to name its branches
 
----@class FathomKeymaps
----@field add_comment string|false
----@field add_note string|false
----@field add_suggestion string|false
----@field add_issue string|false
----@field add_praise string|false
----@field delete_comment string|false
----@field edit_comment string|false
----@field next_comment string|false
----@field prev_comment string|false
----@field list_comments string|false
----@field export_clipboard string|false
----@field send_sidekick string|false
----@field clear_comments string|false
----@field close string|false
----@field toggle_readonly string|false
----@field next_file string|string[]|false
----@field prev_file string|string[]|false
----@field toggle_file_panel string|false
----@field readonly_add string|false
----@field readonly_delete string|false
----@field readonly_edit string|false
----@field readonly_add_file string|false
----@field add_file_comment string|false
----@field popup_submit string|false
----@field popup_cancel string|false
----@field show_help string|false
----@field popup_cycle_type string|false
----@field popup_cycle_type_prev string|false
----@field toggle_reviewed string|false
----@field readonly_toggle_reviewed string|false
----@field toggle_reviewed_stay string|false
----@field mark_reviewed_next string|false
----@field next_hunk string|false
----@field prev_hunk string|false
-
----@class FathomCodediffConfig
----@field readonly boolean
+---@class FathomUiConfig
+---@field virtual_text boolean threads and drafts as virtual lines under their lines, not signs
 
 ---@class FathomFocusConfig
 ---@field enabled boolean order the file panel by the PR's review focus
----@field file string|nil the focus JSON; nil uses the PR body under :Fathom N
+---@field file string|nil the focus JSON; nil reads the PR body under :Fathom N
+
+---@class FathomConfig
+---@field comment_types table<string, fathom.CommentType>
+---@field comment_order string[] the compose float's types, in <Tab> order; the first is the default
+---@field keymaps FathomKeymaps
+---@field branch FathomBranchConfig
+---@field export FathomExportConfig
+---@field pr FathomPrConfig
+---@field ui FathomUiConfig
+---@field focus FathomFocusConfig
+
+---What every export to an agent or the clipboard starts with.
+local EXPORT_HEADER = table.concat({
+  "Here is my review of your changes. Work through each comment below.",
+  "",
+  "Types: ISSUE is a problem to fix, SUGGESTION an improvement to make, QUESTION something to answer, NOTE something to know.",
+  "A ~ before a line number means the old (left) side of the diff.",
+}, "\n")
 
 ---@type FathomConfig
 M.defaults = {
   comment_types = {
-    note = { key = "n", name = "Note", icon = "📝", hl = "FathomNote", line_hl = "FathomNoteLine" },
-    suggestion = { key = "s", name = "Suggestion", icon = "💡", hl = "FathomSuggestion", line_hl = "FathomSuggestionLine" },
-    issue = { key = "i", name = "Issue", icon = "⚠️", hl = "FathomIssue", line_hl = "FathomIssueLine" },
-    praise = { key = "p", name = "Praise", icon = "✨", hl = "FathomPraise", line_hl = "FathomPraiseLine" },
-    question = { key = "q", name = "Question", icon = "❓", hl = "FathomQuestion", line_hl = "FathomQuestionLine" },
+    issue = { key = "i", name = "Issue", icon = "⚠️", hl = "FathomIssue" },
+    suggestion = { key = "s", name = "Suggestion", icon = "💡", hl = "FathomSuggestion" },
+    question = { key = "q", name = "Question", icon = "❓", hl = "FathomQuestion" },
+    note = { key = "n", name = "Note", icon = "📝", hl = "FathomNote" },
+    praise = { key = "p", name = "Praise", icon = "✨", hl = "FathomPraise" },
   },
-  -- The comment popup's types, in <Tab> order; the first is the default.
   comment_order = { "issue", "suggestion", "question", "note" },
+  -- In the review's diff buffers everything sits under <leader>v or on
+  -- bracket pairs Vim leaves free; the popup_* keys work in the compose
+  -- float only.
   keymaps = {
-    -- Edit mode (leader-based)
-    add_comment = "<localleader>cc",
-    add_note = "<localleader>cn",
-    add_suggestion = "<localleader>cs",
-    add_issue = "<localleader>ci",
-    add_praise = "<localleader>cp",
-    add_file_comment = "<localleader>cf",
-    toggle_reviewed = "<localleader>cr",
-    delete_comment = "<localleader>cd",
-    edit_comment = "<localleader>ce",
-    -- Navigation
-    next_hunk = false,
-    prev_hunk = false,
-    next_comment = "]n",
-    prev_comment = "[n",
-    next_file = "<Tab>",
-    prev_file = "<S-Tab>",
-    toggle_file_panel = "f",
-    -- Common actions
-    list_comments = "c",
-    export_clipboard = "C",
-    send_sidekick = "S",
-    clear_comments = "<C-r>",
-    close = "q",
-    toggle_readonly = "R",
-    -- Readonly mode (simple keys)
-    readonly_add = "i",
-    readonly_delete = "d",
-    readonly_edit = "e",
-    readonly_add_file = "F",
-    readonly_toggle_reviewed = "r",
-    -- Both modes and the file panel (off by default)
+    add_comment = "<leader>va",
+    add_file_comment = "<leader>vF",
+    edit_comment = "<leader>ve",
+    delete_comment = "<leader>vd",
+    list_comments = "<leader>vl",
+    export_clipboard = "<leader>vy",
+    toggle_reviewed = "<leader>vr",
+    toggle_file_panel = "<leader>vb",
+    overview = "<leader>vo",
+    thread_open = "<leader>vt",
+    forward = "<leader>vf",
+    pull = "<leader>vp",
+    move_draft = "<leader>vm",
+    close = "<leader>vq",
+    show_help = "<leader>v?",
+    next_comment = "]n", -- drafts and threads, across files
+    prev_comment = "[n", -- as ]n, backwards
+    next_file = "]F",
+    prev_file = "[F",
+    add_note = false,
+    add_suggestion = false,
+    add_issue = false,
+    add_praise = false,
+    clear_comments = false,
     toggle_reviewed_stay = false,
     mark_reviewed_next = false,
-    -- Help
-    show_help = "?",
-    -- Popup keymaps
-    popup_submit = "<C-s>",
-    popup_cancel = "q",
-    popup_cycle_type = "<Tab>",
+    next_hunk = false,
+    prev_hunk = false,
+    popup_submit = "<C-s>", -- s for save
+    popup_cancel = "q", -- Normal mode only
+    popup_cycle_type = "<Tab>", -- also in Insert mode
     popup_cycle_type_prev = "<S-Tab>",
   },
-  branch = {
-    base = nil, -- automatic base for :Fathom branch; nil detects origin/HEAD, main, or master
-    pick_base = false, -- open a second branch picker for the base
-  },
-  export = {
-    header = table.concat({
-      "I reviewed your code and have the following comments. Please address them.",
-      "",
-      "Comment types: ISSUE (problems to fix), SUGGESTION (improvements), QUESTION (please answer), NOTE (observations)",
-      "Lines prefixed with ~ refer to the old (left) side of the diff.",
-    }, "\n"),
-    clipboard = true, -- copy exported markdown to the clipboard
-    on_export = nil, -- function(markdown, comments) for tmux, an agent, a file...
-    clear_on_close = true, -- q exports, archives and clears; C only exports
-  },
-  codediff = {
-    readonly = true,
-  },
-  pr = {
-    repo_dirs = {}, -- where :Fathom owner/repo#18 looks for a checkout of owner/repo
-    worktree_cmd = nil, -- function(branch, base) returning argv that creates a worktree and prints its path last
-  },
-  focus = {
-    enabled = false, -- Core files first, then Peripheral, each with its intent
-    file = nil, -- nil uses the PR body under :Fathom N
-  },
+  branch = { base = nil, pick_base = false },
+  export = { header = EXPORT_HEADER, clipboard = true, on_export = nil },
+  pr = { repo_dirs = {}, worktree_cmd = nil, first_open_wait_ms = 300 },
+  ui = { virtual_text = false },
+  focus = { enabled = false, file = nil },
 }
 
+---The options in effect. Edits to it take effect; setup() replaces it.
 ---@type FathomConfig
-M.config = vim.deepcopy(M.defaults)
+M.config = nil
 
----@param opts? FathomConfig
-function M.setup(opts)
-  -- deepcopy: tbl_deep_extend assigns nested tables by reference when only
-  -- one side has them, so edits to config.get() would leak into the defaults
-  M.config = vim.tbl_deep_extend("force", vim.deepcopy(M.defaults), opts or {})
-  -- A list replaces the default instead of merging by index
-  if opts and opts.comment_order then
-    M.config.comment_order = vim.deepcopy(opts.comment_order)
+---Merge `options_user` over the defaults. Tables merge key by key, except
+---comment_order, a list, which replaces the default whole.
+---@param options_user FathomConfig|nil
+function M.setup(options_user)
+  options_user = options_user or {}
+  -- The defaults are copied first: tbl_deep_extend shares a nested table
+  -- found on one side only, and editing the options would edit the defaults.
+  local options = vim.tbl_deep_extend("force", vim.deepcopy(M.defaults), options_user)
+  if options_user.comment_order then
+    options.comment_order = vim.deepcopy(options_user.comment_order)
   end
+  M.config = options
 end
 
+---The options in effect.
 ---@return FathomConfig
 function M.get()
   return M.config
 end
+
+---A key option as its list of keys: none for false, nil, an empty string or
+---anything not a key; non-string entries of a list are skipped.
+---@param key FathomKey|nil
+---@return string[]
+function M.keys(key)
+  if type(key) == "string" then
+    return key ~= "" and { key } or {}
+  end
+  if type(key) ~= "table" then
+    return {}
+  end
+  local keys = {}
+  for _, each in ipairs(key) do
+    if type(each) == "string" and each ~= "" then
+      table.insert(keys, each)
+    end
+  end
+  return keys
+end
+
+M.setup()
 
 return M

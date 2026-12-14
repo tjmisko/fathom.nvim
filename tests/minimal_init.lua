@@ -1,16 +1,27 @@
--- Init for the mini.test runner. Unit tests run in this process; the e2e
--- tests spawn a child Neovim configured by tests/e2e/child_init.lua.
-local root = vim.fn.getcwd()
-vim.opt.rtp:prepend(root)
-vim.opt.rtp:append(root .. "/deps/mini.test")
+-- The test runner's own Neovim (make test, test-e2e, test-live): fathom and
+-- mini.test on the runtimepath. Unit tests run in it; e2e tests start child
+-- Neovims from tests/e2e/child_init.lua.
+local project_dir = vim.fn.getcwd()
+vim.opt.runtimepath:prepend(project_dir)
+vim.opt.runtimepath:append(project_dir .. "/deps/mini.test")
 
--- Unit tests call export/store code paths that write the clipboard; keep it
--- in memory so a test run never clobbers the real one.
-local clip = {}
+-- Exports copy to + and *. A register table stands in for the system
+-- clipboard, so no test run overwrites what the user copied.
+local registers_fake = { ["+"] = {}, ["*"] = {} }
+local function register_writer(name)
+  return function(lines)
+    registers_fake[name] = lines
+  end
+end
+local function register_reader(name)
+  return function()
+    return registers_fake[name]
+  end
+end
 vim.g.clipboard = {
   name = "test",
-  copy = { ["+"] = function(lines) clip["+"] = lines end, ["*"] = function(lines) clip["*"] = lines end },
-  paste = { ["+"] = function() return clip["+"] or {} end, ["*"] = function() return clip["*"] or {} end },
+  copy = { ["+"] = register_writer("+"), ["*"] = register_writer("*") },
+  paste = { ["+"] = register_reader("+"), ["*"] = register_reader("*") },
 }
 
 require("mini.test").setup()
