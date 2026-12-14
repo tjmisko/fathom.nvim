@@ -57,6 +57,8 @@ Loading on `cmd = "Fathom"` works too; notes then show only after the first `:Fa
 
 The pull request opens in whichever checkout already has its branch. If none does, fathom makes a worktree (with `pr.worktree_cmd`, or `git worktree add` beside the repository) and keeps it afterwards. A checkout where a Claude Code process is running is refused, unless that process is the one that started this Neovim.
 
+If the pull request is already merged, fathom says so and asks what to compare it against: the commit where it began, for the whole pull request, or one of its own commits, to see only what came after it.
+
 Three promises hold everywhere:
 
 - **Opening never waits on GitHub when there is a cache.** The diff draws from the cached snapshot and one GraphQL query refreshes it in the background. Only a pull request never opened before waits, for `git fetch` and at most `pr.first_open_wait_ms` (300ms) for gh to name its branches; past that, fathom fetches the PR head and the default branch alone.

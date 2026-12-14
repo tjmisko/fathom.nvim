@@ -364,10 +364,16 @@ end
 ---agent prompt and the clipboard get state.review as is.
 ---@param state fathom.FinishState
 ---@param pr_diff string|fathom.DiffFile[] `git diff base...commit`
+---@param base_diff string|fathom.DiffFile[]|nil `git diff base_shown base_pr`, when the review compares against another commit than GitHub
 ---@return fathom.SubmitPlan|nil
 ---@return string|nil err
-function M.state_submit_plan(state, pr_diff)
-  return core_review.review_submit_plan(state.review, pr_diff, state.unpushed and state.unpushed.plan or nil)
+function M.state_submit_plan(state, pr_diff, base_diff)
+  local placements = state.unpushed and state.unpushed.plan or nil
+  if base_diff then
+    local commit = placements and placements.commit or state.review.commit
+    placements = core_review.review_base_plan(state.review, base_diff, commit, placements)
+  end
+  return core_review.review_submit_plan(state.review, pr_diff, placements)
 end
 
 ---Is an earlier submit to GitHub recorded as interrupted? Enter resumes it.
@@ -1220,7 +1226,8 @@ end
 local function old_revision(screen)
   if screen.merge_base == nil then
     if screen_is_pr(screen) then
-      local out = git_out(screen, { "merge-base", screen.session.base or "HEAD", "HEAD" })
+      local shown = screen.session.base_shown
+      local out = shown or git_out(screen, { "merge-base", screen.session.base or "HEAD", "HEAD" })
       screen.merge_base = out and vim.trim(out) or false
     else
       screen.merge_base = screen.session.base or false
@@ -1388,7 +1395,8 @@ end
 ---loop.
 ---@param screen fathom.FinishScreen
 ---@param callback fun(err: string|nil)
-local function github_send(screen, callback)
+---@param base_diff string|nil see M.state_submit_plan
+local function github_send_placed(screen, callback, base_diff)
   local state, session = screen.state, screen.session
   local review = state.review
   if review.submission and review.submission.state == "done" then
@@ -1401,12 +1409,12 @@ local function github_send(screen, callback)
   end
   local unpushed = state.unpushed and state.unpushed.plan or nil
   local commit = unpushed and unpushed.commit or review.commit
-  git.diff_text(session.worktree, session.base, commit, { merge_base = true }, function(diff_err, diff)
+  git.diff_text(session.worktree, session.base_pr or session.base, commit, { merge_base = true }, function(diff_err, diff)
     if diff_err then
       callback("could not read the PR's diff: " .. diff_err)
       return
     end
-    local plan, plan_err = M.state_submit_plan(state, diff)
+    local plan, plan_err = M.state_submit_plan(state, diff, base_diff)
     if not plan then
       callback(plan_err)
       return
@@ -1462,6 +1470,32 @@ local function github_send(screen, callback)
       review_save(screen)
       callback(nil)
     end)
+  end)
+end
+
+---github_send_placed, after reading how the old side on screen differs from
+---GitHub's when a merged PR is compared against one of its commits.
+---@param screen fathom.FinishScreen
+---@param callback fun(err: string|nil)
+local function github_send(screen, callback)
+  local session = screen.session
+  local shown, whole = session.base_shown, session.base_pr
+  -- The base the drafts' lines are on. It is not the one on screen when an
+  -- interrupted submit, whose drafts are frozen, is resumed with another.
+  local base_saved = screen.state.review.base
+  if shown and require("fathom.pr_base").is_commit(base_saved) then
+    shown = base_saved
+  end
+  if not shown or not whole or shown == whole then
+    github_send_placed(screen, callback)
+    return
+  end
+  git.diff_text(session.worktree, shown, whole, nil, function(err, base_diff)
+    if err then
+      callback("could not read the PR's base: " .. err)
+      return
+    end
+    github_send_placed(screen, callback, base_diff)
   end)
 end
 

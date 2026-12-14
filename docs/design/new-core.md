@@ -88,6 +88,20 @@ rename).
 - **`fathom prefetch <pr>`** (headless, `nvim -l`): fetch, worktree, cache.
   For agent hooks later; not wired to any hook in v1.
 
+### Merged PRs
+
+A review compares against a commit, read when it opens (`pr_base.lua`), not
+against the base branch. So a merge during a review does not empty its diff.
+
+The base branch already has a merged PR's commits, so their merge base is the
+PR's own head. fathom reads the base from before the merge commit, or else
+from the base GitHub names. A picker then says the PR is merged and lists
+that commit ("whole PR") and the PR's own commits. Picking one of those shows
+only what came after it. GitHub still compares the whole PR, so on submit
+old-side drafts are carried to its old side, or go into the review body.
+Old-side GitHub threads show on their file. Opening the review again against
+another commit carries its old-side drafts there.
+
 ### The PR head moves
 
 A pull that finds a new head says so ("#18 moved 2 commits ahead") and offers
@@ -379,7 +393,7 @@ lua/fathom/
     signs.lua      signs and virtual text from reviews and the cache
     frame.lua      the pinned-header two-window box, shared
     compose.lua    the float a draft is written in
-    picker.lua     branch and commit pickers for local reviews
+    picker.lua     branch and commit pickers; the base of a merged PR
     panel.lua      marks, hunk counts and header on codediff's file panel
     help.lua       the key list
   cli.lua          prefetch, for nvim -l

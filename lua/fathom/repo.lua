@@ -179,10 +179,13 @@ end
 ---The last `limit` commits reachable from HEAD, newest first.
 ---@param root string
 ---@param limit integer
+---@param revisions string[]|nil more arguments for git log, e.g. a range; default HEAD
 ---@return fathom.RepoCommit[]
-function M.commits_list(root, limit)
+function M.commits_list(root, limit, revisions)
   local format = table.concat({ "%H", "%h", "%an", "%cr", "%s" }, "%x1f")
-  local lines = git_lines(root, { "log", "--format=" .. format, "-n", tostring(limit) })
+  local args = { "log", "--format=" .. format, "-n", tostring(limit) }
+  vim.list_extend(args, revisions or {})
+  local lines = git_lines(root, args)
   if not lines then
     return {}
   end

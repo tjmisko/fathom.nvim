@@ -85,6 +85,10 @@ it in the background (or on demand: |:Fathom-pull|, `R` in the overview).
 A pull request never opened before waits for `git fetch`, and at most
 `pr.first_open_wait_ms` for gh to name its branches.
 
+A pull request that is already merged opens with a list of commits to compare
+it against: where it began, for the whole pull request, then its own commits,
+to see only what came after one. `<CR>` picks, `q` opens nothing.
+
 The review is the tab with the two diff panes and the file panel. `:q` or
 `:wq` in its last window, `:qa` or `:wqa` anywhere in it, and `<leader>vq`
 lead to the finish screen (|fathom-finish|). In other windows, a fugitive

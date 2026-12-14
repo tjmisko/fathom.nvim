@@ -424,6 +424,34 @@ T["unpushed"]["should keep old-side lines and replies, which the unpushed commit
   eq(plan.body_count, 0)
 end
 
+T["unpushed"]["should place old-side lines on the PR's old side when the review compares against another commit"] = function()
+  local r = pr_review()
+  local left = function(line)
+    return { path = "a.lua", side = "LEFT", line = line }
+  end
+  review.review_draft_add(r, { body = "kept", anchor = left(2) })
+  review.review_draft_add(r, { body = "gone", anchor = left(1) })
+  review.review_draft_add(r, { body = "new side", anchor = { path = "a.lua", side = "RIGHT", line = 1 } })
+  -- From the commit compared against back to where the PR began: line 1 was
+  -- not there yet.
+  local base_diff = table.concat({
+    "diff --git a/a.lua b/a.lua",
+    "--- a/a.lua",
+    "+++ b/a.lua",
+    "@@ -1,3 +1,2 @@",
+    "-added",
+    " l1",
+    " l2",
+    "",
+  }, "\n")
+  local plan = review.review_base_plan(r, base_diff, "P")
+  eq(plan.body_count, 1)
+  eq({ plan.by_id.d1.kind, plan.by_id.d1.anchor.line }, { "carried", 1 })
+  eq(plan.by_id.d2.kind, "body")
+  eq({ plan.by_id.d3.kind, plan.by_id.d3.anchor.line }, { "carried", 1 })
+  eq(r.drafts[1].anchor.line, 2)
+end
+
 T["unpushed"]["should not change the review's drafts or commit"] = function()
   local r = pr_review()
   review.review_draft_add(r, { body = "on l3", anchor = line_anchor(5) })

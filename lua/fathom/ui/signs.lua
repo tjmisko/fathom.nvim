@@ -144,10 +144,11 @@ end
 ---without an anchor or a reply is skipped. Sorted by path, then line.
 ---@param snapshot table|nil the PR's cache
 ---@param drafts fathom.Draft[]|nil
----@param opts { commit: string|nil }|nil commit: the review's, for outdated drafts
+---@param opts { commit: string|nil, old_side_other: boolean|nil }|nil commit: the review's, for outdated drafts; old_side_other: the old side is not GitHub's, so its threads' old-side lines mean nothing here and they show as file threads
 ---@return fathom.ThreadItem[]
 function M.items_build(snapshot, drafts, opts)
   local commit = opts and opts.commit or nil
+  local old_side_other = opts ~= nil and opts.old_side_other == true
   local items = {}
   local threads_by_id = {}
   local threads = type(snapshot) == "table" and type(snapshot.threads) == "table" and snapshot.threads or {}
@@ -161,6 +162,9 @@ function M.items_build(snapshot, drafts, opts)
       end
       if #comments > 0 then
         local where = M.thread_location(thread)
+        if old_side_other and where.side == "LEFT" then
+          where = { side = "LEFT" }
+        end
         ---@type fathom.ThreadItem
         local item = {
           kind = "thread",
@@ -484,7 +488,11 @@ function M.session_items(session)
   local review = drafts.review_load(target)
   local snapshot = drafts.session_is_pr(session) and session.snapshot or nil
   local viewer = type(snapshot) == "table" and snapshot.viewer or nil
-  return M.items_build(snapshot, review and review.drafts or {}, { commit = review and review.commit or nil }), viewer
+  local opts = {
+    commit = review and review.commit or nil,
+    old_side_other = snapshot ~= nil and session.base_shown ~= session.base_pr,
+  }
+  return M.items_build(snapshot, review and review.drafts or {}, opts), viewer
 end
 
 ---What a draft says next to its author in the open review.

@@ -481,6 +481,37 @@ function M.review_unpushed_plan(review, diff, pr_head)
   return plan
 end
 
+---Where each draft goes when the review compares against another commit than
+---GitHub does (a merged PR, read since one of its commits): old-side lines
+---are carried to GitHub's old side with `git diff base_shown base_pr`, or go
+---into the review body when the PR's diff does not have them. The other drafts
+---go where `unpushed` puts them, else where they are. Does not change the
+---review.
+---@param review fathom.Review
+---@param base_diff string|fathom.DiffFile[] `git diff base_shown base_pr` text or its parse
+---@param commit string the commit submitted against
+---@param unpushed fathom.UnpushedPlan|nil
+---@return fathom.UnpushedPlan
+function M.review_base_plan(review, base_diff, commit, unpushed)
+  local base_files = type(base_diff) == "table" and base_diff or anchor.diff_parse(base_diff)
+  ---@type fathom.UnpushedPlan
+  local plan = { commit = commit, placements = {}, by_id = {}, body_count = 0 }
+  for _, draft in ipairs(review.drafts) do
+    local placement = unpushed and unpushed.by_id[draft.id] or { id = draft.id, kind = "carried", anchor = draft.anchor }
+    local placed = placement.anchor
+    if placement.kind == "carried" and placed and placed.side == "LEFT" and anchor.anchor_is_line(placed) then
+      local carried, reason = anchor.anchor_carry({}, placed, commit, base_files)
+      placement = { id = draft.id, kind = carried and "carried" or "body", anchor = carried, reason = reason }
+    end
+    if placement.kind == "body" then
+      plan.body_count = plan.body_count + 1
+    end
+    table.insert(plan.placements, placement)
+    plan.by_id[draft.id] = placement
+  end
+  return plan
+end
+
 -- GitHub's review events, by decision.
 M.EVENTS = { comment = "COMMENT", changes = "REQUEST_CHANGES", approve = "APPROVE" }
 

@@ -1529,6 +1529,147 @@ T["finish"]["should treat closing the review tab another way as a pause"] = func
   eq(saved.drafts[1].body, "kept")
 end
 
+T["merged"] = MiniTest.new_set()
+
+-- Merge PR 7 on origin, after a second commit that puts a line on top of
+-- a.txt: base one/x/y, first commit two/x/y, second zero/two/x/y. Returns
+-- the commits. With `fetched`, the clone has main as it is after the merge.
+local function pr_merge(fetched)
+  local seed = T_DIR .. "/seed"
+  local oid = function(rev)
+    return vim.trim(E.git(seed, "rev-parse", rev))
+  end
+  local oids = { base = oid("main"), first = oid("feature") }
+  vim.fn.writefile({ "zero", "two", "x", "y" }, seed .. "/a.txt")
+  E.git(seed, "commit", "-q", "-am", "second")
+  oids.head = oid("HEAD")
+  E.git(seed, "push", "-q", origin, "feature")
+  E.git(origin, "update-ref", "refs/pull/7/head", "refs/heads/feature")
+  E.git(repo, "fetch", "-q", "origin")
+  E.git(agent, "merge", "-q", "--ff-only", "origin/feature")
+  E.git(seed, "checkout", "-q", "main")
+  E.git(seed, "merge", "-q", "--no-ff", "-m", "Merge pull request #7", "feature")
+  E.git(seed, "push", "-q", origin, "main")
+  if fetched then
+    E.git(repo, "fetch", "-q", "origin")
+  end
+  return oids
+end
+
+local PICKING = [[vim.api.nvim_win_get_config(0).relative ~= "" and vim.api.nvim_get_current_line():find("whole PR", 1, true) ~= nil]]
+
+local function old_side()
+  return child.lua_get([[(function()
+    local buf = require("codediff.ui.lifecycle").get_buffers(require("fathom.pr").session.tab)
+    return vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  end)()]])
+end
+
+T["merged"]["should say the pr is merged and show all of it when the whole pr is picked"] = function()
+  local oids = pr_merge(true)
+  start()
+  child.cmd("Fathom 7")
+  E.wait_for(PICKING, "the base picker", 15000)
+  local title = child.lua_get([[vim.api.nvim_win_get_config(0).title[1][1] ]])
+  expect_match(title, "#7 is already merged into main", true)
+  local lines = child.api.nvim_buf_get_lines(0, 0, -1, false)
+  eq(#lines, 2)
+  expect_match(lines[1], oids.base:sub(1, 7), true)
+  expect_match(lines[2], "feature", true)
+  child.type_keys("<CR>")
+  E.wait_for(IN_REVIEW, "a review session", 15000)
+  E.wait_ready("a.txt")
+  eq(old_side(), { "one", "x", "y" })
+end
+
+T["merged"]["should show only what came after the commit picked, and place drafts on GitHub's diff"] = function()
+  local oids = pr_merge(true)
+  start()
+  child.cmd("Fathom 7")
+  E.wait_for(PICKING, "the base picker", 15000)
+  child.type_keys("j", "<CR>")
+  E.wait_for(IN_REVIEW, "a review session", 15000)
+  E.wait_ready("a.txt")
+  eq(old_side(), { "two", "x", "y" })
+  eq(child.lua_get([[require("fathom.pr").session.base_shown]]), oids.first)
+  child.lua([[
+    local drafts = require("fathom.drafts")
+    drafts.draft_add({ path = "a.txt", line = 1, side = "LEFT", type = "note", body = "only in the first commit" })
+    drafts.draft_add({ path = "a.txt", line = 2, side = "LEFT", type = "note", body = "since the base" })
+  ]])
+  finish_screen()
+  child.type_keys("<CR>")
+  E.wait_for(NO_SESSION, "the submit", 10000)
+  -- "two" is not on the PR's old side; "x" is, on the same line.
+  expect_match(log_read("create.log"), "since the base", true)
+  expect_no_match(log_read("create.log"), "only in the first commit", true)
+  expect_match(log_read("submit.log"), "only in the first commit", true)
+end
+
+T["merged"]["should open nothing when the picker is closed"] = function()
+  pr_merge(true)
+  start()
+  child.cmd("Fathom 7")
+  E.wait_for(PICKING, "the base picker", 15000)
+  child.type_keys("q")
+  E.wait_for([[vim.api.nvim_win_get_config(0).relative == ""]], "the picker to close")
+  vim.uv.sleep(200)
+  eq(child.lua_get(NO_SESSION), true)
+  eq(#child.api.nvim_list_tabpages(), 1)
+  eq(vim.fn.isdirectory(state_dir()), 0)
+end
+
+T["merged"]["should carry old-side drafts when the review is opened again against another commit"] = function()
+  local oids = pr_merge(true)
+  start()
+  child.cmd("Fathom 7")
+  E.wait_for(PICKING, "the base picker", 15000)
+  child.type_keys("<CR>")
+  E.wait_for(IN_REVIEW, "a review session", 15000)
+  E.wait_ready("a.txt")
+  child.lua([[
+    local drafts = require("fathom.drafts")
+    drafts.draft_add({ path = "a.txt", line = 1, side = "LEFT", type = "note", body = "on one" })
+    drafts.draft_add({ path = "a.txt", line = 3, side = "LEFT", type = "note", body = "on y" })
+  ]])
+  finish_screen()
+  child.type_keys("q")
+  E.wait_for(NO_SESSION, "the pause")
+  child.cmd("Fathom 7")
+  E.wait_for(PICKING, "the base picker again", 15000)
+  child.type_keys("j", "<CR>")
+  E.wait_for(IN_REVIEW, "a review session", 15000)
+  local saved = child.lua_get([[require("fathom.core.review").review_load_pr(...)]], { slug(), 7 })
+  eq(saved.base, oids.first)
+  eq({ saved.drafts[1].outdated, saved.drafts[2].outdated }, { true, nil })
+  expect_match(notes(), "#7 is compared against " .. oids.first:sub(1, 7) .. " now: 1 outdated", true)
+
+  -- The next open starts on the commit picked last.
+  finish_screen()
+  child.type_keys("q")
+  E.wait_for(NO_SESSION, "the pause")
+  child.cmd("Fathom 7")
+  E.wait_for([[vim.api.nvim_win_get_config(0).relative ~= "" and vim.api.nvim_get_current_line():find("since", 1, true) == 1]], "the picker on the last choice", 15000)
+end
+
+T["merged"]["should keep the diff and say so when the pr is merged during the review"] = function()
+  start()
+  open_review()
+  local shown = child.lua_get([[require("fathom.pr").session.base_shown]])
+  pr_merge(true)
+  child.lua([[
+    local pr = require("fathom.pr")
+    local snapshot = vim.deepcopy(pr.session.snapshot or {})
+    snapshot.state, snapshot.base, snapshot.title, snapshot.body = "MERGED", "main", "Feature", ""
+    pr._refresh_apply(pr.session, { done = true, snapshot = snapshot })
+  ]])
+  expect_match(notes(), "#7 is already merged into main", true)
+  child.cmd("Fathom view reset")
+  E.wait_for(REOPENED, "the reopened diff", 15000)
+  eq(child.lua_get([[require("fathom.pr").session.base_shown]]), shown)
+  eq(old_side(), { "one", "x", "y" })
+end
+
 T["forward"] = MiniTest.new_set()
 
 -- Push a commit to the PR on origin: a.txt goes from two/x/y to TWO/inserted/x/y,

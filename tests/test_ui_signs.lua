@@ -386,4 +386,18 @@ T["pad"]["should draw the padding on the shorter pane and clear it on the next p
   vim.api.nvim_buf_delete(right, { force = true })
 end
 
+T["items_build"]["should show old-side threads on their file when the old side is not GitHub's"] = function()
+  local snapshot = {
+    threads = {
+      { id = "T1", path = "a.lua", side = "LEFT", line = 4, comments = { { body = "old" } } },
+      { id = "T2", path = "a.lua", side = "RIGHT", line = 4, comments = { { body = "new" } } },
+    },
+  }
+  local by_id = {}
+  for _, item in ipairs(signs.items_build(snapshot, {}, { old_side_other = true })) do
+    by_id[item.thread.id] = { item.side, item.line, item.file }
+  end
+  eq(by_id, { T1 = { "LEFT", 1, true }, T2 = { "RIGHT", 4, false } })
+end
+
 return T

@@ -1,7 +1,7 @@
 -- ui/picker.lua: the rows the pickers show, the revisions a range of
 -- commits diffs, and the branch picker's keys.
 local H = dofile("tests/helpers.lua")
-local eq = H.eq
+local eq, expect_match = H.eq, H.expect_match
 
 local picker = require("fathom.ui.picker")
 local repo = require("fathom.repo")
@@ -117,6 +117,56 @@ T["branch_pick"]["should open nothing when the only branch is excluded"] = funct
   repo.branches_list = saved
   eq(called, false)
   eq(messages, { "No branches available to use as a base" })
+  eq(vim.api.nvim_win_get_config(0).relative, "")
+end
+
+T["base_pick"] = MiniTest.new_set()
+
+local WHOLE = { hash = "aaa", hash_short = "aaa", subject = "before", author = "A", date = "2 days ago" }
+local COMMITS = {
+  { hash = "ccc", hash_short = "ccc", subject = "second", author = "B", date = "1 day ago" },
+  { hash = "bbb", hash_short = "bbb", subject = "first", author = "B", date = "2 days ago" },
+}
+
+local function base_pick(opts, keys)
+  local answers = {}
+  picker.base_pick(vim.tbl_extend("keep", opts, { title = "Compare", commits = COMMITS }), function(commit)
+    table.insert(answers, commit or "none")
+  end)
+  local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+  vim.api.nvim_feedkeys(vim.keycode(keys), "x", false)
+  vim.wait(1000, function()
+    return #answers > 0
+  end, 10)
+  return answers, lines
+end
+
+T["base_pick"]["should offer the whole PR first and then its commits"] = function()
+  local answers, lines = base_pick({ whole = WHOLE }, "<CR>")
+  eq(answers, { "aaa" })
+  expect_match(lines[1], "whole PR  aaa before (A, 2 days ago)", true)
+  expect_match(lines[2], "since     ccc second", true)
+  eq(#lines, 3)
+end
+
+T["base_pick"]["should hand over the commit under the cursor"] = function()
+  eq(base_pick({ whole = WHOLE }, "jj<CR>"), { "bbb" })
+end
+
+T["base_pick"]["should start on the preferred commit"] = function()
+  eq(base_pick({ whole = WHOLE, preferred = "ccc" }, "<CR>"), { "ccc" })
+end
+
+T["base_pick"]["should list only commits when where the PR began is unknown"] = function()
+  local answers, lines = base_pick({}, "<CR>")
+  eq(answers, { "ccc" })
+  eq(#lines, 2)
+end
+
+T["base_pick"]["should answer nil once however it is closed without a choice"] = function()
+  eq(base_pick({ whole = WHOLE }, "q"), { "none" })
+  eq(base_pick({ whole = WHOLE }, "<Esc>"), { "none" })
+  eq(base_pick({ whole = WHOLE }, ":q<CR>"), { "none" })
   eq(vim.api.nvim_win_get_config(0).relative, "")
 end
 

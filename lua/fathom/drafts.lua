@@ -61,7 +61,7 @@ function M.target_of(session)
     repo = session.repo.slug,
     pr = session.number,
     commit = session.pr_oid,
-    base = session.base,
+    base = session.base_shown or session.base,
     head = session.head,
   }
 end

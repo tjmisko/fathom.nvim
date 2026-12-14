@@ -1,5 +1,6 @@
--- The pickers of local reviews: a branch (:Fathom branch) and a range of
--- commits (:Fathom commits). Floats of fathom's own, so their keys are plain
+-- The pickers of local reviews, a branch (:Fathom branch) and a range of
+-- commits (:Fathom commits), and the one a merged PR opens with, the commit
+-- to compare against. Floats of fathom's own, so their keys are plain
 -- ones: <CR> picks, q and <Esc> cancel.
 local M = {}
 
@@ -256,6 +257,73 @@ function M.commits_pick(on_pick)
     end
     list.close()
     on_pick(M.commit_range_revisions(commits, row_first, row_last))
+  end)
+  list_map(list, { "q", "<Esc>" }, list.close)
+end
+
+-- Base commits ---------------------------------------------------------------------------
+
+---@param commit fathom.RepoCommit
+---@param whole boolean the commit the whole PR starts from
+---@return fathom.PickerRow
+function M.base_row(commit, whole)
+  local label = whole and "whole PR" or "since"
+  local meta = "(" .. commit.author .. ", " .. commit.date .. ")"
+  label = label .. string.rep(" ", #"whole PR" - #label)
+  local text = table.concat({ label, " " .. commit.hash_short, commit.subject, meta }, " ")
+  local hash_start = #label + 2
+  return {
+    text = text,
+    spans = {
+      { 0, #label, whole and "FathomPickerSelected" or "FathomPickerMeta" },
+      { hash_start, hash_start + #commit.hash_short, "FathomPickerHash" },
+      { #text - #meta, #text, "FathomPickerMeta" },
+    },
+  }
+end
+
+---@class fathom.BasePickOpts
+---@field title string
+---@field whole fathom.RepoCommit|nil where the PR began; listed first when known
+---@field commits fathom.RepoCommit[] the PR's commits, newest first
+---@field preferred string|nil the commit the cursor starts on
+
+---Pick the commit to compare a PR against. `on_pick` runs once, with the
+---commit's hash, or nil when the picker is closed without a choice.
+---@param opts fathom.BasePickOpts
+---@param on_pick fun(commit: string|nil)
+function M.base_pick(opts, on_pick)
+  local commits = vim.list_extend({ opts.whole }, opts.commits)
+  if #commits == 0 then
+    on_pick(nil)
+    return
+  end
+  local list = list_open(opts.title, "<CR> show the changes after this commit | q quit", #commits)
+  local rows, row_start = {}, 1
+  for index, commit in ipairs(commits) do
+    rows[index] = M.base_row(commit, opts.whole ~= nil and index == 1)
+    if commit.hash == opts.preferred then
+      row_start = index
+    end
+  end
+  list_paint(list, rows)
+  vim.api.nvim_win_set_cursor(list.win, { row_start, 0 })
+
+  local picked = nil
+  -- However the window closes, so whoever asked always hears back.
+  vim.api.nvim_create_autocmd("WinClosed", {
+    pattern = tostring(list.win),
+    once = true,
+    callback = function()
+      vim.schedule(function()
+        on_pick(picked)
+      end)
+    end,
+  })
+  list_map(list, { "<CR>" }, function()
+    local commit = commits[list_row(list)]
+    picked = commit and commit.hash or nil
+    list.close()
   end)
   list_map(list, { "q", "<Esc>" }, list.close)
 end

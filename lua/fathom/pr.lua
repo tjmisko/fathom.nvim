@@ -10,6 +10,7 @@ local M = {}
 local config = require("fathom.config")
 local focus = require("fathom.focus")
 local git = require("fathom.git")
+local pr_base = require("fathom.pr_base")
 local github = require("fathom.github")
 local cache = require("fathom.core.cache")
 
@@ -41,7 +42,9 @@ end
 ---@field tab integer
 ---@field prompt_buf integer|nil the file buffer :Fathom was called from; an agent prompt when detected
 ---@field quit_after boolean :Fathom ran from the command line
----@field base string the ref the review compares against, e.g. origin/main
+---@field base string the branch the PR merges into, e.g. origin/main
+---@field base_shown string|nil the commit the diff's old side starts from; nil follows `base`
+---@field base_pr string|nil the commit the whole PR starts from, as GitHub's diff does; differs from base_shown when a merged PR is compared against one of its commits
 ---@field windows integer[]|nil the review windows last seen, see review_windows
 ---@field snapshot fathom.Cache|nil the PR as last read from GitHub; nil until a cache or refresh has it
 ---@field pr_oid string the PR head commit the review opened on
@@ -58,6 +61,7 @@ end
 ---@field pull_report boolean|nil :Fathom pull is waiting to say how the running pull ends
 ---@field refreshed_at integer|nil when a pull last landed in this session
 ---@field comment_posts table[]|nil PR comments posted from the overview this session (ui/overview.lua)
+---@field merged_said boolean|nil the user knows the PR is merged
 ---@field view_reopening boolean|nil reset_view is opening the review's new tab; it is current but not yet `tab`
 
 ---@type FathomPrSession|nil
@@ -1190,6 +1194,49 @@ function M._names_first_open(repo, number, refresh)
   return names_guess(repo, number, fetch_names.base)
 end
 
+-- How many commits the picker of a merged PR lists; fewer when nothing says
+-- where the PR began, since older ones are then not the PR's.
+local BASE_COMMITS_LIMIT = 200
+local BASE_COMMITS_LIMIT_GUESS = 50
+
+---The commit a review's old side starts from, and the one the whole PR does.
+---They differ only for a merged PR, where a picker over its commits asks; its
+---choice is nil when the picker was closed. In a coroutine.
+---@param repo FathomPrRepo
+---@param number integer
+---@param base_ref string
+---@param pr_oid string
+---@param snapshot fathom.Cache|nil
+---@return string|nil base_shown
+---@return string|nil base_whole
+---@return boolean merged
+local function base_choose(repo, number, base_ref, pr_oid, snapshot)
+  local base_oid = snapshot and snapshot.base_oid or nil
+  local whole, contained = await(pr_base.find, repo.root, base_ref, pr_oid, base_oid)
+  if not contained and not (snapshot and snapshot.state == "MERGED") then
+    return whole, whole, false
+  end
+  local repository = require("fathom.repo")
+  local revisions = { "--first-parent", whole and (whole .. ".." .. pr_oid) or pr_oid }
+  local limit = whole and BASE_COMMITS_LIMIT or BASE_COMMITS_LIMIT_GUESS
+  local commits = vim.tbl_filter(function(commit)
+    return commit.hash ~= pr_oid
+  end, repository.commits_list(repo.root, limit, revisions))
+  local title = string.format("#%d is already merged into %s: compare against", number, (base_ref:gsub("^[^/]+/", "")))
+  if not whole and #commits == 0 then
+    fail(string.format("#%d is already merged, and nothing here shows where it began", number))
+  end
+  local review = require("fathom.core.review").review_load_pr(repo.slug, number)
+  progress.stop()
+  local picked = await(require("fathom.ui.picker").base_pick, {
+    title = title,
+    whole = whole and repository.commits_list(repo.root, 1, { whole })[1] or nil,
+    commits = commits,
+    preferred = review and review.base or nil,
+  })
+  return picked, whole or picked, true
+end
+
 ---A review saved on another commit than the one it opens on (the worktree
 ---got commits, or was reset, since): carry its drafts to that commit as
 ---:Fathom forward would, marking what cannot be carried outdated. Left alone
@@ -1198,12 +1245,31 @@ end
 ---@param number integer
 ---@param worktree string
 ---@param commit string the commit the review opens on
+---@param base string|nil the commit its old side starts from; old-side drafts made against another are carried to it
+---@param base_whole string|nil the commit the whole PR starts from, which a review that recorded no commit was made against
 ---@return string|nil message when drafts became outdated or the review could not be saved
-function M._review_carry_to_head(slug, number, worktree, commit)
+function M._review_carry_to_head(slug, number, worktree, commit, base, base_whole)
   local core_review = require("fathom.core.review")
   local review = core_review.review_load_pr(slug, number)
-  if not review or review.commit == commit or review.submission then
+  if not review or review.submission then
     return nil
+  end
+  local base_old = pr_base.is_commit(review.base) and review.base or base_whole
+  local base_moved = base ~= nil and base_old ~= nil and base_old ~= base
+  if review.commit == commit and not base_moved then
+    return nil
+  end
+  local head_moved = review.commit ~= commit
+  local base_diff = nil
+  if base_moved then
+    local base_err, text = await(git.diff_text, worktree, base_old, base, nil)
+    base_diff = text
+    for _, draft in ipairs(base_err and review.drafts or {}) do
+      -- The old base is gone: nothing says where its lines went.
+      if draft.anchor and draft.anchor.line and draft.anchor.side == "LEFT" then
+        draft.outdated = true
+      end
+    end
   end
   local diff_err, diff = await(git.diff_text, worktree, review.commit, commit, nil)
   local result
@@ -1218,10 +1284,13 @@ function M._review_carry_to_head(slug, number, worktree, commit)
     end
     review.commit = commit
   else
-    result = core_review.review_carry(review, commit, diff)
+    result = core_review.review_carry(review, commit, diff, nil, { base_diff = base_diff })
   end
   if not result then
     return nil
+  end
+  if base then
+    review.base = base
   end
   local ok, save_err = core_review.review_save(review)
   if not ok then
@@ -1229,6 +1298,14 @@ function M._review_carry_to_head(slug, number, worktree, commit)
   end
   if #result.outdated == 0 then
     return nil
+  end
+  if base_moved and not head_moved then
+    return string.format(
+      "#%d is compared against %s now: %d outdated (fix them on the finish screen before GitHub)",
+      number,
+      base:sub(1, 7),
+      #result.outdated
+    )
   end
   return string.format(
     "#%d's review moved to %s, the worktree's commit: %d outdated (fix them on the finish screen before GitHub)",
@@ -1276,6 +1353,12 @@ local function open_pr(repo, number, opts)
     fetch = M._fetch_behind_start(repo, number, names)
   end
   ---@cast names FathomPrNames
+
+  local base_ref = remote .. "/" .. names.base
+  local base_shown, base_whole, merged = base_choose(repo, number, base_ref, pr_oid, refresh.snapshot or cached)
+  if merged and not base_shown then
+    return false
+  end
 
   local worktree, head = worktree_ensure(repo, number, names)
   if vim.fn.isdirectory(worktree) == 0 then
@@ -1325,7 +1408,7 @@ local function open_pr(repo, number, opts)
 
   vim.fn.mkdir(state, "p")
   vim.fn.writefile({ worktree }, state .. "/worktree")
-  local carry_message = M._review_carry_to_head(repo.slug, number, worktree, pr_oid)
+  local carry_message = M._review_carry_to_head(repo.slug, number, worktree, pr_oid, base_shown, base_whole)
   if carry_message then
     notify(carry_message, vim.log.levels.WARN)
   end
@@ -1335,7 +1418,7 @@ local function open_pr(repo, number, opts)
   focus.set(focus.parse_body(snapshot and snapshot.body or ""))
   require("fathom.reviewed").reset()
 
-  local tab = open_review_tab(worktree, head, remote .. "/" .. names.base)
+  local tab = open_review_tab(worktree, head, base_shown or base_ref)
   if not tab then
     reset_review_state()
     fail("The review of #" .. number .. " did not open")
@@ -1353,7 +1436,10 @@ local function open_pr(repo, number, opts)
     tab = tab,
     prompt_buf = opts.prompt_buf,
     quit_after = opts.quit_after,
-    base = remote .. "/" .. names.base,
+    base = base_ref,
+    base_shown = base_shown,
+    base_pr = base_whole,
+    merged_said = merged,
     snapshot = snapshot,
     pr_oid = pr_oid,
     worktree_commits_own = worktree_commits_own,
@@ -1479,6 +1565,10 @@ function M._refresh_apply(session, refresh)
     -- :Fathom view reset).
     focus.set(focus.parse_body(snapshot.body))
   end
+  if snapshot.state == "MERGED" and not session.merged_said then
+    session.merged_said = true
+    notify(string.format("#%d is already merged into %s", session.number, snapshot.base))
+  end
   local repo = session.repo
   M._head_fetch_apply(session, snapshot)
   M._head_oid_apply(session, snapshot)
@@ -1488,6 +1578,7 @@ function M._refresh_apply(session, refresh)
   end
   notify(string.format("#%d merges into %s; showing the diff against it", session.number, snapshot.base))
   session.base = base
+  session.base_shown, session.base_pr = nil, nil
   local refspec = string.format("+refs/heads/%s:refs/remotes/%s/%s", snapshot.base, repo.remote, snapshot.base)
   git.fetch(repo.root, repo.remote, { refspec }, { timeout = M.FETCH_TIMEOUT_MS }, function(err)
     if M.session ~= session then
@@ -1497,7 +1588,13 @@ function M._refresh_apply(session, refresh)
       notify("Could not fetch " .. snapshot.base .. ": " .. err, vim.log.levels.WARN)
       return
     end
-    M.reset_view()
+    pr_base.find(session.worktree, base, session.pr_oid, snapshot.base_oid, function(commit)
+      if M.session ~= session then
+        return
+      end
+      session.base_shown, session.base_pr = commit, commit
+      M.reset_view()
+    end)
   end)
 end
 
@@ -1872,10 +1969,16 @@ function M.forward(arg)
       fail("Could not read the new commits: " .. diff_err)
     end
     local base_diff = nil
-    local _, base_old = await(git.git_run, worktree, { "merge-base", session.base, pinned }, nil)
-    local _, base_new = await(git.git_run, worktree, { "merge-base", session.base, new }, nil)
-    base_old, base_new = vim.trim(base_old or ""), vim.trim(base_new or "")
-    if base_old ~= "" and base_new ~= "" and base_old ~= base_new then
+    local snapshot = session.snapshot
+    local base_whole = await(pr_base.find, worktree, session.base, new, snapshot and snapshot.base_oid or nil)
+    -- A commit picked to compare against stays, while the new head has it.
+    local base_new = base_whole
+    if session.base_shown ~= session.base_pr then
+      local gone = await(git.git_run, worktree, { "merge-base", "--is-ancestor", session.base_shown, new }, nil)
+      base_new = gone and base_whole or session.base_shown
+    end
+    local base_old = saved and pr_base.is_commit(saved.base) and saved.base or session.base_shown
+    if base_old and base_new and base_old ~= base_new then
       local base_err, text = await(git.diff_text, worktree, base_old, base_new, nil)
       if base_err then
         fail("Could not read how the base moved: " .. base_err)
@@ -1884,7 +1987,7 @@ function M.forward(arg)
     end
 
     local review = saved
-      or core_review.review_new({ repo = repo.slug, pr = number, commit = pinned, base = session.base, head = session.head })
+      or core_review.review_new({ repo = repo.slug, pr = number, commit = pinned, base = base_new or session.base, head = session.head })
     if not review then
       fail("Could not start a review for #" .. number)
     end
@@ -1899,12 +2002,14 @@ function M.forward(arg)
       must({ "git", "-C", worktree, "merge", "--ff-only", "--quiet", new })
     end
     if saved then
+      review.base = base_new or review.base
       local ok, save_err = core_review.review_save(review)
       if not ok then
         notify("Could not save the review: " .. tostring(save_err), vim.log.levels.WARN)
       end
     end
     session.pr_oid = new
+    session.base_shown, session.base_pr = base_new, base_whole
     session.pr_oid_remote = nil
     session.pr_moved = nil
     session.worktree_commits_own = false
@@ -2124,7 +2229,7 @@ function M.reset_view()
   session.view_reopening = true
   spawn(function()
     local old_tab = session.tab
-    local ok, tab = pcall(open_review_tab, session.worktree, session.head, session.base)
+    local ok, tab = pcall(open_review_tab, session.worktree, session.head, session.base_shown or session.base)
     resetting = false
     session.view_reopening = nil
     if not ok then
