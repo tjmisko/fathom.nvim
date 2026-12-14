@@ -35,6 +35,10 @@ T["key_label"]["should take the angle brackets off when the key is a named key"]
   eq(help.key_label("<Space>"), "Space")
 end
 
+T["key_label"]["should write a sequence as it is when every key in it is named"] = function()
+  eq(help.key_label("<Space><Space>"), "<Space><Space>")
+end
+
 T["key_label"]["should write Ctrl- for C- when the key is a control key"] = function()
   eq(help.key_label("<C-s>"), "Ctrl-s")
   eq(help.key_label("<C-Down>"), "Ctrl-Down")

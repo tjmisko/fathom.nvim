@@ -13,7 +13,7 @@ local help_open = nil
 ---@param key string
 ---@return string
 function M.key_label(key)
-  local inner = key:match("^<(.+)>$")
+  local inner = key:match("^<([^<>]+)>$")
   if not inner then
     return key
   end
