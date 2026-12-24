@@ -104,17 +104,18 @@ function M.canvas_new()
   return canvas
 end
 
----Highlight code snippets with treesitter, when the language has a parser
----and a highlights query; plain otherwise.
----@param buf integer
----@param snippet fathom.CanvasSnippet
-local function snippet_paint(buf, snippet)
-  local source = table.concat(snippet.code, "\n")
-  local ok, parser = pcall(vim.treesitter.get_string_parser, source, snippet.lang)
+---Call `fn` for every highlight treesitter gives one line of `code`; none
+---when the language has no parser or no highlights query.
+---@param code string[]
+---@param lang string
+---@param fn fun(row: integer, col_start: integer, col_end: integer, group: string) 0-based
+local function code_highlights(code, lang, fn)
+  local source = table.concat(code, "\n")
+  local ok, parser = pcall(vim.treesitter.get_string_parser, source, lang)
   if not ok or not parser then
     return
   end
-  local query_ok, query = pcall(vim.treesitter.query.get, snippet.lang, "highlights")
+  local query_ok, query = pcall(vim.treesitter.query.get, lang, "highlights")
   if not query_ok or not query then
     return
   end
@@ -124,15 +125,57 @@ local function snippet_paint(buf, snippet)
   end
   for id, node in query:iter_captures(trees[1]:root(), source) do
     local start_row, start_col, end_row, end_col = node:range()
-    local row = snippet.rows[start_row + 1]
-    if start_row == end_row and row and row.col + start_col < row.limit then
-      pcall(vim.api.nvim_buf_set_extmark, buf, ns, row.row, row.col + start_col, {
-        end_col = math.min(row.col + end_col, row.limit),
-        hl_group = "@" .. query.captures[id] .. "." .. snippet.lang,
+    if start_row == end_row then
+      fn(start_row, start_col, end_col, "@" .. query.captures[id] .. "." .. lang)
+    end
+  end
+end
+
+---@param buf integer
+---@param snippet fathom.CanvasSnippet
+local function snippet_paint(buf, snippet)
+  code_highlights(snippet.code, snippet.lang, function(code_row, col_start, col_end, group)
+    local row = snippet.rows[code_row + 1]
+    if row and row.col + col_start < row.limit then
+      pcall(vim.api.nvim_buf_set_extmark, buf, ns, row.row, row.col + col_start, {
+        end_col = math.min(row.col + col_end, row.limit),
+        hl_group = group,
         priority = 110,
       })
     end
+  end)
+end
+
+---Code as { text, group } chunks per line, for virtual lines.
+---@param code string[]
+---@param lang string|nil
+---@return ({ [1]: string, [2]: string|nil })[][]
+function M.code_chunks(code, lang)
+  -- The group of every byte; a later capture is the more specific one.
+  local groups = {}
+  for row = 1, #code do
+    groups[row] = {}
   end
+  if lang then
+    code_highlights(code, lang, function(row, col_start, col_end, group)
+      for col = col_start + 1, groups[row + 1] and col_end or 0 do
+        groups[row + 1][col] = group
+      end
+    end)
+  end
+  local out = {}
+  for row, text in ipairs(code) do
+    local chunks = {}
+    local start = 1
+    for col = 1, #text do
+      if col == #text or groups[row][col + 1] ~= groups[row][col] then
+        table.insert(chunks, { text:sub(start, col), groups[row][col] })
+        start = col + 1
+      end
+    end
+    out[row] = chunks
+  end
+  return out
 end
 
 ---Replace a buffer's text and highlights with a canvas.
@@ -228,6 +271,7 @@ end
 ---@field footer ({ [1]: string, [2]: string })[]|nil chunks for the list's bottom border
 ---@field width integer widest the box gets; it shrinks to fit the editor
 ---@field list_height_max integer|nil tallest the list gets; nil fills the editor
+---@field list_height_min integer|nil shortest the list gets where the editor has room; 3 when nil
 ---@field placement "center"|"top"|nil center (default) or from the top row
 ---@field on_resize fun()|nil after VimResized; redraw here
 ---@field on_close fun()|nil once, when the box closes for any reason
@@ -264,7 +308,7 @@ function M.layout(opts, header_height, list_height)
   if opts.list_height_max then
     list_max = math.min(list_max, opts.list_height_max)
   end
-  list_height = math.max(3, math.min(list_height, list_max))
+  list_height = math.max(3, math.min(math.max(list_height, opts.list_height_min or 3), list_max))
   -- top border, header, rule, list, bottom border
   local total = header_height + 1 + list_height + 2
   local row = 0
