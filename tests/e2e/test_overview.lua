@@ -146,20 +146,14 @@ local function overview_open()
   E.wait_for(IN_OVERVIEW, "the overview")
 end
 
+local FINISH_TEXT = E.FINISH_TEXT
+
 local function finish_text()
-  return child.lua_get([[(function()
-    local screen = require("fathom.ui.finish")._current()
-    if not screen then return "" end
-    return table.concat(vim.api.nvim_buf_get_lines(screen.frame.list_buf, 0, -1, false), "\n")
-  end)()]])
+  return child.lua_get(FINISH_TEXT)
 end
 
 local function finish_wait(text, what)
-  E.wait_for(string.format([[(function()
-    local screen = require("fathom.ui.finish")._current()
-    if not screen then return false end
-    return table.concat(vim.api.nvim_buf_get_lines(screen.frame.list_buf, 0, -1, false), "\n"):find(%q, 1, true) ~= nil
-  end)()]], text), what)
+  E.wait_for(string.format("%s:find(%q, 1, true) ~= nil", FINISH_TEXT, text), what)
 end
 
 -- Write a comment in the compose float and :wq it.
@@ -353,14 +347,14 @@ end
 
 T["issue"] = MiniTest.new_set()
 
-T["issue"]["should make the selected draft an issue with I and take it out of the review"] = function()
+T["issue"]["should make the selected draft an issue with <leader>i and take it out of the review"] = function()
   touch("issue.hang")
   start()
   open_review()
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "issue", body = "Two is wrong here\nIt should stay one." })]])
   child.type_keys(":wqa<CR>")
   E.wait_for(ON_FINISH, "the finish screen")
-  child.type_keys("I")
+  child.type_keys("G", "\\i")
   finish_wait("creating issue", "the draft marked while creating")
   remove("issue.hang")
   finish_wait("issue #42", "the issue to be created")
@@ -386,9 +380,9 @@ T["issue"]["should link the PR head when the review's commit is not on GitHub"] 
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 4, type = "issue", body = "On the unpushed line" })]])
   child.type_keys(":wqa<CR>")
   E.wait_for(ON_FINISH, "the finish screen")
-  child.type_keys("I")
+  child.type_keys("G", "\\i")
   finish_wait("issue #42", "the first issue")
-  child.type_keys("I")
+  child.type_keys("G", "\\i")
   E.wait_for([[#require("fathom.ui.finish")._current().state.issued == 2]], "the second issue")
   local log = log_read("issue.log")
   -- The pushed line carried to the PR head; the unpushed one links its file there.
@@ -398,20 +392,20 @@ T["issue"]["should link the PR head when the review's commit is not on GitHub"] 
   expect_no_match(log, vim.trim(E.git(agent, "rev-parse", "HEAD")), true)
 end
 
-T["issue"]["should keep the draft when GitHub refuses the issue, with the reason and I to retry"] = function()
+T["issue"]["should keep the draft when GitHub refuses the issue, with the reason and <leader>i to retry"] = function()
   touch("issue.fail")
   start()
   open_review()
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "issue", body = "Keep me" })]])
   child.type_keys(":wqa<CR>")
   E.wait_for(ON_FINISH, "the finish screen")
-  child.type_keys("I")
-  finish_wait("I to retry", "the failure")
+  child.type_keys("G", "\\i")
+  finish_wait("<leader>i to retry", "the failure")
   expect_match(finish_text(), "✗ not created: ", true)
   expect_match(finish_text(), "HTTP 410", true)
   eq(child.lua_get([[require("fathom.drafts").count()]]), 1)
   remove("issue.fail")
-  child.type_keys("I")
+  child.type_keys("G", "\\i")
   finish_wait("issue #42", "the retry")
   eq(child.lua_get([[require("fathom.drafts").count()]]), 0)
 end

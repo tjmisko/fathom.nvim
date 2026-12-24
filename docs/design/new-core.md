@@ -65,7 +65,7 @@ rename).
 | What | Where |
 |---|---|
 | Reviews | `~/.local/share/nvim/fathom/<repo>/pr-<n>.json`, `…/local-<branch>.json` |
-| Archived (x on the finish screen; D, `<leader>vd` or `:Fathom delete` for one draft) | `…/<repo>/archive/` (`:Fathom restore`) |
+| Archived (`<leader>x` on the finish screen; `dd` there, `<leader>vd` or `:Fathom delete` for one draft) | `…/<repo>/archive/` (`:Fathom restore`) |
 | Reviewed-file marks | beside the review: `…/pr-<n>.reviewed.json`, `…/local-<branch>.reviewed.json` |
 | Cache | `~/.cache/fathom/<repo>/pr-<n>.json` |
 | Worktrees | wherever `pr.worktree_cmd` puts them; kept after a review |
@@ -189,7 +189,7 @@ settle; a failure keeps the text, and `c` reopens it.
 - A PR comment that posts is also written into the cached snapshot's
   timeline, so it shows after the review is closed and before the next pull.
   A pull replaces the snapshot whole, as always.
-- An issue made from a draft (`I` on the finish screen) links its lines at
+- An issue made from a draft (`<leader>i` on the finish screen) links its lines at
   the review's commit. When that commit is not on GitHub (unpushed), the link
   points at the PR head instead: the draft's line carried there, or the file
   when the line cannot be carried (the PR when the file is not there). The
@@ -218,30 +218,36 @@ Agents strip trailing whitespace; the export must not depend on it.
 
 ### Finish screen (`:wq` in the review)
 
-Prototype: `proto/finish.lua`. One box of two windows: a pinned header and a
-scrolling list.
+One box of two windows: a pinned header and the review as editable text.
+(`proto/finish.lua` is the earlier version, with single keys over a
+read-only list.)
 
-- Header: `#18 title`; `repo  a1b2c3d ← branch  N comments`; Decision
-  (`c` `r` `a`, one chosen, its key inside the filled label); Send to (`p`
-  agent prompt, `g` GitHub, `y` clipboard; toggles); the send line, which
-  says what Enter will do and becomes the status while sending.
-- List: the review body first (`e` edits), then the drafts: type, path,
-  range, first line; `space` expands to the code and full text; `o` jumps to
-  the draft in the diff. `j`/`k` move; the cursor stays off the labels.
-- Enter sends. Each destination reports in the header: spinner, `✓`, or
-  `✗` with the reason. On success it closes; on failure it stays, the
-  destinations that succeeded switch off, and Enter retries the rest.
-- `q` pauses (drafts kept), `x` archives the drafts. Both only here. `x` is
-  refused while a submit is recorded as interrupted, with a message saying to
-  resume or finish it first (archiving would strand fathom's pending review).
+- Header: `#18 title`; `repo  a1b2c3d ← branch`; the decisions, "Comment (<leader>c)",
+  the chosen one filled, and the destinations (agent prompt, GitHub,
+  clipboard; toggles), on one row where they fit; the send line, which says
+  what sending will do and becomes the status while sending.
+- List (`ui/finish_list.lua`): a normal buffer, so Vim's keys keep their
+  meaning and every action is behind `<leader>`. The review body first, then
+  each draft's text under a heading line that starts with its concealed id.
+  The code and the flags are virtual text. Each change is read back into the
+  review: `dd` on a heading deletes the draft, undo brings it back, and an
+  edit that damages a heading is reverted.
+- `<leader>Enter` sends, so a stray Enter cannot. Each destination reports in
+  the header: spinner, `✓`, or `✗` with the reason. On success it closes; on
+  failure it stays, the destinations that succeeded switch off, and
+  `<leader>Enter` retries the rest.
+- `<leader>q` pauses (drafts kept), `<leader>x` archives the drafts. Both only
+  here. `<leader>x` is refused while a submit is recorded as interrupted, with
+  a message saying to resume or finish it first (archiving would strand
+  fathom's pending review). `:q` goes back to the diff.
 - A draft GitHub keeps refusing (a reply to a deleted thread) stops the
   submit with an error naming the draft and a key that moves it into the
   review body.
-- Outdated drafts are marked and block GitHub until fixed: `m` picks one
-  and `:Fathom move` (`<leader>vm`) puts it on the cursor line, `b` moves it
-  into the review body, `D` deletes it. The agent prompt and the clipboard
+- Outdated drafts are marked and block GitHub until fixed: `<leader>m`
+  picks one and `:Fathom move` (`<leader>vm`) puts it on the cursor line,
+  `<leader>b` moves it into the review body, `dd` deletes it. The agent prompt and the clipboard
   still take it, marked "(outdated)".
-- `D` (any draft) does not delete for good: the draft goes to the archive,
+- `dd` on a heading does not delete for good: the draft goes to the archive,
   and `:Fathom restore` brings it back into the live review (an archived
   whole review comes back only when there is no live one). The restore runs
   in the PR's review with the finish screen closed, and lists that PR's
@@ -274,7 +280,7 @@ full height), same two-window frame.
 `:Fathom open` (the working tree), `:Fathom commits A B` and `:Fathom branch`
 are local reviews on the same core: drafts in `local-<key>.json`, the finish
 screen with GitHub hidden (agent prompt when detected, clipboard), signs,
-the thread float, `]n`/`[n`, `m`/`:Fathom move` and `:Fathom restore` as in a
+the thread float, `]n`/`[n`, `<leader>m`/`:Fathom move` and `:Fathom restore` as in a
 PR review. `:q`/`:wq` in the last review window and `<leader>vq` open the
 finish screen; closing the tab another way pauses.
 
@@ -298,7 +304,7 @@ finish screen; closing the tab another way pauses.
 - **Repository.** `<repo>` is owner/name from the upstream or origin remote;
   without one, `local/<checkout name>-<8 hex of git's common dir>`, so the
   worktrees of one repository share their reviews.
-- Issues (`I`) need a pull request and are not offered.
+- Issues (`<leader>i`) need a pull request and are not offered.
 
 ### Threads in the diff
 
@@ -366,7 +372,8 @@ marks and file navigation), removed when the review closes.
 Off by default: one key per comment type, archive all drafts, the reviewed
 toggles that stay, hunks. `:q`, `:wq`, `:qa` and `:wqa` in the review open
 the finish screen. Plain single keys are used only inside fathom's own
-windows (finish screen, overview, thread float, compose floats).
+read-only windows (overview, thread float); the finish screen's actions are
+behind `<leader>`.
 
 ## Code layout
 
@@ -388,6 +395,7 @@ lua/fathom/
   reviewed.lua     reviewed marks and moving between unreviewed files
   ui/
     finish.lua     finish screen
+    finish_list.lua its editable list, as text
     overview.lua   PR overview
     thread.lua     thread view
     signs.lua      signs and virtual text from reviews and the cache

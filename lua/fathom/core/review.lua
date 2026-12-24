@@ -295,6 +295,26 @@ function M.review_draft_delete(review, id, now)
   return true
 end
 
+---Put back a draft that was taken out of this review, as it was: same id,
+---same anchor (undoing a delete).
+---@param review fathom.Review
+---@param draft fathom.Draft
+---@param now integer|nil
+---@return boolean|nil ok
+---@return string|nil err
+function M.review_draft_put_back(review, draft, now)
+  local mutable, mutable_err = review_mutable(review)
+  if not mutable then
+    return nil, mutable_err
+  end
+  if M.review_draft_find(review, draft.id) then
+    return nil, "draft " .. draft.id .. " is still in the review"
+  end
+  table.insert(review.drafts, draft)
+  review.updated = time_now(now)
+  return true
+end
+
 ---Re-anchor a draft on the review's commit. This is how an outdated draft is
 ---fixed, so it clears `outdated`.
 ---@param review fathom.Review

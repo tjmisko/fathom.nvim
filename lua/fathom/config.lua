@@ -36,7 +36,7 @@ local M = {}
 ---@field thread_open FathomKey open the thread or draft on the cursor line in a float
 ---@field forward FathomKey move a PR review to the PR's new head
 ---@field pull FathomKey pull the PR review from GitHub (:Fathom pull)
----@field move_draft FathomKey put the draft picked with m on the finish screen on the cursor line
+---@field move_draft FathomKey put the draft picked with <leader>m on the finish screen on the cursor line
 ---@field close FathomKey finish the review on the finish screen
 ---@field show_help FathomKey list fathom's keys
 ---@field next_comment FathomKey next draft or thread, across files

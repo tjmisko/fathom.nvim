@@ -268,10 +268,8 @@ T["finish"]["should name the thread's author and place for a reply on the finish
   })
   eq(finish.state_reply_target(state, review.drafts[1]), { author = "octocat", location = "lua/a.lua:12" })
   eq(finish.state_reply_target(state, review.drafts[2]), {})
-  local list = table.concat(finish.render_list(state, 84).lines, "\n")
-  expect_match(list, "reply%s+to @octocat%s+lua/a%.lua:12")
-  expect_match(list, "reply%s+to a thread")
-  expect_no_match(list, "note")
+  eq(finish.draft_label(state, review.drafts[1]), "reply  to @octocat  lua/a.lua:12")
+  eq(finish.draft_label(state, review.drafts[2]), "reply  to a thread")
 end
 
 T["finish"]["should treat a draft that is not a reply as before"] = function()
@@ -279,7 +277,7 @@ T["finish"]["should treat a draft that is not a reply as before"] = function()
   local draft = assert(core_review.review_draft_add(review, { type = "issue", anchor = { path = "a.lua", side = "RIGHT", line = 3 }, body = "x" }))
   local state = finish.state_new({ review = review })
   eq(finish.state_reply_target(state, draft), nil)
-  expect_match(table.concat(finish.render_list(state, 84).lines, "\n"), "issue%s+a%.lua%s+3")
+  eq(finish.draft_label(state, draft), "issue  a.lua:3")
 end
 
 return T

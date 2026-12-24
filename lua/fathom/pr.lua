@@ -2136,8 +2136,8 @@ function M.restore_items(slug, which)
   return items
 end
 
----:Fathom restore: pick a draft deleted (D, d, :Fathom delete), or a review
----x archived, of the review open now (a PR's or a local one), and bring it
+---:Fathom restore: pick a draft deleted (dd on the finish screen, d, :Fathom
+---delete), or an archived review, of the review open now (a PR's or a local one), and bring it
 ---back. A draft joins the live review; a whole review comes back only when
 ---there is no live one. Not while the finish screen is open: its copy of
 ---the review would overwrite the restored draft.
@@ -2148,7 +2148,7 @@ function M.restore()
     return
   end
   if require("fathom.ui.finish")._current() then
-    notify("Close the finish screen (Esc) first, then :Fathom restore", vim.log.levels.WARN)
+    notify("Close the finish screen (:q) first, then :Fathom restore", vim.log.levels.WARN)
     return
   end
   local name = session.kind == "local" and "the local review" or ("#" .. session.number)

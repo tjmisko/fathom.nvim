@@ -152,39 +152,49 @@ the review. Not following sends against the commit you read.
                             branch.
 
                                                                 *:Fathom-move*
-:Fathom move                Put the draft picked with `m` on the finish
+:Fathom move                Put the draft picked with `<leader>m` on the finish
 :'<,'>Fathom move           screen on the cursor's line, or on the selected
                             lines (`<leader>vm`).
 
 ==============================================================================
 4. THE FINISH SCREEN                                           *fathom-finish*
 
-A box with a pinned header over a scrolling list. The header names the
+A box with a pinned header over a text buffer. The header names the
 pull request, repository, commit and branch, the decision, where the review
-will go, and what <CR> will do; that line turns into progress while
-sending. The list holds the review body, then the drafts.
+will go, and what sending will do; that line turns into progress while
+sending.
 
-    Key       Does ~
-    `c` `r` `a`     Decide: comment, request changes, approve
-    `p`         Agent prompt on or off (offered only when there is one)
-    `g`         GitHub on or off (pull requests only)
-    `y`         Clipboard on or off
-    <CR>      Send. Each destination shows a spinner, then a check mark,
-              or a cross and the reason. All good: the screen closes and
-              the drafts go to the archive. Otherwise what worked switches
-              off and <CR> tries the rest again
-    `e`         Write the review body
-    `j` `k` `G`     Move through the drafts
-    <Space>   Unfold a draft's code and full text
-    `o`         Jump to the draft in the diff
-    `m`         Pick a draft to place with |:Fathom-move|
-    `b`         Move the draft into the review body
-    `D`         Delete the draft, to the archive (|:Fathom-restore|)
-    `I`         Open a GitHub issue from the draft (pull requests only)
-    `q`         Pause: drafts, marks and edits stay
-    `x`         Archive the drafts and end the review; refused while a
-              submit is unfinished
-    <Esc>     Back to the diff
+Below it is the review as text, edited with Vim's own keys and saved as you
+edit. The review body comes first and may stay empty; each comment follows
+under a heading, with the code it is about.
+
+    `dd` on a heading deletes the comment, to the archive
+    (|:Fathom-restore|); |u| brings it back. A heading cannot be edited
+    otherwise. |za| folds a comment. `:w` saves; `:q` and `:wq` go back to
+    the diff without sending.
+
+    Key           Does ~
+    `<leader>c`     Decide: comment
+    `<leader>r`     Decide: request changes
+    `<leader>a`     Decide: approve
+    `<leader>p`     Agent prompt on or off (offered only when there is one)
+    `<leader>g`     GitHub on or off (pull requests only)
+    `<leader>y`     Clipboard on or off
+    `<leader><CR>`  Send. Each destination shows a spinner, then a check
+                  mark, or a cross and the reason. All good: the screen
+                  closes and the drafts go to the archive. Otherwise what
+                  worked switches off and `<leader><CR>` tries the rest
+    `<leader>o`     Jump to the comment under the cursor in the diff
+    `<leader>m`     Pick that comment to place with |:Fathom-move|
+    `<leader>b`     Move it into the review body
+    `<leader>i`     Open a GitHub issue from it (pull requests only)
+    `<leader>q`     Pause: drafts, marks and edits stay
+    `<leader>x`     Archive the drafts and end the review; refused while a
+                  submit is unfinished
+    `<leader>?`     List these keys
+
+GitHub takes an empty approval, but a comment or a request for changes needs
+a body or at least one comment.
 
 Unless you change them: started from an agent's Ctrl+G, the agent prompt
 is on and nothing else; a pull request started otherwise goes to GitHub; a
@@ -222,13 +232,13 @@ an interruption the next <CR> asks GitHub what arrived and sends only the
 rest; until then the drafts are frozen, while the body and decision may
 still change. A pending review fathom did not start is reported and left
 alone: submit or discard it on GitHub, then try again. A draft GitHub keeps
-refusing stops the submit with an error that names it and `b`.
+refusing stops the submit with an error that names it and `<leader>b`.
 
 ==============================================================================
 5. LOCAL REVIEWS                                                *fathom-local*
 
 Local reviews share the pull request machinery: drafts in a review file,
-signs, the thread float, `]n` and `[n`, `m` and |:Fathom-move|,
+signs, the thread float, `]n` and `[n`, `<leader>m` and |:Fathom-move|,
 |:Fathom-restore|, and the finish screen without GitHub. Reopened after the
 branch moved, a local review carries its drafts to the new commit; any that
 cannot be carried come back outdated.
@@ -290,8 +300,8 @@ local reviews: |:Fathom-open|, |:Fathom-commits|, |:Fathom-branch|,
 
                                                              *:Fathom-restore*
 :Fathom restore             Bring back a deleted draft, or a review archived
-                            with `x`, into the review open now. A draft from
-                            a commit the review has since left comes back
+                            with `<leader>x`, into the review open now. A
+                            draft from a commit the review has since left comes back
                             outdated.
 
                                                                 *:Fathom-view*
@@ -360,7 +370,7 @@ REVIEW BUFFERS                                         *fathom-keymaps-review*
     `thread_open`           `<leader>vt`    The thread or draft on this line
     `forward`               `<leader>vf`    Follow the PR to its new head
     `pull`                  `<leader>vp`    Pull the PR from GitHub
-    `move_draft`            `<leader>vm`    Put the draft picked with `m` here
+    `move_draft`            `<leader>vm`    Put the picked draft here
     `close`                 `<leader>vq`    Finish, as `:q` and `:wq`
     `show_help`             `<leader>v?`    List these keys
     `next_comment`          `]n`            Next draft or thread, any file
@@ -525,7 +535,7 @@ Plain JSON, each with a `version` field, written atomically. Under
                             (`:Fathom open`, notes), {branch}...{base}
                             (`:Fathom branch`) or {A}..{B} (`:Fathom commits`)
     {review}.reviewed.json  the review's reviewed marks
-    archive/                sent, `x`, `D` and `:Fathom clear`
+    archive/                sent, `<leader>x`, `dd` and `:Fathom clear`
 <
 A pull request's cache is `stdpath("cache")/fathom/{repo}/pr-{n}.json`,
 replaced whole by each pull. {repo} is owner/name from the upstream or
