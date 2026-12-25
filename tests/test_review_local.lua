@@ -201,4 +201,22 @@ T["review_carry_to"]["should leave a review alone when it is on the commit alrea
   eq(review_local.review_carry_to(repo, { kind = "local", repo = slug, key = "feature", commit = "WORKTREE" }), nil)
 end
 
+T["review_carry_to"]["should carry to the working tree and back when git is set to show other prefixes"] = function()
+  local slug = review_local.repo_identity(repo).slug
+  local head = git("rev-parse", "HEAD")
+  vim.fn.writefile({ "zero", "one", "two", "three" }, repo .. "/a.txt")
+  for _, name in ipairs({ "diff.mnemonicPrefix", "diff.noprefix" }) do
+    git("config", name, "true")
+    feature_review(slug, head)
+    review_local.review_carry_to(repo, { kind = "local", repo = slug, key = "feature", commit = "WORKTREE" })
+    local saved = assert(core_review.review_load_local(slug, "feature"))
+    eq({ name, saved.drafts[1].anchor.line, saved.drafts[2].anchor.line }, { name, 2, 4 })
+    review_local.review_carry_to(repo, { kind = "local", repo = slug, key = "feature", commit = head })
+    saved = assert(core_review.review_load_local(slug, "feature"))
+    eq({ name, saved.drafts[1].anchor.line, saved.drafts[2].anchor.line }, { name, 1, 3 })
+    assert(core_review.review_archive(saved))
+    git("config", "--unset", name)
+  end
+end
+
 return T

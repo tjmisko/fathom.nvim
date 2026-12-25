@@ -40,6 +40,24 @@ local M = {}
 ---@field binary boolean
 ---@field hunks fathom.DiffHunk[]
 
+-- The `git diff` options for text that anchors are checked against or carried
+-- through. Each settles what the user's git config would change: colors, an
+-- external diff or textconv (lines of another text), the a/ and b/ prefixes
+-- the parser strips, the context GitHub shows around a change, and following
+-- renames.
+M.DIFF_ARGS = {
+  "--no-color",
+  "--no-ext-diff",
+  "--no-textconv",
+  "--src-prefix=a/",
+  "--dst-prefix=b/",
+  "--unified=3",
+  "--inter-hunk-context=0",
+  "--submodule=short",
+  "--no-relative",
+  "-M",
+}
+
 local C_ESCAPES = { a = "\a", b = "\b", f = "\f", n = "\n", r = "\r", t = "\t", v = "\v", ["\\"] = "\\", ['"'] = '"' }
 
 ---Undo git's C-style quoting of a path ("\"caf\\303\\251.txt\"").

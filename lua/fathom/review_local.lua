@@ -283,14 +283,15 @@ end
 ---@param to string
 ---@return string|nil
 local function diff_between(root, from, to)
-  local args = { "diff", "--no-color", "--no-ext-diff", "-M" }
+  local args = vim.list_extend({ "diff" }, require("fathom.core.anchor").DIFF_ARGS)
   if from == M.WORKTREE and to == M.WORKTREE then
     return ""
   end
   if to == M.WORKTREE then
     table.insert(args, from)
   elseif from == M.WORKTREE then
-    vim.list_extend(args, { "-R", to })
+    -- -R swaps the prefixes as well; swapped twice they come out as usual.
+    vim.list_extend(args, { "-R", "--src-prefix=b/", "--dst-prefix=a/", to })
   else
     vim.list_extend(args, { from, to })
   end

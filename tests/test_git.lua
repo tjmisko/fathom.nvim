@@ -441,6 +441,8 @@ end
 
 T["diff_text"] = MiniTest.new_set()
 
+local DIFF_ARGS = require("fathom.core.anchor").DIFF_ARGS
+
 T["diff_text"]["should diff two commits, or from their merge base when asked"] = function()
   git.runner_set(runner_stub(function()
     return ok("diff --git a/x b/x\n")
@@ -450,11 +452,11 @@ T["diff_text"]["should diff two commits, or from their merge base when asked"] =
   end)
   eq(err, nil)
   eq(text, "diff --git a/x b/x\n")
-  eq(args_after_root(calls[1].cmd), { "diff", "--no-color", "--no-ext-diff", "-M", "aaa", "bbb", "--" })
+  eq(args_after_root(calls[1].cmd), vim.iter({ "diff", DIFF_ARGS, "aaa", "bbb", "--" }):flatten():totable())
   await(function(cb)
     git.diff_text("/repo", "origin/main", "origin/pr/7", { merge_base = true }, cb)
   end)
-  eq(args_after_root(calls[2].cmd), { "diff", "--no-color", "--no-ext-diff", "-M", "origin/main...origin/pr/7", "--" })
+  eq(args_after_root(calls[2].cmd), vim.iter({ "diff", DIFF_ARGS, "origin/main...origin/pr/7", "--" }):flatten():totable())
 end
 
 T["diff_text"]["should give empty text for identical commits"] = function()
@@ -601,6 +603,53 @@ T["real git"]["should fetch a pr ref and create its worktree in a real repositor
     git.remote_default_branch(root, "origin", cb)
   end, 5000)
   eq(default, "main")
+  vim.fn.delete(dir, "rf")
+end
+
+T["real git"]["should give the same diff whatever the user's git config says about diffs"] = function()
+  local dir = vim.fn.tempname()
+  vim.fn.mkdir(dir .. "/a/sub", "p")
+  local function sh(...)
+    return vim.trim(H.git(dir, ...))
+  end
+  local lines = {}
+  for number = 1, 60 do
+    lines[number] = "line " .. number
+  end
+  sh("init", "-q")
+  vim.fn.writefile({ "*.txt diff=upper" }, dir .. "/.gitattributes")
+  vim.fn.writefile(lines, dir .. "/a/x.txt")
+  vim.fn.writefile(lines, dir .. "/a/old name.txt")
+  sh("add", ".")
+  sh("commit", "-q", "-m", "one")
+  lines[5], lines[20] = "changed", "changed too"
+  vim.fn.writefile(lines, dir .. "/a/x.txt")
+  sh("mv", "a/old name.txt", "a/new name.txt")
+  sh("commit", "-q", "-am", "two")
+  local function diff()
+    local err, text = await(function(cb)
+      git.diff_text(dir, "HEAD^", "HEAD", nil, cb)
+    end, 5000)
+    eq(err, nil)
+    return text
+  end
+  local plain = diff()
+  expect_match(plain, "--- a/a/x.txt", true)
+  for name, value in pairs({
+    ["diff.context"] = "12",
+    ["diff.interHunkContext"] = "20",
+    ["diff.noprefix"] = "true",
+    ["diff.mnemonicPrefix"] = "true",
+    ["diff.srcPrefix"] = "x/",
+    ["diff.renames"] = "false",
+    ["diff.external"] = "false",
+    ["diff.upper.textconv"] = "tr a-z A-Z <",
+    ["color.ui"] = "always",
+  }) do
+    sh("config", name, value)
+    eq({ name, diff() }, { name, plain })
+    sh("config", "--unset", name)
+  end
   vim.fn.delete(dir, "rf")
 end
 
