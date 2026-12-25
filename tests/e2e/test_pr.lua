@@ -13,8 +13,8 @@ local T_DIR, repo, agent, origin
 -- graphql.hang exists (until the case's dir is deleted) and answers a second
 -- late while graphql.slow exists. The submit's requests are logged to
 -- check.log, create.log, adds.log and submit.log; review.pending and
--- review.submitted stand for the review on GitHub, and submit.fail makes the
--- last request fail.
+-- review.submitted stand for the review on GitHub, submit.fail makes the
+-- last request fail, and create.fail loses the create before it lands.
 local GH = [[#!/usr/bin/env bash
 dir=$(dirname "$0")/..
 echo "$1 $2" >> "$dir/calls.log"
@@ -40,6 +40,7 @@ case "$1 $2" in
         echo "{\"data\":{${out%,}}}" ;;
       *"addPullRequestReview(input"*)
         echo "$*" >> "$dir/create.log"
+        [ -f "$dir/create.fail" ] && { echo "gh: connection reset" >&2; exit 1; }
         touch "$dir/review.pending"
         echo '{"data":{"addPullRequestReview":{"pullRequestReview":{"id":"PRR_7"}}}}' ;;
       *"comments(first:1)"*)
@@ -48,7 +49,7 @@ case "$1 $2" in
         pending='[]'; ours='null'
         [ -f "$dir/review.pending" ] && { pending="[${review/STATE/PENDING}]"; ours="${review/STATE/PENDING}"; }
         [ -f "$dir/review.submitted" ] && ours="${review/STATE/COMMENTED}"
-        echo "{\"data\":{\"repository\":{\"pullRequest\":{\"id\":\"PR_7\",\"pending\":{\"nodes\":$pending},\"reviewThreads\":{\"nodes\":[]}}},\"ours\":$ours}}" ;;
+        echo "{\"data\":{\"repository\":{\"pullRequest\":{\"id\":\"PR_7\",\"pending\":{\"nodes\":$pending},\"reviewThreads\":{\"nodes\":[]},\"reviews\":{\"nodes\":[]}}},\"ours\":$ours}}" ;;
       *)
         while [ -f "$dir/graphql.hang" ]; do sleep 0.1; done
         [ -f "$dir/graphql.slow" ] && sleep 1
@@ -84,6 +85,7 @@ local function write_pr(body, base, head_oid)
     baseRefOid = "0000000000000000000000000000000000000000",
     headRefName = "feature",
     baseRefName = base or "main",
+    isCrossRepository = false,
     state = "OPEN",
     author = { login = "a" },
   }
@@ -186,13 +188,7 @@ end
 
 -- The finish screen's header and list, as one text.
 local function finish_text()
-  return child.lua_get([[(function()
-    local screen = require("fathom.ui.finish")._current()
-    if not screen then return "" end
-    local lines = vim.api.nvim_buf_get_lines(screen.frame.header_buf, 0, -1, false)
-    vim.list_extend(lines, vim.api.nvim_buf_get_lines(screen.frame.list_buf, 0, -1, false))
-    return table.concat(lines, "\n")
-  end)()]])
+  return child.lua_get(E.FINISH_TEXT)
 end
 
 local function finish_wait_text(pattern, what)
@@ -424,7 +420,7 @@ end
 T["open fast"] = MiniTest.new_set()
 
 T["open fast"]["should draw the diff from the cache while gh hangs"] = function()
-  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/remotes/origin/pr/7")
+  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/fathom/origin/pr/7")
   gh_hang()
   start()
   cache_write()
@@ -478,7 +474,7 @@ T["open fast"]["should fetch only the pr head and the default branch, never ever
   start()
   child.lua([[require("fathom.config").get().pr.first_open_wait_ms = 50]])
   open_review()
-  eq(remote_ref_exists("pr/7"), true)
+  expect_match(vim.fn.system({ "git", "-C", repo, "rev-parse", "refs/fathom/origin/pr/7" }), "^%x+")
   eq(remote_ref_exists("unrelated"), false)
   eq(child.lua_get([[require("fathom.pr").session.base]]), "origin/main")
 end
@@ -513,7 +509,7 @@ T["open fast"]["should fill the title and the cache when the refresh lands"] = f
 end
 
 T["open fast"]["should replace a cached title with the refreshed one"] = function()
-  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/remotes/origin/pr/7")
+  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/fathom/origin/pr/7")
   start()
   cache_write({ title = "Old title" })
   open_review()
@@ -534,9 +530,9 @@ T["open fast"]["should fetch when the cache names refs that are not here"] = fun
   gh_hang()
   start()
   cache_write()
-  -- refs/remotes/origin/pr/7 was never fetched.
+  -- refs/fathom/origin/pr/7 was never fetched.
   open_review()
-  eq(vim.trim(E.git(repo, "rev-parse", "origin/pr/7")), vim.trim(E.git(origin, "rev-parse", "feature")))
+  eq(vim.trim(E.git(repo, "rev-parse", "refs/fathom/origin/pr/7")), vim.trim(E.git(origin, "rev-parse", "feature")))
 end
 
 T["open fast"]["should reopen the diff against the base the refresh names"] = function()
@@ -558,7 +554,7 @@ T["open fast"]["should reopen the diff against the base the refresh names"] = fu
 end
 
 T["open fast"]["should say so when the background fetch finds new commits"] = function()
-  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/remotes/origin/pr/7")
+  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/fathom/origin/pr/7")
   local seed = T_DIR .. "/seed"
   vim.fn.writefile({ "three", "x", "y" }, seed .. "/a.txt")
   E.git(seed, "commit", "-q", "-am", "more")
@@ -572,15 +568,15 @@ T["open fast"]["should say so when the background fetch finds new commits"] = fu
 end
 
 T["open fast"]["should pin the review to the worktree head and say so when the pr ref moved past it"] = function()
-  -- An earlier background fetch moved origin/pr/7 past the kept worktree.
+  -- An earlier background fetch moved the PR head past the kept worktree.
   local seed = T_DIR .. "/seed"
   vim.fn.writefile({ "three", "x", "y" }, seed .. "/a.txt")
   E.git(seed, "commit", "-q", "-am", "more")
   E.git(seed, "push", "-q", origin, "feature")
   E.git(origin, "update-ref", "refs/pull/7/head", "refs/heads/feature")
-  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/remotes/origin/pr/7")
+  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/fathom/origin/pr/7")
   local worktree_head = vim.trim(E.git(agent, "rev-parse", "HEAD"))
-  local moved_head = vim.trim(E.git(repo, "rev-parse", "origin/pr/7"))
+  local moved_head = vim.trim(E.git(repo, "rev-parse", "refs/fathom/origin/pr/7"))
   gh_hang()
   start()
   cache_write()
@@ -592,8 +588,8 @@ T["open fast"]["should pin the review to the worktree head and say so when the p
 end
 
 T["open fast"]["should not announce a moved head when the worktree has an unpushed commit and the pr is unchanged"] = function()
-  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/remotes/origin/pr/7")
-  local pr_head = vim.trim(E.git(repo, "rev-parse", "origin/pr/7"))
+  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/fathom/origin/pr/7")
+  local pr_head = vim.trim(E.git(repo, "rev-parse", "refs/fathom/origin/pr/7"))
   vim.fn.writefile({ "three", "local" }, agent .. "/a.txt")
   E.git(agent, "commit", "-q", "-am", "unpushed")
   local worktree_head = vim.trim(E.git(agent, "rev-parse", "HEAD"))
@@ -623,7 +619,7 @@ T["open fast"]["should keep a created worktree after the review and reuse it"] =
   open_review()
   local wt = T_DIR .. "/repo-feature"
   finish_screen("qa")
-  child.type_keys("x")
+  child.type_keys("\\x")
   E.wait_for(NO_SESSION, "the review to end")
   eq(vim.fn.isdirectory(wt), 1)
   open_review()
@@ -709,11 +705,11 @@ T["picker"]["should fetch every pr head in the background when it opens"] = func
   child.cmd("Fathom")
   E.wait_for([[_G.listed ~= nil]], "the pr list")
   local deadline = vim.uv.now() + 10000
-  while vim.fn.system({ "git", "-C", repo, "rev-parse", "--verify", "--quiet", "origin/pr/3" }) == "" and vim.uv.now() < deadline do
+  while vim.fn.system({ "git", "-C", repo, "rev-parse", "--verify", "--quiet", "refs/fathom/origin/pr/3" }) == "" and vim.uv.now() < deadline do
     vim.uv.sleep(50)
   end
-  eq(vim.trim(E.git(repo, "rev-parse", "origin/pr/3")), vim.trim(E.git(origin, "rev-parse", "main")))
-  eq(vim.trim(E.git(repo, "rev-parse", "origin/pr/7")), vim.trim(E.git(origin, "rev-parse", "feature")))
+  eq(vim.trim(E.git(repo, "rev-parse", "refs/fathom/origin/pr/3")), vim.trim(E.git(origin, "rev-parse", "main")))
+  eq(vim.trim(E.git(repo, "rev-parse", "refs/fathom/origin/pr/7")), vim.trim(E.git(origin, "rev-parse", "feature")))
 end
 
 T["picker"]["should list a paused review with edits first"] = function()
@@ -727,7 +723,7 @@ T["picker"]["should list a paused review with edits first"] = function()
   open_review()
   edit_agent()
   finish_screen("wqa")
-  child.type_keys("q")
+  child.type_keys("\\q")
   E.wait_for(NO_SESSION, "the review to pause")
   child.lua([[
     local select = vim.ui.select
@@ -750,7 +746,7 @@ T["picker"]["should use the saved list when gh fails"] = function()
   E.wait_for(IN_REVIEW, "a review session", 15000)
   E.wait_ready("a.txt")
   finish_screen("qa")
-  child.type_keys("x")
+  child.type_keys("\\x")
   E.wait_for(NO_SESSION, "the review to end")
   vim.fn.writefile({}, T_DIR .. "/list.fail")
   answers(7)
@@ -791,7 +787,7 @@ T["exit"]["should open the finish screen on :q and :wq in the last review window
   expect_match(finish_text(), "#7 Feature")
   -- Opened from the shell: no agent prompt to send to.
   expect_no_match(finish_text(), "Agent prompt")
-  child.type_keys("<Esc>")
+  child.type_keys(":q<CR>")
   eq(child.lua_get(ON_FINISH), false)
   eq(child.lua_get(IN_REVIEW), true)
   finish_screen("wq")
@@ -1083,7 +1079,7 @@ T["finish"]["should resume a paused review with its edits without asking"] = fun
   open_review()
   edit_agent()
   finish_screen()
-  child.type_keys("q")
+  child.type_keys("\\q")
   E.wait_for(NO_SESSION, "the review to pause")
   eq(vim.fn.readfile(state_dir() .. "/worktree"), { agent })
   open_review()
@@ -1098,7 +1094,7 @@ T["finish"]["should archive the drafts on x and start fresh on the next open"] =
   open_review()
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "note", body = "gone" })]])
   finish_screen()
-  child.type_keys("x")
+  child.type_keys("\\x")
   E.wait_for(NO_SESSION, "the review to end")
   expect_match(notes(), "Archived 1 draft of #7")
   local archived = child.lua_get([[require("fathom.core.review").review_archive_list(...)]], { slug() })
@@ -1125,8 +1121,7 @@ T["finish"]["should take drafts only from the review file and leave an earlier f
   local text = finish_text()
   expect_match(text, "from the review file", true)
   expect_no_match(text, "from the old store", true)
-  expect_match(text, "1 comment", true)
-  child.type_keys("x")
+  child.type_keys("\\x")
   E.wait_for(NO_SESSION, "the review to end")
   eq(vim.fn.filereadable(old), 1)
   expect_match(table.concat(vim.fn.readfile(old), "\n"), "from the old store", true)
@@ -1137,12 +1132,9 @@ T["finish"]["should keep comments and the review body across a pause"] = functio
   open_review()
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "note", body = "keep me" })]])
   finish_screen()
-  child.type_keys("e")
-  E.wait_for([[vim.bo.filetype == "markdown" and vim.bo.buftype == "acwrite"]], "the body editor")
   child.type_keys("iA body worth keeping.<Esc>", ":w<CR>")
-  E.wait_for(ON_FINISH, "back on the finish screen")
   expect_match(finish_text(), "A body worth keeping.")
-  child.type_keys("q")
+  child.type_keys("\\q")
   E.wait_for(NO_SESSION, "the review to pause")
   open_review()
   expect_match(notes(), "Resuming #7: 1 comments")
@@ -1156,7 +1148,7 @@ T["finish"]["should keep edits uncommitted and treat them as yours after x"] = f
   open_review()
   edit_agent()
   finish_screen()
-  child.type_keys("x")
+  child.type_keys("\\x")
   E.wait_for(NO_SESSION, "the review to end")
   eq(dirty(agent), true)
   expect_match(notes(), "kept your edits to 1 file%(s%) uncommitted")
@@ -1169,19 +1161,23 @@ T["finish"]["should remove the review's state after x when there are no edits"] 
   start()
   open_review()
   finish_screen()
-  child.type_keys("x")
+  child.type_keys("\\x")
   E.wait_for(NO_SESSION, "the review to end")
   eq(vim.fn.isdirectory(state_dir()), 0)
 end
 
-T["finish"]["should go back to the review on escape without ending it"] = function()
+T["finish"]["should go back to the review on :q and :wq without ending or sending it"] = function()
   start()
   open_review()
   finish_screen()
-  child.type_keys("<Esc>")
-  eq(child.lua_get(ON_FINISH), false)
-  eq(child.lua_get(IN_REVIEW), true)
-  eq(child.lua_get(FINISH), vim.NIL)
+  for _, quit in ipairs({ ":q<CR>", ":wq<CR>" }) do
+    child.type_keys("iWords", "<Esc>", quit)
+    E.wait_for(FINISH .. " == nil", "the screen to close")
+    eq(child.lua_get(IN_REVIEW), true)
+    eq(log_read("check.log"), "")
+    finish_screen()
+  end
+  expect_match(finish_text(), "WordsWords", true)
 end
 
 T["finish"]["should submit to GitHub on enter with the comments and the chosen decision"] = function()
@@ -1189,11 +1185,11 @@ T["finish"]["should submit to GitHub on enter with the comments and the chosen d
   open_review()
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "note", body = "hi there" })]])
   finish_screen()
-  expect_match(finish_text(), "g ● GitHub")
+  expect_match(finish_text(), "● GitHub %(<leader>g%)")
   expect_match(finish_text(), "Comment on GitHub")
-  child.type_keys("r")
+  child.type_keys("\\r")
   expect_match(finish_text(), "Request changes on GitHub")
-  child.type_keys("<CR>")
+  child.type_keys("\\<CR>")
   E.wait_for(NO_SESSION, "the review to end")
   -- The check, the review with its line thread, the submit: three requests.
   eq({ log_count("check.log"), log_count("create.log"), log_count("adds.log"), log_count("submit.log") }, { 1, 1, 0, 1 })
@@ -1215,7 +1211,7 @@ T["finish"]["should approve with an empty body when there are no comments"] = fu
   start()
   open_review()
   finish_screen()
-  child.type_keys("a", "<CR>")
+  child.type_keys("\\a", "\\<CR>")
   E.wait_for(NO_SESSION, "the review to end")
   expect_match(log_read("submit.log"), "event:APPROVE", true)
   expect_match(log_read("submit.log"), "-f body= ", true)
@@ -1225,9 +1221,9 @@ T["finish"]["should not request changes or comment without a body or comments"] 
   start()
   open_review()
   finish_screen()
-  child.type_keys("r", "<CR>")
+  child.type_keys("\\r", "\\<CR>")
   expect_match(finish_text(), "Requesting changes needs a review body or a comment")
-  child.type_keys("c", "<CR>")
+  child.type_keys("\\c", "\\<CR>")
   expect_match(finish_text(), "Commenting needs a review body or a comment")
   vim.uv.sleep(200)
   eq(child.lua_get(ON_FINISH), true)
@@ -1241,7 +1237,7 @@ T["finish"]["should keep the screen and the comments when gh fails"] = function(
   open_review()
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "note", body = "hi" })]])
   finish_screen()
-  child.type_keys("<CR>")
+  child.type_keys("\\<CR>")
   finish_wait_text("Retry: comment on GitHub", "the retry line")
   expect_match(finish_text(), "review failed")
   eq(child.lua_get(ON_FINISH), true)
@@ -1258,15 +1254,15 @@ T["finish"]["should resume an interrupted submit after reopening without creatin
   open_review()
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "note", body = "resume me" })]])
   finish_screen()
-  child.type_keys("<CR>")
+  child.type_keys("\\<CR>")
   finish_wait_text("Retry: comment on GitHub", "the retry line")
-  child.type_keys("q")
+  child.type_keys("\\q")
   E.wait_for(NO_SESSION, "the review to pause")
   vim.fn.delete(T_DIR .. "/submit.fail")
   open_review()
   finish_screen()
   expect_match(finish_text(), "Comment on GitHub (resumes the interrupted submit)", true)
-  child.type_keys("<CR>")
+  child.type_keys("\\<CR>")
   E.wait_for(NO_SESSION, "the review to end")
   eq(log_count("create.log"), 1)
   eq(log_count("submit.log"), 2)
@@ -1280,10 +1276,10 @@ T["finish"]["should refuse to archive while a submit is interrupted"] = function
   open_review()
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "note", body = "keep me" })]])
   finish_screen()
-  child.type_keys("<CR>")
+  child.type_keys("\\<CR>")
   finish_wait_text("Retry: comment on GitHub", "the retry line")
-  child.type_keys("x")
-  expect_match(notes(), "resume it %(Enter%) or finish it on GitHub before archiving")
+  child.type_keys("\\x")
+  expect_match(notes(), "resume it %(<leader>Enter%) or finish it on GitHub before archiving")
   eq(child.lua_get(ON_FINISH), true)
   eq(child.lua_get([[require("fathom.drafts").count()]]), 1)
 end
@@ -1294,13 +1290,13 @@ T["finish"]["should unlock the drafts when the submit failed before anything was
   open_review()
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "note", body = "never sent" })]])
   finish_screen()
-  child.type_keys("<CR>")
+  child.type_keys("\\<CR>")
   finish_wait_text("Retry: comment on GitHub", "the retry line")
   local saved = child.lua_get([[require("fathom.core.review").review_load_pr(...)]], { slug(), 7 })
   eq(saved.submission, nil)
   expect_no_match(finish_text(), "resumes the interrupted submit", true)
   -- Not interrupted, so x archives.
-  child.type_keys("x")
+  child.type_keys("\\x")
   E.wait_for(NO_SESSION, "the review to end")
 end
 
@@ -1310,17 +1306,17 @@ T["finish"]["should retry only the destinations that failed"] = function()
   open_review()
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "issue", body = "retry me" })]])
   finish_screen()
-  child.type_keys("y")
+  child.type_keys("\\y")
   expect_match(finish_text(), "Comment on GitHub and copy to the clipboard")
-  child.type_keys("<CR>")
+  child.type_keys("\\<CR>")
   finish_wait_text("Retry: comment on GitHub", "the retry line")
   -- The clipboard got the export and is switched off; GitHub stays on.
   expect_match(child.fn.getreg("+"), "retry me")
-  expect_match(finish_text(), "y ○ Clipboard")
-  expect_match(finish_text(), "g ● GitHub")
+  expect_match(finish_text(), "○ Clipboard %(<leader>y%)")
+  expect_match(finish_text(), "● GitHub %(<leader>g%)")
   child.fn.setreg("+", "untouched")
   vim.fn.delete(T_DIR .. "/submit.fail")
-  child.type_keys("<CR>")
+  child.type_keys("\\<CR>")
   E.wait_for(NO_SESSION, "the review to end")
   eq(child.fn.getreg("+"), "untouched")
   expect_match(log_read("create.log"), "retry me", true)
@@ -1337,10 +1333,10 @@ T["finish"]["should send to the agent prompt on enter and quit when opened from 
   open_review()
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "note", body = "hi there" })]])
   finish_screen()
-  expect_match(finish_text(), "p ● Agent prompt")
-  expect_match(finish_text(), "g ○ GitHub")
+  expect_match(finish_text(), "● Agent prompt %(<leader>p%)")
+  expect_match(finish_text(), "○ GitHub %(<leader>g%)")
   expect_match(finish_text(), "Send to pi")
-  child.type_keys("<CR>")
+  child.type_keys("\\<CR>")
   E.wait_for(NO_SESSION, "the review to end")
   local text = table.concat(vim.fn.readfile(prompt), "\n")
   expect_match(text, "^draft\n\n")
@@ -1359,7 +1355,7 @@ T["finish"]["should offer the agent prompt when Claude Code's variables are set 
   open_review()
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "note", body = "hi" })]])
   finish_screen()
-  expect_match(finish_text(), "p ● Agent prompt")
+  expect_match(finish_text(), "● Agent prompt %(<leader>p%)")
   expect_match(finish_text(), "Send to Claude Code")
 end
 
@@ -1373,7 +1369,7 @@ T["finish"]["should hide the agent prompt when :Fathom runs from a source file, 
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "note", body = "hi" })]])
   finish_screen()
   expect_no_match(finish_text(), "Agent prompt")
-  expect_match(finish_text(), "g ● GitHub")
+  expect_match(finish_text(), "● GitHub %(<leader>g%)")
 end
 
 T["finish"]["should hide the agent prompt for a markdown file when no agent is detected"] = function()
@@ -1398,14 +1394,14 @@ T["finish"]["should say the review has unpushed commits and which drafts move to
   finish_wait_text("1 unpushed", "the unpushed count")
   local text = finish_text()
   expect_match(text, "Comment on GitHub at " .. pr_head .. " (1 draft moves to the body)", true)
-  expect_match(text, "unpushed → body  4", true)
-  expect_no_match(text, "body  1", true)
+  expect_match(text, "a.txt:4  unpushed → body", true)
+  expect_no_match(text, "a.txt:1  unpushed", true)
   -- Off GitHub, nothing moves; the header still says so.
-  child.type_keys("g", "y")
+  child.type_keys("\\g", "\\y")
   expect_no_match(finish_text(), "→ body", true)
   expect_match(finish_text(), "1 unpushed", true)
-  child.type_keys("g")
-  child.type_keys("<CR>")
+  child.type_keys("\\g")
+  child.type_keys("\\<CR>")
   E.wait_for(NO_SESSION, "the review to end")
   -- Against the PR head: the pushed line as a thread, the unpushed one in the body.
   local create = log_read("create.log")
@@ -1426,84 +1422,139 @@ T["finish"]["should not mention unpushed commits when the review's commit is on 
   expect_match(finish_text(), "⏎  Comment on GitHub\n", true)
 end
 
-T["finish"]["should toggle destinations and expand drafts with their code"] = function()
+T["finish"]["should toggle destinations and show drafts with their code and full text"] = function()
   start()
   open_review()
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "issue", body = "first line\nmore text" })]])
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 3, type = "note", body = "second" })]])
   finish_screen()
-  -- The first draft starts expanded: its code from the worktree and full text.
   expect_match(finish_text(), "1  two")
   expect_match(finish_text(), "more text")
-  child.type_keys("<Space>")
-  expect_no_match(finish_text(), "1  two")
-  expect_no_match(finish_text(), "more text")
-  child.type_keys("j", "<Space>")
   expect_match(finish_text(), "3  y")
-  -- p is not offered from the shell; g and y toggle.
-  child.type_keys("p")
-  expect_no_match(finish_text(), "Agent prompt")
-  child.type_keys("g")
-  expect_match(finish_text(), "Choose where it goes: g or y")
-  child.type_keys("y")
+  child.type_keys("\\g")
+  expect_match(finish_text(), "Destination(s): <leader>g or <leader>y", true)
+  child.type_keys("\\y")
   expect_match(finish_text(), "Copy to the clipboard")
-  child.type_keys("<CR>")
+  child.type_keys("\\<CR>")
   E.wait_for(NO_SESSION, "the review to end")
   expect_match(child.fn.getreg("+"), "`a.txt:1` %- first line")
   eq(log_read("check.log"), "")
 end
 
-T["finish"]["should move by item with j and k and keep the cursor off the labels"] = function()
+-- Two drafts on a.txt, the finish screen open.
+local function finish_with_drafts()
   start()
   open_review()
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "note", body = "one" })]])
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 2, type = "note", body = "two" })]])
   finish_screen()
-  local function cursor_on_item()
-    return child.lua_get([[(function()
-      local screen = require("fathom.ui.finish")._current()
-      return vim.api.nvim_win_get_cursor(0)[1] - 1 == screen.items[screen.state.cursor]
-    end)()]])
-  end
-  eq(child.lua_get(FINISH .. ".state.cursor"), 1)
-  eq(cursor_on_item(), true)
-  child.type_keys("j")
-  eq(child.lua_get(FINISH .. ".state.cursor"), 2)
-  eq(cursor_on_item(), true)
-  child.type_keys("j")
-  eq(child.lua_get(FINISH .. ".state.cursor"), 2)
-  child.type_keys("k", "k")
-  eq(child.lua_get(FINISH .. ".state.cursor"), 0)
-  eq(cursor_on_item(), true)
-  child.type_keys("0")
-  eq(child.fn.virtcol(".") - 1, 14)
 end
 
-T["finish"]["should open a draft in the diff with o"] = function()
+-- The drafts in the review file, as "id body".
+local function drafts_saved()
+  return child.lua_get(
+    [[vim.tbl_map(function(d) return d.id .. " " .. d.body end, require("fathom.core.review").review_load_pr(...).drafts)]],
+    { slug(), 7 }
+  )
+end
+
+T["finish"]["should edit a comment in place with Vim's keys and save it"] = function()
+  finish_with_drafts()
+  child.type_keys("/one<CR>", "cip", "better", "<Esc>")
+  eq(drafts_saved(), { "d1 better", "d2 two" })
+  child.type_keys("u")
+  eq(drafts_saved(), { "d1 one", "d2 two" })
+  child.type_keys("<C-r>")
+  eq(drafts_saved(), { "d1 better", "d2 two" })
+end
+
+T["finish"]["should delete a comment with dd on its heading, bring it back with u, and archive it"] = function()
+  finish_with_drafts()
+  local ARCHIVED = [[#require("fathom.core.review").review_archive_list(...)]]
+  child.type_keys("/a.txt:1<CR>", "dd")
+  eq(drafts_saved(), { "d2 two" })
+  expect_no_match(finish_text(), "one", true)
+  eq(child.lua_get(ARCHIVED, { slug() }), 1)
+  child.type_keys("u")
+  eq(drafts_saved(), { "d1 one", "d2 two" })
+  expect_match(finish_text(), "a.txt:1\n1  two\n\none", true)
+  eq(child.lua_get(ARCHIVED, { slug() }), 0)
+  child.type_keys("<C-r>")
+  eq(drafts_saved(), { "d2 two" })
+  eq(child.lua_get(ARCHIVED, { slug() }), 1)
+end
+
+T["finish"]["should write under the heading when inserting on it and keep it whole otherwise"] = function()
+  finish_with_drafts()
+  child.type_keys("/a.txt:1<CR>", "iNot ", "<Esc>")
+  eq(drafts_saved(), { "d1 Not one", "d2 two" })
+  for _, keys in ipairs({ { "ccgone<Esc>" }, { "D" }, { "0x" }, { "kJ" }, { "yyp" }, { "A<C-u><BS><BS><Esc>" } }) do
+    child.type_keys("gg", "/a.txt:1<CR>", unpack(keys))
+    child.type_keys("<Esc>")
+    expect_match(finish_text(), "note  a.txt:1\n", true)
+    eq(#drafts_saved(), 2)
+  end
+end
+
+T["finish"]["should leave Vim's keys alone in the list"] = function()
+  finish_with_drafts()
+  local mapped = child.lua_get([[vim.tbl_map(function(map) return map.lhs end, vim.api.nvim_buf_get_keymap(0, "n"))]])
+  eq(#mapped > 0, true)
+  for _, lhs in ipairs(mapped) do
+    expect_match(lhs, "^\\")
+  end
+end
+
+T["finish"]["should fold a comment to one line and list the keys on <leader>?"] = function()
+  finish_with_drafts()
+  child.type_keys("/a.txt:1<CR>", "zc")
+  eq(child.lua_get([[vim.fn.foldclosedend(".") - vim.fn.foldclosed(".")]]), 3)
+  eq(child.lua_get([[vim.fn.foldclosed(vim.fn.line("$"))]]), -1)
+  child.type_keys("\\?")
+  local keys = table.concat(child.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+  expect_match(keys, "<leader><CR>%s+Send")
+  expect_match(keys, "<leader>r%s+Request Changes")
+  child.type_keys("q")
+  eq(child.lua_get(ON_FINISH), true)
+end
+
+T["finish"]["should move the comment under the cursor into the body and back with u"] = function()
+  finish_with_drafts()
+  child.type_keys("G", "\\b")
+  eq(drafts_saved(), { "d1 one" })
+  expect_match(finish_text(), "- **[NOTE]** `a.txt:2` - two", true)
+  child.type_keys("u")
+  eq(drafts_saved(), { "d1 one", "d2 two" })
+  expect_no_match(finish_text(), "[NOTE]", true)
+end
+
+T["finish"]["should open the comment under the cursor in the diff with <leader>o"] = function()
   start()
   open_review()
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 3, type = "note", body = "look here" })]])
   finish_screen()
-  child.type_keys("o")
+  child.type_keys("\\o")
+  expect_match(notes(), "Put the cursor on a comment first", true)
+  child.type_keys("G", "\\o")
   E.wait_for([[require("fathom.ui.finish")._current() == nil and vim.api.nvim_win_get_cursor(0)[1] == 3]], "the draft in the diff")
   eq(child.lua_get(IN_REVIEW), true)
   eq(child.lua_get([[vim.api.nvim_get_current_win() == select(2, require("codediff.ui.lifecycle").get_windows(vim.api.nvim_get_current_tabpage()))]]), true)
 end
 
-T["finish"]["should keep a draft deleted with D in the archive and bring it back with :Fathom restore"] = function()
+T["finish"]["should keep a draft deleted with dd in the archive and bring it back with :Fathom restore"] = function()
   start()
   open_review()
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "issue", body = "Two is wrong" })]])
   child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 3, type = "note", body = "keep" })]])
   finish_screen()
-  child.type_keys("D")
+  child.type_keys("/a.txt:1<CR>", "dd")
   expect_no_match(finish_text(), "Two is wrong", true)
-  expect_match(notes(), "Deleted the issue a.txt:1; :Fathom restore brings it back", true)
+  expect_match(notes(), "Deleted the comment; u or :Fathom restore brings it back", true)
   eq(child.lua_get([[require("fathom.drafts").count()]]), 1)
   -- Its copy of the review would overwrite the draft brought back.
   child.cmd("Fathom restore")
-  expect_match(notes(), "Close the finish screen (Esc) first, then :Fathom restore", true)
-  child.type_keys("<Esc>")
+  expect_match(notes(), "Close the finish screen (:q) first, then :Fathom restore", true)
+  child.type_keys(":q<CR>")
   E.wait_for([[require("fathom.ui.finish")._current() == nil]], "the finish screen to close")
   answers("issue a.txt:1 - Two is wrong (deleted ")
   child.cmd("Fathom restore")
@@ -1512,7 +1563,7 @@ T["finish"]["should keep a draft deleted with D in the archive and bring it back
   finish_screen()
   expect_match(finish_text(), "Two is wrong", true)
   expect_match(finish_text(), "keep", true)
-  child.type_keys("<Esc>")
+  child.type_keys(":q<CR>")
   E.wait_for([[require("fathom.ui.finish")._current() == nil]], "the finish screen to close")
   child.cmd("Fathom restore")
   expect_match(notes(), "Nothing archived for #7", true)
@@ -1576,7 +1627,7 @@ T["merged"]["should say the pr is merged and show all of it when the whole pr is
   eq(#lines, 2)
   expect_match(lines[1], oids.base:sub(1, 7), true)
   expect_match(lines[2], "feature", true)
-  child.type_keys("<CR>")
+  child.type_keys("\\<CR>")
   E.wait_for(IN_REVIEW, "a review session", 15000)
   E.wait_ready("a.txt")
   eq(old_side(), { "one", "x", "y" })
@@ -1598,7 +1649,7 @@ T["merged"]["should show only what came after the commit picked, and place draft
     drafts.draft_add({ path = "a.txt", line = 2, side = "LEFT", type = "note", body = "since the base" })
   ]])
   finish_screen()
-  child.type_keys("<CR>")
+  child.type_keys("\\<CR>")
   E.wait_for(NO_SESSION, "the submit", 10000)
   -- "two" is not on the PR's old side; "x" is, on the same line.
   expect_match(log_read("create.log"), "since the base", true)
@@ -1611,7 +1662,7 @@ T["merged"]["should open nothing when the picker is closed"] = function()
   start()
   child.cmd("Fathom 7")
   E.wait_for(PICKING, "the base picker", 15000)
-  child.type_keys("q")
+  child.type_keys("\\q")
   E.wait_for([[vim.api.nvim_win_get_config(0).relative == ""]], "the picker to close")
   vim.uv.sleep(200)
   eq(child.lua_get(NO_SESSION), true)
@@ -1624,7 +1675,7 @@ T["merged"]["should carry old-side drafts when the review is opened again agains
   start()
   child.cmd("Fathom 7")
   E.wait_for(PICKING, "the base picker", 15000)
-  child.type_keys("<CR>")
+  child.type_keys("\\<CR>")
   E.wait_for(IN_REVIEW, "a review session", 15000)
   E.wait_ready("a.txt")
   child.lua([[
@@ -1633,7 +1684,7 @@ T["merged"]["should carry old-side drafts when the review is opened again agains
     drafts.draft_add({ path = "a.txt", line = 3, side = "LEFT", type = "note", body = "on y" })
   ]])
   finish_screen()
-  child.type_keys("q")
+  child.type_keys("\\q")
   E.wait_for(NO_SESSION, "the pause")
   child.cmd("Fathom 7")
   E.wait_for(PICKING, "the base picker again", 15000)
@@ -1646,7 +1697,7 @@ T["merged"]["should carry old-side drafts when the review is opened again agains
 
   -- The next open starts on the commit picked last.
   finish_screen()
-  child.type_keys("q")
+  child.type_keys("\\q")
   E.wait_for(NO_SESSION, "the pause")
   child.cmd("Fathom 7")
   E.wait_for([[vim.api.nvim_win_get_config(0).relative ~= "" and vim.api.nvim_get_current_line():find("since", 1, true) == 1]], "the picker on the last choice", 15000)
@@ -1730,11 +1781,11 @@ T["forward"]["should carry a draft, mark another outdated and reopen the diff on
   expect_match(text, "outdated", true)
   expect_match(text, "1 outdated draft blocks GitHub", true)
   expect_match(text, "core draft", true)
-  child.type_keys("<CR>")
+  child.type_keys("\\<CR>")
   eq(log_read("check.log"), "")
 end
 
-T["forward"]["should send outdated drafts to the agent prompt, marked, and fix one with m and :Fathom move"] = function()
+T["forward"]["should send outdated drafts to the agent prompt, marked, and fix one with <leader>m and :Fathom move"] = function()
   start()
   vim.fn.mkdir(T_DIR .. "/pi-editor-1", "p")
   local prompt = T_DIR .. "/pi-editor-1/prompt.md"
@@ -1751,9 +1802,9 @@ T["forward"]["should send outdated drafts to the agent prompt, marked, and fix o
   E.wait_for(REOPENED, "the reopened diff", 15000)
   E.wait_ready("a.txt")
 
-  -- m picks it; :Fathom move puts it on the cursor line.
+  -- <leader>m picks it; :Fathom move puts it on the cursor line.
   finish_screen()
-  child.type_keys("m")
+  child.type_keys("G", "\\m")
   E.wait_for([[require("fathom.ui.finish")._current() == nil]], "the finish screen to close")
   E.wait_for([[require("fathom.pr").session.move_pending ~= nil]], "the picked draft")
   child.lua([[vim.wait(200)]])
@@ -1772,7 +1823,7 @@ T["forward"]["should send outdated drafts to the agent prompt, marked, and fix o
   ]])
   finish_screen()
   expect_match(finish_text(), "Send to pi", true)
-  child.type_keys("<CR>")
+  child.type_keys("\\<CR>")
   E.wait_for(NO_SESSION, "the review to end")
   expect_match(table.concat(vim.fn.readfile(prompt), "\n"), "`a.txt:1` (outdated) - on two", true)
 end
@@ -1848,11 +1899,11 @@ T["forward"]["should follow a head rewritten before the open without force when 
   open_review()
   E.wait_for([[require("fathom.pr").session.snapshot ~= nil]], "the pull to record the head")
   finish_screen()
-  child.type_keys("q")
+  child.type_keys("\\q")
   E.wait_for(NO_SESSION, "the review to pause")
   -- The rewrite is fetched before the review opens again (the picker's fetch).
   local new = pr_push_rewritten()
-  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/remotes/origin/pr/7")
+  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/fathom/origin/pr/7")
   -- GitHub names the new head now; only the cache still names the old one.
   write_pr("", nil, new)
   open_review()
@@ -1869,6 +1920,129 @@ T["forward"]["should say so when the pr head has not moved"] = function()
   open_review()
   child.cmd("Fathom forward")
   E.wait_for([[table.concat(_G.notes, "\n"):find("is still at", 1, true) ~= nil]], "the notice")
+end
+
+T["interrupted submit"] = MiniTest.new_set({ parametrize = { { "its plan" }, { "no plan, as earlier versions left it" } } })
+
+-- Send `line` of a.txt with the create lost, and pause the review.
+local function submit_interrupt(line, recorded)
+  vim.fn.writefile({}, T_DIR .. "/create.fail")
+  start()
+  open_review()
+  child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = ..., type = "note", body = "about two" })]], { line })
+  finish_screen()
+  child.type_keys("\\<CR>")
+  finish_wait_text("Retry: comment on GitHub", "the retry line")
+  child.type_keys("\\q")
+  E.wait_for(NO_SESSION, "the review to pause")
+  vim.fn.delete(T_DIR .. "/create.fail")
+  if recorded ~= "its plan" then
+    child.lua(
+      [[local core = require("fathom.core.review")
+      local review = core.review_load_pr(...)
+      assert(review.submission.plan and review.submission.create_sent)
+      review.submission.plan = nil
+      assert(core.review_save(review))]],
+      { slug(), 7 }
+    )
+  end
+end
+
+local function submit_resume()
+  open_review()
+  finish_screen()
+  vim.uv.sleep(300) -- the screen looks for unpushed commits in the background
+  child.type_keys("\\<CR>")
+  E.wait_for(NO_SESSION, "the review to end")
+  eq(log_count("create.log"), 2)
+end
+
+T["interrupted submit"]["should send the lines it began with when the worktree got a commit since, with"] = function(recorded)
+  local commit = vim.trim(E.git(agent, "rev-parse", "HEAD"))
+  submit_interrupt(1, recorded)
+  vim.fn.writefile({ "new", "newer", "two", "x", "y" }, agent .. "/a.txt")
+  E.git(agent, "commit", "-q", "-am", "since")
+  submit_resume()
+  local _, same = log_read("create.log"):gsub("commit=" .. commit, "")
+  eq(same, 2)
+  local _, lines = log_read("create.log"):gsub("l1=1%f[%D]", "")
+  eq(lines, 2)
+  expect_no_match(log_read("submit.log"), "about two", true)
+end
+
+T["interrupted submit"]["should send the lines it began with when the unpushed commits were pushed since, with"] = function(recorded)
+  local commit = vim.trim(E.git(agent, "rev-parse", "HEAD"))
+  vim.fn.writefile({ "new", "two", "x", "y" }, agent .. "/a.txt")
+  E.git(agent, "commit", "-q", "-am", "unpushed")
+  submit_interrupt(2, recorded)
+  E.git(agent, "push", "-q", "origin", "feature")
+  E.git(origin, "update-ref", "refs/pull/7/head", "refs/heads/feature")
+  submit_resume()
+  local _, same = log_read("create.log"):gsub("commit=" .. commit, "")
+  eq(same, 2)
+  local _, lines = log_read("create.log"):gsub("l1=1%f[%D]", "")
+  eq(lines, 2)
+end
+
+T["finish"]["should say what a review submitted in the browser lacks, keep the drafts, and never send them again"] = function()
+  vim.fn.writefile({}, T_DIR .. "/submit.fail")
+  start()
+  open_review()
+  child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "note", body = "left out" })]])
+  finish_screen()
+  child.type_keys("\\a", "\\<CR>")
+  finish_wait_text("Retry: approve on GitHub", "the retry line")
+  -- Submitted in the browser as a comment, without the draft.
+  vim.fn.delete(T_DIR .. "/submit.fail")
+  vim.fn.writefile({}, T_DIR .. "/review.submitted")
+  child.type_keys("\\<CR>")
+  finish_wait_text("already submitted on GitHub", "the report")
+  local saved = child.lua_get([[require("fathom.core.review").review_load_pr(...)]], { slug(), 7 })
+  eq(saved.submission.state, "done")
+  expect_match(saved.submission.lacks, "1 comment is not in it (a.txt:1); it is commented, not approved", true)
+  eq(#saved.drafts, 1)
+  child.type_keys("\\<CR>")
+  finish_wait_text("this review was already submitted", "the refusal")
+  eq({ log_count("create.log"), log_count("submit.log") }, { 1, 1 })
+  child.type_keys("\\x")
+  E.wait_for(NO_SESSION, "the review to end")
+end
+
+T["enterprise"] = MiniTest.new_set()
+
+-- The clone's remote is `url`; git still talks to the local origin.
+local function remote_set(url)
+  E.git(repo, "config", "url." .. origin .. ".insteadOf", url)
+  E.git(repo, "remote", "set-url", "origin", url)
+  vim.fn.writefile({ "#!/bin/sh", 'case "$2" in work) echo "hostname github.com" ;; *) echo "hostname $2" ;; esac' }, T_DIR .. "/bin/ssh")
+  vim.fn.setfperm(T_DIR .. "/bin/ssh", "rwxr-xr-x")
+end
+
+local function submit_one()
+  start()
+  open_review()
+  child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "note", body = "hi" })]])
+  finish_screen()
+  child.type_keys("\\<CR>")
+  E.wait_for(NO_SESSION, "the review to end")
+end
+
+T["enterprise"]["should read from and submit to the remote's own server, and keep its reviews apart"] = function()
+  remote_set("https://ghe.corp.example/o/r.git")
+  submit_one()
+  local log = log_read("graphql.log")
+  local _, requests = log:gsub("api graphql", "")
+  local _, hosted = log:gsub("api graphql %-%-hostname ghe%.corp%.example ", "")
+  eq(hosted, requests)
+  eq(#child.lua_get([[require("fathom.core.review").review_archive_list("ghe.corp.example:o/r")]]), 1)
+  eq(child.lua_get([[require("fathom.core.review").review_archive_list("o/r")]]), {})
+end
+
+T["enterprise"]["should leave the server to gh, and the stored paths as they were, when an ssh alias is github.com"] = function()
+  remote_set("git@work:o/r.git")
+  submit_one()
+  expect_no_match(log_read("graphql.log"), "--hostname", true)
+  eq(#child.lua_get([[require("fathom.core.review").review_archive_list("o/r")]]), 1)
 end
 
 return T

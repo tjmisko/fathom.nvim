@@ -2,7 +2,12 @@
 -- cache. Every file carries a `version`; every write goes to a temp file in
 -- the same directory and is renamed into place, so a crash never leaves half
 -- a file. A file this build cannot read (corrupt, or written by a newer
--- fathom) is reported, never overwritten.
+-- fathom) is reported, never overwritten; only the cache, which the next pull
+-- fills again, asks for a corrupt one to be replaced.
+--
+-- lock_with keeps two Neovims from changing one file at once: a lock file
+-- beside it, held for one read and write. A lock whose owner crashed is taken
+-- over, and waiting for one is cut short, so neither holds up the editor.
 
 local M = {}
 
@@ -29,15 +34,25 @@ function M.cache_root()
   return cache_root_override or (vim.fn.stdpath("cache") .. "/fathom")
 end
 
+-- A file name may be 255 bytes; the longest around a segment (a draft's
+-- archive while it is a temp file) adds up to 55.
+local SEGMENT_BYTES_MAX = 200
+
 ---Percent-encode everything outside [A-Za-z0-9_.-], and a leading dot, so a
----name is one safe path segment and two names never collide.
+---name is one safe path segment and two names never collide. A segment too
+---long for a file name is cut, with "~" and a hash of the name at its end.
 ---@param name string
 ---@return string
 local function segment_encode(name)
   local encoded = name:gsub("[^%w%-_.]", function(char)
     return string.format("%%%02X", char:byte())
   end)
-  return (encoded:gsub("^%.", "%%2E"))
+  encoded = encoded:gsub("^%.", "%%2E")
+  if #encoded <= SEGMENT_BYTES_MAX then
+    return encoded
+  end
+  local hash = vim.fn.sha256(name):sub(1, 16)
+  return encoded:sub(1, SEGMENT_BYTES_MAX - #hash - 1) .. "~" .. hash
 end
 
 ---Filesystem-safe form of "owner/name", e.g. "tjmisko%2Ffathom-ops".
@@ -111,6 +126,8 @@ function M.review_local_path(repo, branch)
   if not branch_slug then
     return nil, branch_err
   end
+  -- "local-foo.reviewed.json" holds the reviewed marks of the branch foo.
+  branch_slug = branch_slug:gsub("%.reviewed$", "%%2Ereviewed")
   return string.format("%s/local-%s.json", dir, branch_slug)
 end
 
@@ -144,9 +161,12 @@ end
 ---@return string|nil content
 ---@return string|nil err nil with nil content means the file is missing
 local function file_read(path)
-  local fd = vim.uv.fs_open(path, "r", 438)
+  local fd, open_err, open_code = vim.uv.fs_open(path, "r", 438)
   if not fd then
-    return nil, nil
+    if open_code == "ENOENT" then
+      return nil, nil
+    end
+    return nil, string.format("could not open %s: %s", path, tostring(open_err))
   end
   local stat = vim.uv.fs_fstat(fd)
   local content = stat and vim.uv.fs_read(fd, stat.size, 0)
@@ -188,21 +208,28 @@ local temp_counter = 0
 
 ---Write `data` as JSON with `version` set, atomically: a temp file in the same
 ---directory, flushed, then renamed over the target. Refuses to replace a file
----written by a newer version.
+---it cannot read: written by a newer version, corrupt, or not opening.
 ---@param path string
 ---@param data table
 ---@param version integer
+---@param opts { corrupt_replace: boolean|nil }|nil corrupt_replace: for a file that can be fetched again
 ---@return boolean|nil ok
 ---@return string|nil err
-function M.json_write(path, data, version)
+function M.json_write(path, data, version, opts)
   if type(data) ~= "table" then
     return nil, "data must be a table"
   end
-  local existing = file_read(path)
+  local existing, existing_err = file_read(path)
+  if existing_err then
+    return nil, existing_err
+  end
   if existing then
     local ok, decoded = pcall(vim.json.decode, existing)
     if ok and type(decoded) == "table" and type(decoded.version) == "number" and decoded.version > version then
       return nil, string.format("%s was written by a newer fathom (version %d); not overwriting", path, decoded.version)
+    end
+    if not (ok and type(decoded) == "table") and not (opts and opts.corrupt_replace) then
+      return nil, "corrupt file: " .. path .. "; not overwriting"
     end
   end
 
@@ -257,6 +284,147 @@ function M.file_delete(path)
     return nil, tostring(err)
   end
   return true
+end
+
+-- Locks ------------------------------------------------------------------------
+
+-- How long to wait for another Neovim to finish its write. A write takes
+-- milliseconds, so a longer wait means something is wrong.
+M.LOCK_WAIT_MS = 1000
+-- A lock this old is left over, whoever its owner is: process ids are reused,
+-- and one from another machine cannot be checked.
+M.LOCK_STALE_S = 10
+-- A lock file without its owner's name in it: that Neovim died in between.
+M.LOCK_UNNAMED_STALE_S = 2
+
+local lock_counter = 0
+
+---@param path string
+---@param token string
+---@return boolean|nil created
+---@return string|nil err_code
+---@return string|nil err
+local function lock_create(path, token)
+  local fd, err, code = vim.uv.fs_open(path, "wx", 420)
+  if not fd then
+    return nil, code, err
+  end
+  vim.uv.fs_write(fd, token, 0)
+  vim.uv.fs_close(fd)
+  return true
+end
+
+---Is the lock left over from a Neovim that is gone?
+---@param path string
+---@param stale_s integer|nil the age that makes it so whoever owns it; LOCK_STALE_S when nil
+---@return boolean
+local function lock_is_stale(path, stale_s)
+  local stat = vim.uv.fs_stat(path)
+  if not stat then
+    return false
+  end
+  local age = math.abs(os.time() - stat.mtime.sec)
+  if age > (stale_s or M.LOCK_STALE_S) then
+    return true
+  end
+  local pid, host = (file_read(path) or ""):match("^(%d+) (%S+) %d+$")
+  if not pid then
+    return age > M.LOCK_UNNAMED_STALE_S
+  end
+  if host ~= vim.uv.os_gethostname() then
+    return false
+  end
+  local alive, _, code = vim.uv.kill(tonumber(pid), 0)
+  return not alive and code == "ESRCH"
+end
+
+---Remove a stale lock. One Neovim at a time, checking again once alone:
+---otherwise the second to notice would remove the lock the first just took.
+---@param path string
+---@param token string
+---@param stale_s integer|nil
+local function lock_stale_remove(path, token, stale_s)
+  local guard = path .. ".stale"
+  if not lock_create(guard, token) then
+    local stat = vim.uv.fs_stat(guard)
+    if stat and math.abs(os.time() - stat.mtime.sec) > M.LOCK_STALE_S then
+      vim.uv.fs_unlink(guard)
+    end
+    return
+  end
+  if lock_is_stale(path, stale_s) then
+    vim.uv.fs_unlink(path)
+  end
+  vim.uv.fs_unlink(guard)
+end
+
+---Run `fn` while holding the lock of `path` ("<path>.lock"), and give back
+---what it returns. nil and an error when another Neovim keeps the lock longer
+---than LOCK_WAIT_MS, or the lock cannot be made; `fn` has not run then. The
+---lock is let go when `fn` errors. Not reentrant: `fn` must not lock the same
+---path again.
+---@param path string
+---@param fn fun(): ...
+---@return any ...
+function M.lock_with(path, fn)
+  local lock = path .. ".lock"
+  pcall(vim.fn.mkdir, vim.fs.dirname(path), "p")
+  lock_counter = lock_counter + 1
+  local token = string.format("%d %s %d", vim.uv.os_getpid(), vim.uv.os_gethostname(), lock_counter)
+  local deadline = vim.uv.hrtime() + M.LOCK_WAIT_MS * 1e6
+  while true do
+    local created, code, err = lock_create(lock, token)
+    if created then
+      break
+    end
+    if code ~= "EEXIST" then
+      return nil, "could not lock " .. path .. ": " .. tostring(err)
+    end
+    if lock_is_stale(lock) then
+      lock_stale_remove(lock, token)
+    end
+    if vim.uv.hrtime() > deadline then
+      return nil, "another Neovim is writing " .. path .. "; try again"
+    end
+    -- uv.sleep, not vim.wait: no event may run in between. Uneven, so two
+    -- Neovims that keep writing do not stay in step.
+    vim.uv.sleep(1 + vim.uv.hrtime() % 8)
+  end
+  local results = vim.F.pack_len(pcall(fn))
+  if file_read(lock) == token then
+    vim.uv.fs_unlink(lock)
+  end
+  if not results[1] then
+    error(results[2], 0)
+  end
+  return unpack(results, 2, results.n)
+end
+
+-- A claim outlasts any request; one this old was never let go.
+M.CLAIM_STALE_S = 600
+
+---Claim `path` ("<path>.claim") for work that takes a while and waits on the
+---network, where lock_with is only for a write. Never waits.
+---@param path string
+---@return fun()|nil release let the claim go; safe to call twice
+---@return string|nil err another Neovim has it
+function M.claim_take(path)
+  local claim = path .. ".claim"
+  pcall(vim.fn.mkdir, vim.fs.dirname(path), "p")
+  lock_counter = lock_counter + 1
+  local token = string.format("%d %s %d", vim.uv.os_getpid(), vim.uv.os_gethostname(), lock_counter)
+  if lock_is_stale(claim, M.CLAIM_STALE_S) then
+    lock_stale_remove(claim, token, M.CLAIM_STALE_S)
+  end
+  local created, code, err = lock_create(claim, token)
+  if not created then
+    return nil, code == "EEXIST" and "another Neovim has it" or tostring(err)
+  end
+  return function()
+    if file_read(claim) == token then
+      vim.uv.fs_unlink(claim)
+    end
+  end
 end
 
 return M

@@ -230,4 +230,10 @@ T["cache_age"]["should never be negative when the clock went back"] = function()
   eq(cache.cache_age({ fetched_at = 500 }, 100), 0)
 end
 
+T["cache_replace"]["should replace a corrupt file when a pull lands"] = function()
+  file_write_raw(storage.cache_pr_path("o/r", 18), "{oops")
+  assert(cache.cache_replace("o/r", 18, snapshot(), 100))
+  eq(cache.cache_read("o/r", 18).title, "Add the thing")
+end
+
 return T

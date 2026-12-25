@@ -146,6 +146,30 @@ local function lines_clean(text)
   return out
 end
 
+---The review with its drafts on the lines the files on disk have now. A PR
+---review's lines are those of the commit under review, but an agent reads the
+---checkout, where you may have edited above them. Outdated drafts and the old
+---side stay as they are.
+---@param review fathom.Review
+---@param session table|nil the open review
+---@return fathom.Review review itself when nothing moves
+function M.review_on_disk(review, session)
+  if type(session) ~= "table" or session.kind == "local" or not session.worktree then
+    return review
+  end
+  local line_map = require("fathom.line_map")
+  local copy = vim.deepcopy(review)
+  for _, draft in ipairs(copy.drafts) do
+    local anchor = draft.anchor
+    if anchor and anchor.line and anchor.side ~= "LEFT" and not draft.outdated then
+      local place = { root = session.worktree, rev = anchor.commit, path = anchor.path }
+      local first, last = line_map.on_disk(place, anchor.line, anchor.line_end or anchor.line)
+      anchor.line, anchor.line_end = first, last > first and last or nil
+    end
+  end
+  return copy
+end
+
 ---The review as markdown: the body, then the header and a numbered list of
 ---drafts. A draft's later lines are indented under its item. No line ends in
 ---whitespace. Empty when there is neither a body nor a draft.
@@ -235,7 +259,8 @@ function M.agent_prompt_write(target, markdown)
     if name == "" then
       return nil, "the prompt buffer has no file"
     end
-    local lines = M.prompt_lines(vim.api.nvim_buf_get_lines(buf, 0, -1, false), markdown)
+    local lines_before = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    local lines = M.prompt_lines(lines_before, markdown)
     local was_modifiable = vim.bo[buf].modifiable
     vim.bo[buf].modifiable = true
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
@@ -244,7 +269,11 @@ function M.agent_prompt_write(target, markdown)
       vim.cmd("silent write!")
     end)
     if not ok then
-      return nil, "could not save the prompt: " .. tostring(err)
+      -- As it was, or a retry would add the review a second time.
+      vim.bo[buf].modifiable = true
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines_before)
+      vim.bo[buf].modifiable = was_modifiable
+      return nil, "could not save the prompt: " .. (tostring(err):match("E%d+:[^\n]*") or tostring(err))
     end
     return true
   end

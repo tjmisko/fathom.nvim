@@ -97,14 +97,15 @@ T["should submit the comment when :wq is typed"] = function()
   eq(child.lua_get(POPUP_WINS), {})
 end
 
-T["should keep the popup open and store nothing when :w is typed"] = function()
+T["should store the comment once and keep the popup open when :w is typed"] = function()
   open_popup()
   child.type_keys("draft", "<Esc>", ":w<CR>")
-  vim.uv.sleep(200)
-  eq(count(), 0)
-  eq(#child.lua_get(POPUP_WINS), 2)
-  child.type_keys(":q<CR>") -- written, so :q submits what was written
   E.wait_for([[require("fathom.drafts").count() == 1]], "comment stored")
+  eq(#child.lua_get(POPUP_WINS), 2)
+  child.type_keys("A, longer", "<Esc>", ":w<CR>", ":q<CR>")
+  E.wait_for(E.BACK_IN_DIFF, "focus back in diff")
+  eq(child.lua_get(E.DRAFTS .. "[1].body"), "draft, longer")
+  eq(count(), 1)
 end
 
 T["should refuse :q and keep the popup when the text is not written"] = function()

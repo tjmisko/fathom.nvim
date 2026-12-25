@@ -3,9 +3,11 @@
 -- threads from a PR's cached snapshot, on codediff's buffers and on ordinary
 -- file buffers (notes). The review file and the snapshot are the source of
 -- truth: everything here is drawn again from them whenever codediff
--- (re)creates its buffers or they change. The one thing read back is where
--- a note's lines went after its file was edited and written
--- (sync_positions), for working-tree reviews only.
+-- (re)creates its buffers or they change. Lines are stored on one version of
+-- the file and drawn where that version's lines are in the buffer
+-- (items_placed, line_map.lua). The one thing read back is where a note's
+-- lines went after its file was edited and written (sync_positions), for
+-- working-tree reviews only.
 --
 -- The item functions (items_*, nav_*, item_*, pad_*) are plain data in, data
 -- out, and tested directly; refresh() draws them. Nothing here waits on the
@@ -14,7 +16,7 @@ local M = {}
 
 local ns = vim.api.nvim_create_namespace("fathom_threads")
 local ns_padding = vim.api.nvim_create_namespace("fathom_padding")
-local ns_track = vim.api.nvim_create_namespace("fathom_track")
+local line_map = require("fathom.line_map")
 
 M.namespace = ns
 M.namespace_padding = ns_padding
@@ -46,6 +48,9 @@ M.VIRT_WIDTH_MAX = 80
 ---@field line integer first line, 1-based
 ---@field line_end integer last line
 ---@field file boolean a file-level thread or draft, drawn on line 1
+---@field rev string|nil the commit its lines are of, or "WORKTREE"; nil when not known
+---@field at integer|nil first buffer line it is on, once placed (items_placed); its own line until then
+---@field at_end integer|nil
 ---@field state "draft"|"open"|"resolved"|"outdated"
 ---@field thread fathom.CacheThread|nil the thread, for kind "thread"
 ---@field comments table[] the thread's comments GitHub shows (pending ones left out)
@@ -117,6 +122,14 @@ function M.draft_state(draft, commit)
   return "draft"
 end
 
+---The buffer lines an item is on; its own lines before it is placed.
+---@param item fathom.ThreadItem
+---@return integer first
+---@return integer last
+local function item_at(item)
+  return item.at or item.line, item.at_end or item.at or item.line_end
+end
+
 local SIDE_RANK = { RIGHT = 0, LEFT = 1 }
 local KIND_RANK = { thread = 0, draft = 1 }
 
@@ -124,8 +137,9 @@ local KIND_RANK = { thread = 0, draft = 1 }
 ---@param b fathom.ThreadItem
 ---@return boolean
 local function item_less(a, b)
-  if a.line ~= b.line then
-    return a.line < b.line
+  local a_line, b_line = item_at(a), item_at(b)
+  if a_line ~= b_line then
+    return a_line < b_line
   end
   if a.side ~= b.side then
     return SIDE_RANK[a.side] < SIDE_RANK[b.side]
@@ -174,6 +188,9 @@ function M.items_build(snapshot, drafts, opts)
           line = where.line or 1,
           line_end = where.line_end or where.line or 1,
           file = where.line == nil,
+          -- An outdated thread's lines are of the commit it was made on,
+          -- which the snapshot does not name.
+          rev = line_number(thread.line) and where.side == "RIGHT" and string_nonempty(snapshot.head_oid) and snapshot.head_oid or nil,
           state = M.thread_state(thread),
           thread = thread,
           comments = comments,
@@ -201,6 +218,7 @@ function M.items_build(snapshot, drafts, opts)
         line = line or 1,
         line_end = (line and line_end and line_end >= line) and line_end or line or 1,
         file = line == nil,
+        rev = anchor.commit or commit,
         state = M.draft_state(draft, commit),
         comments = {},
         drafts = { draft },
@@ -226,7 +244,8 @@ end
 function M.items_at(items, path, side, line)
   local out = {}
   for _, item in ipairs(items) do
-    if item.path == path and item.side == side and line >= item.line and line <= item.line_end then
+    local first, last = item_at(item)
+    if item.path == path and item.side == side and line >= first and line <= last then
       table.insert(out, item)
     end
   end
@@ -341,7 +360,7 @@ function M.nav_target(ordered, file_order, position, delta, current_key)
   ---@param item fathom.ThreadItem
   ---@return integer -1, 0 or 1: the item before, at, or after the position
   local function compare(item)
-    local key = { index_of[item.path], item.line, SIDE_RANK[item.side] }
+    local key = { index_of[item.path], (item_at(item)), SIDE_RANK[item.side] }
     for i = 1, 3 do
       if key[i] ~= here[i] then
         return key[i] < here[i] and -1 or 1
@@ -411,6 +430,69 @@ function M.when_text(iso, now)
   return overview.ago(now - at)
 end
 
+---What a comment or draft says, on a canvas: its markdown, as the overview
+---shows it. The text of a resolved thread is dimmed.
+---@param canvas fathom.Canvas
+---@param body string
+---@param indent integer
+---@param width integer
+---@param dimmed boolean
+function M.body_render(canvas, body, indent, width, dimmed)
+  local row_first, span_first, snippet_first = #canvas.lines, #canvas.spans + 1, #canvas.snippets + 1
+  require("fathom.ui.overview").markdown_render(canvas, body, indent, width)
+  while #canvas.lines > row_first and vim.trim(canvas.lines[#canvas.lines]) == "" do
+    table.remove(canvas.lines)
+  end
+  if not dimmed then
+    return
+  end
+  for index = #canvas.spans, span_first, -1 do
+    table.remove(canvas.spans, index)
+  end
+  for index = #canvas.snippets, snippet_first, -1 do
+    table.remove(canvas.snippets, index)
+  end
+  for row = row_first, #canvas.lines - 1 do
+    local length = #canvas.lines[row + 1]
+    if length > indent then
+      table.insert(canvas.spans, { row, indent, length, "FathomMuted" })
+    end
+  end
+end
+
+---A canvas's lines as virtual lines, each after `lead`.
+---@param canvas fathom.Canvas
+---@param lead { [1]: string, [2]: string }
+---@param group_default string
+---@return table[]
+local function canvas_chunks(canvas, lead, group_default)
+  local out = {}
+  for _ = 1, #canvas.lines do
+    table.insert(out, { lead })
+  end
+  local cols = {}
+  -- Spans come in the order the text was written, so they never overlap.
+  for _, span in ipairs(canvas.spans) do
+    local row = span[1] + 1
+    local text = canvas.lines[row]
+    if text and span[3] > span[2] then
+      local col = cols[row] or 0
+      if span[2] > col then
+        table.insert(out[row], { text:sub(col + 1, span[2]), group_default })
+      end
+      table.insert(out[row], { text:sub(span[2] + 1, span[3]), span[4] })
+      cols[row] = span[3]
+    end
+  end
+  for row, text in ipairs(canvas.lines) do
+    local col = cols[row] or 0
+    if col < #text or col == 0 then
+      table.insert(out[row], { text:sub(col + 1), group_default })
+    end
+  end
+  return out
+end
+
 ---Virtual lines for a thread under its last line (ui.virtual_text): each
 ---comment's author and time, then its text, comments apart by a dashed rule.
 ---@param item fathom.ThreadItem
@@ -440,13 +522,12 @@ function M.item_virt_lines(item, width, now, viewer, draft_label)
       table.insert(head, { "  " .. right, "FathomMuted" })
     end
     table.insert(lines, head)
-    local wrapped = frame.text_wrap(entry.body, text_width)
-    if #wrapped == 0 then
-      wrapped = { "" }
+    local canvas = frame.canvas_new()
+    M.body_render(canvas, entry.body, 0, text_width, item.state == "resolved")
+    if #canvas.lines == 0 then
+      canvas.line()
     end
-    for _, text in ipairs(wrapped) do
-      table.insert(lines, { bar, { text, body_hl } })
-    end
+    vim.list_extend(lines, canvas_chunks(canvas, bar, body_hl))
   end
   return lines
 end
@@ -495,6 +576,86 @@ function M.session_items(session)
   return M.items_build(snapshot, review and review.drafts or {}, opts), viewer
 end
 
+---Whether `buf` is the file on disk at `path` in `root`, not a revision of it.
+---@param buf integer
+---@param root string
+---@param path string
+---@return boolean
+local function buffer_is_file(buf, root, path)
+  if vim.bo[buf].buftype ~= "" then
+    return false
+  end
+  local name = vim.api.nvim_buf_get_name(buf)
+  return (vim.uv.fs_realpath(name) or name) == (vim.uv.fs_realpath(root .. "/" .. path) or root .. "/" .. path)
+end
+
+---An item with the buffer lines it is on. A thread on lines of a PR head
+---that is not here to compare with is shown on the file.
+---@param item fathom.ThreadItem
+---@param buf integer
+---@return fathom.ThreadItem placed a copy
+function M.item_placed(item, buf)
+  local placed = vim.tbl_extend("force", {}, item)
+  if item.file then
+    placed.at, placed.at_end = 1, 1
+    return placed
+  end
+  local root = line_map.root_current()
+  local place = root and line_map.place_of(buf, root, item.path, item.side, item.rev) or nil
+  local known
+  if item.kind == "draft" then
+    placed.at, placed.at_end = line_map.draft_shown(buf, place, item.drafts[1])
+    return placed
+  end
+  placed.at, placed.at_end, known = line_map.shown(buf, place, item.line, item.line_end)
+  if not known then
+    placed.file, placed.at, placed.at_end = true, 1, 1
+  end
+  return placed
+end
+
+---The items on one side of a file, each with the lines of `buf` it is on.
+---GitHub names a renamed file by its new path on both sides, drafts name the
+---old side by the old one, so the old side takes either.
+---@param items fathom.ThreadItem[]
+---@param buf integer the buffer showing that side of the file
+---@param path string|nil
+---@param side "LEFT"|"RIGHT"
+---@param path_other string|nil the file's path on the other side
+---@return fathom.ThreadItem[]
+function M.items_placed(items, buf, path, side, path_other)
+  local out = {}
+  if not path or not vim.api.nvim_buf_is_valid(buf) then
+    return out
+  end
+  for _, item in ipairs(items) do
+    if item.side == side and (item.path == path or (side == "LEFT" and path_other and item.path == path_other)) then
+      local placed = M.item_placed(item, buf)
+      placed.path = path
+      table.insert(out, placed)
+    end
+  end
+  table.sort(out, item_less)
+  return out
+end
+
+---Remember where the working tree's drafts are on a file's buffer, so
+---sync_positions can follow edits. Outdated drafts stay where they are: they
+---are on no line of this file any more, and moving one would call it fixed.
+---@param buf integer
+---@param placed fathom.ThreadItem[]
+local function drafts_track(buf, placed)
+  local root = line_map.root_current()
+  local entries = {}
+  for _, item in ipairs(placed) do
+    local wanted = item.kind == "draft" and not item.file and item.state == "draft" and item.rev == line_map.WORKTREE
+    if wanted and root and buffer_is_file(buf, root, item.path) then
+      table.insert(entries, { draft = item.drafts[1], first = item.at, last = item.at_end })
+    end
+  end
+  line_map.track(buf, entries)
+end
+
 ---What a draft says next to its author in the open review.
 ---@return string
 function M.draft_label()
@@ -524,14 +685,15 @@ function M.draw(buf, items, path, side, opts)
   local count = vim.api.nvim_buf_line_count(buf)
   for _, item in ipairs(M.items_of(items, path, side)) do
     local sign = M.SIGNS[item.state] or M.SIGNS.open
-    local row = math.min(item.line, count) - 1
+    local first, last_line = item_at(item)
+    local row = math.min(first, count) - 1
     pcall(vim.api.nvim_buf_set_extmark, buf, ns, row, 0, {
       sign_text = sign.text,
       sign_hl_group = sign.hl,
       priority = item.kind == "thread" and 20 or 30,
     })
     if opts.virtual_text then
-      local last = math.min(item.line_end, count) - 1
+      local last = math.min(last_line, count) - 1
       local virt_lines = M.item_virt_lines(item, opts.width, opts.now, opts.viewer, opts.draft_label)
       local ok = pcall(vim.api.nvim_buf_set_extmark, buf, ns, last, 0, { virt_lines = virt_lines })
       if ok then
@@ -614,24 +776,18 @@ local function width_for(buf)
   return M.VIRT_WIDTH_MAX
 end
 
----@type table<integer, table<string, { start: integer, stop: integer|nil }>> tracking extmarks by buffer and draft id
-local tracked = {}
-
 ---Draw the current review's drafts on an ordinary file buffer (notes outside
----a diff), on the new side, and remember where each draft starts and ends
----so sync_positions can follow edits.
+---a diff), on the new side, and track them (see sync_positions).
 ---@param buf integer|nil
 function M.render_plain_buffer(buf)
   buf = buf or vim.api.nvim_get_current_buf()
   if not vim.api.nvim_buf_is_valid(buf) then
     return
   end
-  local diff_tab = require("fathom.diff_tab")
-  local file = diff_tab.file_plain(buf)
-  vim.api.nvim_buf_clear_namespace(buf, ns_track, 0, -1)
-  tracked[buf] = nil
+  local file = require("fathom.diff_tab").file_plain(buf)
   if not file then
     vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+    line_map.track(buf, {})
     return
   end
   local ok, items = pcall(M.session_items, require("fathom.drafts").session_active())
@@ -639,47 +795,25 @@ function M.render_plain_buffer(buf)
     items = {}
   end
   require("fathom.ui.frame").highlights_setup()
-  M.draw(buf, items, file, "RIGHT", {
+  local placed = M.items_placed(items, buf, file, "RIGHT")
+  M.draw(buf, placed, file, "RIGHT", {
     virtual_text = M.virtual_text_enabled(),
     width = width_for(buf),
     now = os.time(),
     draft_label = M.draft_label(),
   })
-  local count = vim.api.nvim_buf_line_count(buf)
-  tracked[buf] = {}
-  for _, item in ipairs(M.items_of(items, file, "RIGHT")) do
-    local draft = item.kind == "draft" and item.drafts[1] or nil
-    if draft and not item.file and item.line <= count then
-      local start = vim.api.nvim_buf_set_extmark(buf, ns_track, item.line - 1, 0, {})
-      local stop = nil
-      if item.line_end > item.line and item.line_end <= count then
-        stop = vim.api.nvim_buf_set_extmark(buf, ns_track, item.line_end - 1, 0, {})
-      end
-      tracked[buf][draft.id] = { start = start, stop = stop }
-    end
-  end
+  drafts_track(buf, placed)
 end
 
----The 1-based line a tracking extmark sits on now.
----@param buf integer
----@param mark_id integer|nil
----@return integer|nil line nil without a mark, or when it is gone
-local function track_line(buf, mark_id)
-  if not mark_id then
-    return nil
-  end
-  local row = vim.api.nvim_buf_get_extmark_by_id(buf, ns_track, mark_id, {})[1]
-  return row and row + 1
-end
-
----Edits move the extmarks; write the lines the drafts ended up on back to the
----review, so notes keep pointing at the same code after lines are added or
----removed above them. Only a working-tree review moves (drafts.drafts_relocate).
+---Edits move the tracking marks; once the file is written, store the lines
+---the drafts ended up on, so notes keep pointing at the same code after lines
+---are added or removed above them. Only a working-tree review moves
+---(drafts.drafts_relocate).
 ---@param buf integer
 ---@return integer moved
 function M.sync_positions(buf)
-  local marks = tracked[buf]
-  if not marks or not vim.api.nvim_buf_is_valid(buf) then
+  local lines_by_id = line_map.tracks_read(buf)
+  if next(lines_by_id) == nil then
     return 0
   end
   local drafts = require("fathom.drafts")
@@ -688,21 +822,20 @@ function M.sync_positions(buf)
     return 0
   end
   local moves = {}
-  for id, ids in pairs(marks) do
+  for id, lines in pairs(lines_by_id) do
     local draft = require("fathom.core.review").review_draft_find(review, id)
-    local line = track_line(buf, ids.start)
-    if draft and draft.anchor and draft.anchor.line and line then
-      local last = track_line(buf, ids.stop)
-      -- A range whose lines were deleted down to one is a single line now.
-      local line_end = last and last > line and last or nil
-      if line ~= draft.anchor.line or line_end ~= draft.anchor.line_end then
-        moves[id] = { line = line, line_end = line_end }
-      end
+    local anchor = draft and draft.anchor
+    if anchor and anchor.line and (lines.line ~= anchor.line or lines.line_end ~= anchor.line_end) then
+      moves[id] = lines
     end
   end
-  local moved = drafts.drafts_relocate(moves)
+  local moved, err = drafts.drafts_relocate(moves)
+  if err then
+    vim.notify("Could not move the drafts with the edit: " .. err, vim.log.levels.WARN, { title = "fathom.nvim" })
+  end
   if moved > 0 then
     M.render_plain_buffer(buf)
+    M.refresh()
   end
   return moved
 end
@@ -726,10 +859,14 @@ function M.refresh()
   local now = os.time()
   local label = M.draft_label()
   local heights_by_side = { LEFT = {}, RIGHT = {} }
-  for _, pane in ipairs({ { orig_buf, orig_path, "LEFT" }, { mod_buf, mod_path, "RIGHT" } }) do
+  for _, pane in ipairs({ { orig_buf, orig_path, "LEFT", mod_path }, { mod_buf, mod_path, "RIGHT", orig_path } }) do
     local buf, path, side = pane[1], pane[2], pane[3]
-    if buf then
-      local heights = M.draw(buf, items, path, side, {
+    if buf and vim.api.nvim_buf_is_valid(buf) then
+      local placed = M.items_placed(items, buf, path, side, pane[4])
+      if side == "RIGHT" then
+        drafts_track(buf, placed)
+      end
+      local heights = M.draw(buf, placed, path, side, {
         virtual_text = virtual_text,
         width = width_for(buf),
         viewer = viewer,
@@ -753,13 +890,12 @@ end
 
 ---Clear every buffer of what was drawn.
 function M.clear_all()
-  tracked = {}
+  line_map.clear()
   drawn = { items = {}, viewer = nil, heights = {} }
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_valid(buf) then
       vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
       vim.api.nvim_buf_clear_namespace(buf, ns_padding, 0, -1)
-      vim.api.nvim_buf_clear_namespace(buf, ns_track, 0, -1)
     end
   end
 end
@@ -796,12 +932,52 @@ function M.file_order(tab)
   return order
 end
 
+---The old path to the new one of the files the panel lists as renamed, so
+---the old side's drafts are walked with their file.
+---@param tab integer
+---@return table<string, string>
+local function renames(tab)
+  local explorer = require("fathom.diff_tab").explorer(tab)
+  local tree_ok, tree = pcall(require, "codediff.ui.explorer.tree")
+  local listed_ok, nodes = pcall(function()
+    return tree_ok and explorer and explorer.tree and tree.get_all_files(explorer.tree) or {}
+  end)
+  local out = {}
+  for _, node in ipairs(listed_ok and nodes or {}) do
+    local data = node.data
+    if data and type(data.old_path) == "string" and data.old_path ~= "" and data.old_path ~= data.path then
+      out[data.old_path] = data.path
+    end
+  end
+  return out
+end
+
 ---Where the cursor is in the review: path, side, line.
 ---@return { path: string|nil, side: "LEFT"|"RIGHT", line: integer }
 function M.cursor_position()
   local file, line, side = require("fathom.diff_tab").cursor_position()
   return { path = file, side = side == "old" and "LEFT" or "RIGHT", line = line or 1 }
 end
+
+---The threads and drafts on the cursor's line, threads first.
+---@param session table
+---@return fathom.ThreadItem[]
+function M.items_under_cursor(session)
+  local position = M.cursor_position()
+  if not position.path then
+    return {}
+  end
+  local path_old, path_new = require("fathom.diff_tab").paths()
+  local path_other = position.path == path_old and path_new or nil
+  local buf = vim.api.nvim_get_current_buf()
+  local placed = M.items_placed(M.session_items(session), buf, position.path, position.side, path_other)
+  return M.items_at(placed, position.path, position.side, position.line)
+end
+
+---How often item_show looks whether codediff has drawn the file.
+M.SHOW_POLL_MS = 5
+---@type integer the item_show running last; an earlier one gives way
+local show_last = 0
 
 ---Put the cursor on an item in the diff, opening its file through the file
 ---panel when another file shows. `on_done(ok)` once the cursor is there.
@@ -810,6 +986,8 @@ end
 ---@param on_done fun(ok: boolean)|nil
 function M.item_show(session, item, on_done)
   on_done = on_done or function() end
+  show_last = show_last + 1
+  local show = show_last
   local diff_tab = require("fathom.diff_tab")
   local tab = session.tab
   if not vim.api.nvim_tabpage_is_valid(tab) then
@@ -829,8 +1007,8 @@ function M.item_show(session, item, on_done)
       return
     end
     vim.api.nvim_set_current_win(win)
-    local count = vim.api.nvim_buf_line_count(vim.api.nvim_win_get_buf(win))
-    pcall(vim.api.nvim_win_set_cursor, win, { math.min(item.line, count), 0 })
+    local line = M.item_placed(item, vim.api.nvim_win_get_buf(win)).at
+    pcall(vim.api.nvim_win_set_cursor, win, { line, 0 })
     on_done(true)
   end
   local orig_path, mod_path = diff_tab.paths()
@@ -853,11 +1031,21 @@ function M.item_show(session, item, on_done)
     return
   end
   explorer.on_file_select(file_data)
-  -- codediff swaps the file's buffers in once its diff is computed.
+  -- codediff names the new file first, then swaps its buffers in and puts the
+  -- cursor on the first change once the diff is computed; the item's line
+  -- comes after that. A file shown on one side only has no diff to wait for.
   local deadline = vim.uv.now() + 5000
+  local undrawn_until = vim.uv.now() + 1000
   local function poll()
+    -- Another jump, or a float opened meanwhile, has the cursor now.
+    if show ~= show_last or vim.api.nvim_win_get_config(0).relative ~= "" then
+      on_done(false)
+      return
+    end
     local orig, mod = diff_tab.paths()
-    if orig == item.path or mod == item.path then
+    local diff = diff_tab.session(tab)
+    local drawn = diff ~= nil and diff.stored_diff_result ~= nil or vim.uv.now() > undrawn_until
+    if drawn and (orig == item.path or mod == item.path) then
       land()
       return
     end
@@ -865,9 +1053,9 @@ function M.item_show(session, item, on_done)
       on_done(false)
       return
     end
-    vim.defer_fn(poll, 20)
+    vim.defer_fn(poll, M.SHOW_POLL_MS)
   end
-  vim.defer_fn(poll, 20)
+  vim.defer_fn(poll, M.SHOW_POLL_MS)
 end
 
 ---]n / [n in a review: the next or previous draft or thread, across
@@ -889,8 +1077,30 @@ function M.jump(delta, current_key, on_done)
     local position = M.cursor_position()
     file_order = position.path and { position.path } or nil
   end
+  local diff_tab = require("fathom.diff_tab")
+  local buf_old, buf_new = diff_tab.buffers()
+  local path_old, path_new = diff_tab.paths()
+  -- The file on screen by the lines its items are on there.
+  local placed_by_key = {}
+  for _, pane in ipairs({ { buf_old, path_old, "LEFT", path_new }, { buf_new, path_new, "RIGHT" } }) do
+    for _, placed in ipairs(pane[1] and M.items_placed(items, pane[1], pane[2], pane[3], pane[4]) or {}) do
+      placed_by_key[placed.key] = placed
+    end
+  end
+  local renamed = renames(session.tab)
+  items = vim.tbl_map(function(item)
+    item = placed_by_key[item.key] or item
+    if item.side == "LEFT" and renamed[item.path] then
+      return vim.tbl_extend("force", {}, item, { path = renamed[item.path] })
+    end
+    return item
+  end, items)
+  local position = M.cursor_position()
+  if position.side == "LEFT" and position.path then
+    position.path = renamed[position.path] or position.path
+  end
   local ordered = M.nav_order(items, file_order)
-  local target = M.nav_target(ordered, file_order, M.cursor_position(), delta, current_key)
+  local target = M.nav_target(ordered, file_order, position, delta, current_key)
   if not target then
     notify(delta > 0 and "No more comments or threads" or "No previous comments or threads")
     return false

@@ -177,4 +177,59 @@ T["config"]["should give no keys when an option is a number, a table of non-stri
   eq(config.keys({ "]n", 2 }), { "]n" })
 end
 
+T["the buffer's own maps"] = MiniTest.new_set()
+
+---What a key does in Normal mode on `buf`, by its map's description.
+local function desc_of(buf, lhs, mode)
+  return vim.api.nvim_buf_call(buf, function()
+    return vim.fn.maparg(lhs, mode or "n", false, true).desc
+  end)
+end
+
+T["the buffer's own maps"]["should come back when the review's keys go, however often they were set up"] = function()
+  config.setup({})
+  local buf = vim.api.nvim_create_buf(false, true)
+  local ran = 0
+  vim.keymap.set("n", "]n", function()
+    ran = ran + 1
+  end, { buffer = buf, desc = "mine" })
+  vim.api.nvim_buf_call(buf, function()
+    vim.cmd("noremap <buffer> <silent> <leader>va :echo 'mine'<CR>")
+  end)
+  keymaps.buffer_map(buf)
+  keymaps.buffer_map(buf)
+  eq(desc_of(buf, "]n"), "fathom: Next draft or thread")
+  keymaps.teardown()
+  eq(desc_of(buf, "]n"), "mine")
+  vim.api.nvim_buf_call(buf, function()
+    vim.fn.maparg("]n", "n", false, true).callback()
+    for _, mode in ipairs({ "n", "x", "o" }) do
+      eq(vim.fn.maparg("<leader>va", mode), ":echo 'mine'<CR>")
+    end
+  end)
+  eq(ran, 1)
+  eq(#vim.api.nvim_buf_get_keymap(buf, "n"), 2)
+  vim.api.nvim_buf_delete(buf, { force = true })
+end
+
+T["the buffer's own maps"]["should stay when they were set during the review"] = function()
+  config.setup({})
+  local buf = vim.api.nvim_create_buf(false, true)
+  keymaps.buffer_map(buf)
+  vim.keymap.set("n", "]n", "<Nop>", { buffer = buf, desc = "attached late" })
+  keymaps.teardown()
+  eq(desc_of(buf, "]n"), "attached late")
+  vim.api.nvim_buf_delete(buf, { force = true })
+end
+
+T["the buffer's own maps"]["should come back when two actions had the same key"] = function()
+  config.setup({ keymaps = { next_comment = "]n", next_file = "]n" } })
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.keymap.set("n", "]n", "<Nop>", { buffer = buf, desc = "mine" })
+  keymaps.buffer_map(buf)
+  keymaps.teardown()
+  eq(desc_of(buf, "]n"), "mine")
+  vim.api.nvim_buf_delete(buf, { force = true })
+end
+
 return T

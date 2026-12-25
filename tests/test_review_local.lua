@@ -201,4 +201,108 @@ T["review_carry_to"]["should leave a review alone when it is on the commit alrea
   eq(review_local.review_carry_to(repo, { kind = "local", repo = slug, key = "feature", commit = "WORKTREE" }), nil)
 end
 
+T["review_carry_to"]["should carry to the working tree and back when git is set to show other prefixes"] = function()
+  local slug = review_local.repo_identity(repo).slug
+  local head = git("rev-parse", "HEAD")
+  vim.fn.writefile({ "zero", "one", "two", "three" }, repo .. "/a.txt")
+  for _, name in ipairs({ "diff.mnemonicPrefix", "diff.noprefix" }) do
+    git("config", name, "true")
+    feature_review(slug, head)
+    review_local.review_carry_to(repo, { kind = "local", repo = slug, key = "feature", commit = "WORKTREE" })
+    local saved = assert(core_review.review_load_local(slug, "feature"))
+    eq({ name, saved.drafts[1].anchor.line, saved.drafts[2].anchor.line }, { name, 2, 4 })
+    review_local.review_carry_to(repo, { kind = "local", repo = slug, key = "feature", commit = head })
+    saved = assert(core_review.review_load_local(slug, "feature"))
+    eq({ name, saved.drafts[1].anchor.line, saved.drafts[2].anchor.line }, { name, 1, 3 })
+    assert(core_review.review_archive(saved))
+    git("config", "--unset", name)
+  end
+end
+
+T["old side"] = MiniTest.new_set()
+
+---Commit `list` as a.txt.
+local function a_txt_commit(list, message)
+  vim.fn.writefile(list, repo .. "/a.txt")
+  git("add", ".")
+  git("commit", "-q", "-m", message)
+end
+
+local function left(line)
+  return { path = "a.txt", side = "LEFT", line = line, body = "old " .. line }
+end
+
+---{ line, outdated } of each draft in a target's saved review.
+local function places(target)
+  local review = assert(core_review.review_load_local(target.repo, target.key))
+  return vim.tbl_map(function(draft)
+    return { draft.anchor.line, draft.outdated == true }
+  end, review.drafts)
+end
+
+T["old side"]["should carry old-side drafts of the working tree when HEAD moved"] = function()
+  local drafts = require("fathom.drafts")
+  a_txt_commit({ "one", "two", "three", "four" }, "four")
+  vim.fn.writefile({ "one", "four" }, repo .. "/a.txt")
+  local target = assert(review_local.target_worktree(repo)).target
+  assert(drafts.draft_add(left(2), target))
+  assert(drafts.draft_add(left(4), target))
+  git("commit", "-q", "-am", "delete two and three")
+  target = assert(review_local.target_worktree(repo)).target
+  expect_match(review_local.review_carry_to(repo, target), "old side moved to .*: 1 outdated")
+  eq(places(target), { { 2, true }, { 2, false } })
+  eq(core_review.review_load_local(target.repo, target.key).old_commit, git("rev-parse", "HEAD"))
+end
+
+T["old side"]["should carry old-side drafts of a branch review when its base was merged in"] = function()
+  local drafts = require("fathom.drafts")
+  git("checkout", "-q", "-b", "feature")
+  vim.fn.writefile({ "x" }, repo .. "/b.txt")
+  git("add", ".")
+  git("commit", "-q", "-m", "feature")
+  git("checkout", "-q", "main")
+  local target = assert(review_local.target_for_args(repo, { "main...feature" })).target
+  assert(drafts.draft_add(left(3), target))
+  a_txt_commit({ "zero", "one", "two", "three" }, "main moves")
+  git("checkout", "-q", "feature")
+  git("merge", "-q", "--no-edit", "main")
+  git("checkout", "-q", "main")
+  target = assert(review_local.target_for_args(repo, { "main...feature" })).target
+  eq(review_local.review_carry_to(repo, target), nil)
+  eq(places(target), { { 4, false } })
+end
+
+T["old side"]["should place a draft on the new HEAD and carry the others when you commit during the review"] = function()
+  local drafts = require("fathom.drafts")
+  local target = assert(review_local.target_worktree(repo)).target
+  assert(drafts.draft_add(left(3), target))
+  a_txt_commit({ "zero", "one", "two", "three" }, "mid review")
+  -- The session still has the target it opened with.
+  assert(drafts.draft_add(left(1), target))
+  eq(places(target), { { 4, false }, { 1, false } })
+  eq(review_local.review_carry_to(repo, assert(review_local.target_worktree(repo)).target), nil)
+  eq(places(target), { { 4, false }, { 1, false } })
+end
+
+T["old side"]["should mark old-side drafts outdated when the old commit is gone, and leave the others"] = function()
+  local drafts = require("fathom.drafts")
+  local target = assert(review_local.target_worktree(repo)).target
+  target.old_commit, target.root = string.rep("1", 40), nil
+  assert(drafts.draft_add(left(3), target))
+  assert(drafts.draft_add({ path = "a.txt", line = 1, body = "new" }, target))
+  review_local.review_carry_to(repo, assert(review_local.target_worktree(repo)).target)
+  eq(places(target), { { 3, true }, { 1, false } })
+end
+
+T["old side"]["should record the old commit of a review saved without one"] = function()
+  local drafts = require("fathom.drafts")
+  local target = assert(review_local.target_worktree(repo)).target
+  local plain = vim.tbl_extend("force", target, {})
+  plain.old_commit, plain.root = nil, nil
+  assert(drafts.draft_add(left(3), plain))
+  eq(review_local.review_carry_to(repo, target), nil)
+  eq(core_review.review_load_local(target.repo, target.key).old_commit, target.old_commit)
+  eq(places(target), { { 3, false } })
+end
+
 return T

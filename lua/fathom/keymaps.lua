@@ -14,7 +14,7 @@ local diff_tab = require("fathom.diff_tab")
 ---@field run fun() Normal mode
 ---@field run_lines fun(line_first: integer, line_last: integer)|nil Visual mode, on the selected lines
 
----@type table<integer, { mode: string, lhs: string }[]> the maps fathom set, by buffer
+---@type table<integer, { mode: string, lhs: string, replaced: table|nil }[]> the maps fathom set, by buffer, with the buffer's own map each took the place of
 local maps_by_buffer = {}
 ---@type integer|nil autocmds that map buffers entering the diff windows
 local maps_augroup = nil
@@ -368,18 +368,32 @@ local function on_selected_lines(fn)
   end
 end
 
+---The buffer-local map of `lhs` on `buf`, nil when there is none.
+---@param buf integer
+---@param mode string
+---@param lhs string
+---@return table|nil
+local function buffer_map_of(buf, mode, lhs)
+  local map = vim.api.nvim_buf_call(buf, function()
+    return vim.fn.maparg(lhs, mode, false, true)
+  end)
+  return map.buffer == 1 and map or nil
+end
+
 ---@param buf integer
 ---@param mode string
 ---@param lhs string
 ---@param rhs fun()
 ---@param desc string
 local function map_set(buf, mode, lhs, rhs, desc)
+  local replaced = buffer_map_of(buf, mode, lhs)
   vim.keymap.set(mode, lhs, rhs, { buffer = buf, silent = true, nowait = true, desc = "fathom: " .. desc })
   maps_by_buffer[buf] = maps_by_buffer[buf] or {}
-  table.insert(maps_by_buffer[buf], { mode = mode, lhs = lhs })
+  table.insert(maps_by_buffer[buf], { mode = mode, lhs = lhs, replaced = replaced })
 end
 
----Remove the maps fathom set on `buf`.
+---Remove the maps fathom set on `buf`, and put back those they replaced. A
+---map something else has set there since stays.
 ---@param buf integer
 local function buffer_unmap(buf)
   local maps = maps_by_buffer[buf]
@@ -387,8 +401,18 @@ local function buffer_unmap(buf)
   if not maps or not vim.api.nvim_buf_is_valid(buf) then
     return
   end
-  for _, map in ipairs(maps) do
-    pcall(vim.keymap.del, map.mode, map.lhs, { buffer = buf })
+  -- Last first: a key given to two actions was replaced twice.
+  for index = #maps, 1, -1 do
+    local map = maps[index]
+    local current = buffer_map_of(buf, map.mode, map.lhs)
+    if current and vim.startswith(current.desc or "", "fathom: ") then
+      pcall(vim.keymap.del, map.mode, map.lhs, { buffer = buf })
+      if map.replaced then
+        vim.api.nvim_buf_call(buf, function()
+          vim.fn.mapset(map.mode, false, map.replaced)
+        end)
+      end
+    end
   end
 end
 

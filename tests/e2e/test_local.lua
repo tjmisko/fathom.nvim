@@ -116,17 +116,17 @@ T["should keep drafts in the local review file, edit, delete to the archive, res
   expect_match(notes(), "Restored issue api.lua:4 - better words", true)
   E.wait_for("vim.deep_equal(" .. SIGN_ROWS .. ", { 3 })", "the sign back")
 
-  -- <leader>vq: the finish screen, GitHub hidden, the clipboard on; Enter copies and ends.
+  -- <leader>vq: the finish screen, GitHub hidden, the clipboard on; <leader>Enter copies and ends.
   child.type_keys("\\vq")
   E.wait_for(ON_FINISH, "the finish screen")
   local text = finish_text()
   expect_match(text, "Local review working tree of main", true)
   expect_match(text, "working tree ← main", true)
-  expect_match(text, "y ● Clipboard", true)
+  expect_match(text, "● Clipboard (<leader>y)", true)
   expect_no_match(text, "GitHub", true)
   expect_no_match(text, "Agent prompt", true)
   expect_match(text, "Copy to the clipboard", true)
-  child.type_keys("<CR>")
+  child.type_keys("\\<CR>")
   E.wait_for(NO_LOCAL, "the review to end")
   E.wait_for([[vim.fn.tabpagenr("$") == 1]], "the review tab closed")
   expect_match(child.fn.getreg("+"), "1%. %*%*%[ISSUE%]%*%* `api%.lua:4` %- better words")
@@ -145,10 +145,10 @@ T["should send to a detected agent prompt and quit when opened from it"] = funct
   child.type_keys("\\vq")
   E.wait_for(ON_FINISH, "the finish screen")
   local text = finish_text()
-  expect_match(text, "p ● Agent prompt", true)
-  expect_match(text, "y ○ Clipboard", true)
+  expect_match(text, "● Agent prompt (<leader>p)", true)
+  expect_match(text, "○ Clipboard (<leader>y)", true)
   expect_match(text, "Send to pi", true)
-  child.type_keys("<CR>")
+  child.type_keys("\\<CR>")
   E.wait_for("_G.quit_called", "the quit after sending")
   local written = table.concat(vim.fn.readfile(prompt), "\n")
   expect_match(written, "^fix the thing\n\n")
@@ -156,12 +156,12 @@ T["should send to a detected agent prompt and quit when opened from it"] = funct
   vim.fn.delete(vim.fs.dirname(prompt_dir), "rf")
 end
 
-T["should pause on q in the finish screen and resume the drafts on the next open"] = function()
+T["should pause on <leader>q in the finish screen and resume the drafts on the next open"] = function()
   open_review()
   add_comment(4, "keep me")
   child.type_keys("\\vq")
   E.wait_for(ON_FINISH, "the finish screen")
-  child.type_keys("q")
+  child.type_keys("\\q")
   E.wait_for(NO_LOCAL, "the pause")
   expect_match(notes(), "Paused the local review; drafts kept", true)
   open_review()
@@ -176,14 +176,14 @@ T["should open the finish screen on :wqa in a local review"] = function()
   eq(child.lua_get(IN_LOCAL), true)
 end
 
-T["should archive the drafts and the reviewed marks with x"] = function()
+T["should archive the drafts and the reviewed marks with <leader>x"] = function()
   open_review()
   add_comment(4, "gone soon")
   child.type_keys("\\vr") -- mark api.lua reviewed
   E.wait_for([[require("fathom.reviewed").count() == 1]], "the reviewed mark")
   child.type_keys("\\vq")
   E.wait_for(ON_FINISH, "the finish screen")
-  child.type_keys("x")
+  child.type_keys("\\x")
   E.wait_for(NO_LOCAL, "the review to end")
   expect_match(notes(), "Archived 1 draft of the local review", true)
   eq(child.lua_get([[require("fathom.reviewed").count()]]), 0)
@@ -227,7 +227,7 @@ T["should keep a commit range's drafts on its new commit, apart from the working
   child.type_keys("\\vq")
   E.wait_for(ON_FINISH, "the finish screen")
   expect_match(finish_text(), head:sub(1, 7) .. " ← ", true)
-  child.type_keys("q")
+  child.type_keys("\\q")
   E.wait_for(NO_LOCAL, "the pause")
   -- The working tree's review of main has none of them.
   child.lua([[require("fathom.review_local").target_cache_clear()]])
@@ -242,6 +242,12 @@ T["should keep the drafts for the next open when the review tab is closed withou
   E.wait_for([[vim.fn.tabpagenr("$") == 1]], "the review tab closed")
   open_review()
   eq(child.lua_get(E.DRAFTS .. "[1].body"), "keep me")
+end
+
+T["should review a history's first commit, against nothing"] = function()
+  open_review("Fathom commits " .. vim.trim(E.git(repo, "rev-list", "--max-parents=0", "HEAD")))
+  add_comment(3, "on the first commit")
+  eq(child.lua_get(E.DRAFTS .. "[1].anchor.line"), 3)
 end
 
 return T

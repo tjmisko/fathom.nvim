@@ -210,4 +210,71 @@ T["relocate"]["should never move drafts pinned to a commit, or move nothing"] = 
   eq(drafts.drafts_relocate({ d9 = { line = 1 } }, WORKTREE), 0)
 end
 
+T["relocate"]["should leave an outdated draft outdated when the lines above it change"] = function()
+  local kept = assert(drafts.draft_add({ path = "a.lua", line = 3, body = "fine" }, WORKTREE))
+  local stale = assert(drafts.draft_add({ path = "a.lua", line = 5, body = "stale" }, WORKTREE))
+  local review = assert(drafts.review_load(WORKTREE))
+  core_review.review_draft_find(review, stale.id).outdated = true
+  assert(core_review.review_save(review))
+  eq(drafts.drafts_relocate({ [kept.id] = { line = 4 }, [stale.id] = { line = 6 } }, WORKTREE), 1)
+  review = assert(drafts.review_load(WORKTREE))
+  eq(core_review.review_draft_find(review, kept.id).anchor.line, 4)
+  local after = core_review.review_draft_find(review, stale.id)
+  eq({ after.anchor.line, after.outdated }, { 5, true })
+end
+
+T["drafts_relocate"] = MiniTest.new_set()
+
+T["drafts_relocate"]["should leave an outdated draft alone, so a write never calls it fixed"] = function()
+  local one = assert(drafts.draft_add({ path = "a.lua", line = 2, body = "one" }, WORKTREE))
+  local review = assert(drafts.review_load(WORKTREE))
+  review.drafts[1].outdated = true
+  assert(core_review.review_save(review))
+  eq(drafts.drafts_relocate({ [one.id] = { line = 5 } }, WORKTREE), 0)
+  local draft = assert(drafts.review_load(WORKTREE)).drafts[1]
+  eq({ draft.outdated, draft.anchor.line }, { true, 2 })
+end
+
+T["drafts_relocate"]["should give the reason when the moved lines cannot be saved"] = function()
+  local one = assert(drafts.draft_add({ path = "a.lua", line = 2, body = "one" }, WORKTREE))
+  local save = core_review.review_save
+  core_review.review_save = function()
+    return nil, "disk full"
+  end
+  local moved, err = drafts.drafts_relocate({ [one.id] = { line = 5 } }, WORKTREE)
+  core_review.review_save = save
+  eq({ moved, err }, { 0, "disk full" })
+end
+
+T["review_archive_current"] = MiniTest.new_set()
+
+T["review_archive_current"]["should name the finish screen's send key when a submit was interrupted"] = function()
+  local review = review_of({ line("a.lua", "RIGHT", 1) })
+  assert(core_review.review_submission_begin(review))
+  assert(core_review.review_save(review))
+  local target_current = drafts.target_current
+  drafts.target_current = function()
+    return PR
+  end
+  local archived, err = drafts.review_archive_current()
+  drafts.target_current = target_current
+  eq(archived, nil)
+  expect_match(err, "resume it (<leader>Enter on the finish screen)", true)
+end
+
+T["moved elsewhere"] = MiniTest.new_set()
+
+T["moved elsewhere"]["should refuse a comment when another Neovim moved the review to another commit"] = function()
+  local one = assert(drafts.draft_add({ path = "a.lua", line = 2, body = "one" }, PR))
+  local review = assert(drafts.review_load(PR))
+  review.commit = "ffffff1234"
+  review.drafts[1].anchor.commit = "ffffff1234"
+  assert(core_review.review_save(review))
+  local added, err = drafts.draft_add({ path = "a.lua", line = 9, body = "lines of the old commit" }, PR)
+  eq(added, nil)
+  expect_match(err, "moved to ffffff1 in another Neovim", true)
+  eq(drafts.draft_move(one.id, { path = "a.lua", side = "RIGHT", line = 9 }, PR), nil)
+  eq(#assert(drafts.review_load(PR)).drafts, 1)
+end
+
 return T

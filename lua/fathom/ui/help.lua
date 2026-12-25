@@ -114,12 +114,14 @@ function M.close()
 end
 
 ---Open the help, or close it when it is open.
-function M.toggle()
+---@param lines string[]|nil another key list than the review's
+---@param title string|nil
+function M.toggle(lines, title)
   if help_open then
     M.close()
     return
   end
-  local lines = M.lines()
+  lines = lines or M.lines()
   local width = 30
   for _, line in ipairs(lines) do
     width = math.max(width, vim.fn.strdisplaywidth(line) + 2)
@@ -139,8 +141,9 @@ function M.toggle()
     height = height,
     style = "minimal",
     border = "rounded",
-    title = " Fathom Keymaps ",
+    title = " " .. (title or "Fathom Keymaps") .. " ",
     title_pos = "center",
+    zindex = 60,
   })
   help_open = { buf = buf, win = win }
 

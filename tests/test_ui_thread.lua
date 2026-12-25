@@ -268,10 +268,8 @@ T["finish"]["should name the thread's author and place for a reply on the finish
   })
   eq(finish.state_reply_target(state, review.drafts[1]), { author = "octocat", location = "lua/a.lua:12" })
   eq(finish.state_reply_target(state, review.drafts[2]), {})
-  local list = table.concat(finish.render_list(state, 84).lines, "\n")
-  expect_match(list, "reply%s+to @octocat%s+lua/a%.lua:12")
-  expect_match(list, "reply%s+to a thread")
-  expect_no_match(list, "note")
+  eq(finish.draft_label(state, review.drafts[1]), "reply  to @octocat  lua/a.lua:12")
+  eq(finish.draft_label(state, review.drafts[2]), "reply  to a thread")
 end
 
 T["finish"]["should treat a draft that is not a reply as before"] = function()
@@ -279,7 +277,40 @@ T["finish"]["should treat a draft that is not a reply as before"] = function()
   local draft = assert(core_review.review_draft_add(review, { type = "issue", anchor = { path = "a.lua", side = "RIGHT", line = 3 }, body = "x" }))
   local state = finish.state_new({ review = review })
   eq(finish.state_reply_target(state, draft), nil)
-  expect_match(table.concat(finish.render_list(state, 84).lines, "\n"), "issue%s+a%.lua%s+3")
+  eq(finish.draft_label(state, draft), "issue  a.lua:3")
+end
+
+T["markdown"] = MiniTest.new_set()
+
+local FENCED = "Try:\n```lua\nif x then\n  y()\nend\n```\n- one\n- two"
+
+T["markdown"]["should keep code and list items on their own lines in the float"] = function()
+  local item = item_with({ comments = { { author = "octocat", body = FENCED } } })
+  eq(vim.list_slice(thread_view.render(item, 60, { now = NOW }).lines, 2), {
+    " Try:", " ▎ if x then", " ▎   y()", " ▎ end", " • one", " • two",
+  })
+end
+
+T["markdown"]["should keep code and list items on their own lines in the virtual text, in one color when resolved"] = function()
+  local function texts(fields)
+    local item = item_with(vim.tbl_extend("force", { comments = { { author = "octocat", body = FENCED } } }, fields))
+    local lines, groups = {}, {}
+    for index, chunks in ipairs(signs.item_virt_lines(item, 60, NOW, nil)) do
+      if index > 1 then
+        table.insert(lines, table.concat(vim.tbl_map(function(chunk) return chunk[1] end, chunks)))
+        for _, chunk in ipairs(vim.list_slice(chunks, 2)) do
+          groups[chunk[2]] = true
+        end
+      end
+    end
+    return lines, groups
+  end
+  local lines, groups = texts({})
+  eq(lines, { "  ▎ Try:", "  ▎ ▎ if x then", "  ▎ ▎   y()", "  ▎ ▎ end", "  ▎ • one", "  ▎ • two" })
+  eq(groups.FathomCode, true)
+  lines, groups = texts({ resolved = true })
+  eq(#lines, 6)
+  eq(groups, { FathomMuted = true })
 end
 
 return T

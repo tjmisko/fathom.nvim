@@ -95,6 +95,7 @@ end
 ---@field error string|nil why GitHub did not take it
 ---@field comment fathom.PostedComment|nil what GitHub made of it
 ---@field created integer when it was written (os.time)
+---@field key string|nil its name in the file of comments not posted yet
 
 ---@class fathom.OverviewView
 ---@field number integer
@@ -204,6 +205,24 @@ end
 
 -- Markdown --------------------------------------------------------------------------
 
+---A heading's text without the #s that may close it. In steps, each in one
+---pass: other people write these lines, and one pattern for all of it takes
+---minutes on a long run of spaces.
+---@param text string
+---@return string
+local function heading_trim(text)
+  text = vim.trim(text)
+  local closing = text:reverse():match("^#+")
+  if not closing then
+    return text
+  end
+  local rest = text:sub(1, #text - #closing)
+  if rest == "" then
+    return ""
+  end
+  return rest:sub(-1) == " " and vim.trim(rest) or text
+end
+
 ---Append markdown to a canvas, lightly: headings lose their #s and turn
 ---bold, bullets become dots, fenced code is indented behind a bar and never
 ---wrapped, quotes get a bar; paragraphs are joined and wrapped at `width`.
@@ -260,17 +279,27 @@ function M.markdown_render(canvas, text, indent, width)
     end
   end
 
-  local in_fence = false
-  for _, raw in ipairs(vim.split((text or ""):gsub("\r\n", "\n"), "\n", { plain = true })) do
+  ---@type string|nil the backticks or tildes that opened the fence we are in
+  local fence_open = nil
+  local source = (text or ""):gsub("\r\n", "\n"):gsub("%z", "")
+  for _, raw in ipairs(vim.split(source, "\n", { plain = true })) do
     local line = raw:gsub("\t", "  ")
-    local level, heading = line:match("^%s*(#+)%s+(.-)%s*#*%s*$")
+    local level, heading = line:match("^%s*(#+)%s+(.*)$")
     local bullet_space, bullet = line:match("^(%s*)[-*+]%s+(.*)$")
     local number_space, number, numbered = line:match("^(%s*)(%d+)[.)]%s+(.*)$")
     local quote = line:match("^%s*>%s?(.*)$")
-    if line:match("^%s*```") or line:match("^%s*~~~") then
+    local fence, fence_info = line:match("^%s*(```+)(.*)$")
+    if not fence then
+      fence, fence_info = line:match("^%s*(~~~+)(.*)$")
+    elseif fence_info:find("`", 1, true) then
+      fence = nil -- code in a line, not a fence
+    end
+    if fence and not fence_open then
       flush()
-      in_fence = not in_fence
-    elseif in_fence then
+      fence_open = fence
+    elseif fence and fence:sub(1, 1) == fence_open:sub(1, 1) and #fence >= #fence_open and vim.trim(fence_info) == "" then
+      fence_open = nil
+    elseif fence_open then
       canvas.line({ { lead, nil }, { "▎ ", "FathomFaint" }, { frame.text_truncate(line, width - 2), "FathomCode" } })
       emitted, last_blank = true, false
     elseif vim.trim(line) == "" then
@@ -279,6 +308,7 @@ function M.markdown_render(canvas, text, indent, width)
     elseif heading and #level <= 6 then
       flush()
       blank()
+      heading = heading_trim(heading)
       canvas.line({ { lead, nil }, { frame.text_truncate(heading, width), level == "#" and "FathomTitle" or "FathomHeading" } })
       emitted, last_blank = true, false
     elseif bullet then
@@ -591,6 +621,111 @@ function M.render_body(view, width, frame_count)
   return canvas
 end
 
+-- Comments not posted yet ---------------------------------------------------------------
+
+-- Written to a file beside the review before gh is asked, and taken out once
+-- GitHub has them, so neither a failure after the review closed nor quitting
+-- Neovim loses one.
+M.POSTS_VERSION = 1
+M.POST_UNKNOWN = "Neovim closed before GitHub answered; look for it here first"
+
+---@param session FathomPrSession
+---@return string|nil
+local function posts_path(session)
+  local slug = type(session.repo) == "table" and session.repo.slug or nil
+  if not slug or not session.number then
+    return nil
+  end
+  local path = require("fathom.core.storage").review_pr_path(slug, session.number)
+  return path and (path:gsub("%.json$", ".comments.json")) or nil
+end
+
+---Change one entry of the file: `entry` nil takes it out.
+---@param session FathomPrSession
+---@param key string
+---@param entry { body: string, created: integer, error: string|nil }|nil
+---@return string|nil err
+local function posts_file_set(session, key, entry)
+  local path = posts_path(session)
+  if not path then
+    return nil
+  end
+  local storage = require("fathom.core.storage")
+  local data, read_err = storage.json_read(path, M.POSTS_VERSION)
+  if read_err then
+    return read_err
+  end
+  local posts = data and type(data.posts) == "table" and data.posts or {}
+  posts[key] = entry
+  if next(posts) == nil then
+    local _, delete_err = storage.file_delete(path)
+    return delete_err
+  end
+  local _, write_err = storage.json_write(path, { posts = posts }, M.POSTS_VERSION)
+  return write_err
+end
+
+---Bring the comments an earlier session could not post into this one, as
+---failed. Once per session.
+---@param session FathomPrSession
+local function posts_load(session)
+  if session.comment_posts_loaded then
+    return
+  end
+  session.comment_posts_loaded = true
+  local path = posts_path(session)
+  local data = path and require("fathom.core.storage").json_read(path, M.POSTS_VERSION) or nil
+  local posts = {}
+  for key, entry in pairs(data and type(data.posts) == "table" and data.posts or {}) do
+    if type(entry) == "table" and type(entry.body) == "string" then
+      table.insert(posts, {
+        key = key,
+        body = entry.body,
+        status = "failed",
+        error = entry.error or M.POST_UNKNOWN,
+        created = type(entry.created) == "number" and entry.created or os.time(),
+      })
+    end
+  end
+  table.sort(posts, function(a, b)
+    return a.created < b.created
+  end)
+  session.comment_posts = vim.list_extend(posts, session.comment_posts or {})
+end
+
+---A failed comment that GitHub took after all (gh timed out, say) shows up in
+---the timeline a later pull reads: that one is posted, not to be sent again.
+---@param session FathomPrSession
+local function posts_reconcile(session)
+  local snapshot = session.snapshot
+  if type(snapshot) ~= "table" or not snapshot.viewer or snapshot.viewer == "" then
+    return
+  end
+  local taken = {}
+  for _, post in ipairs(session.comment_posts or {}) do
+    if post.comment then
+      taken[post.comment.id] = true
+    end
+  end
+  for _, post in ipairs(session.comment_posts or {}) do
+    if post.status == "failed" then
+      for _, entry in ipairs(snapshot.timeline or {}) do
+        local at = type(entry) == "table" and entry.kind == "comment" and entry.author == snapshot.viewer and M.iso_time(entry.created_at)
+        -- GitHub's clock and this one may differ by a little.
+        local same = at and entry.id and not taken[entry.id] and at >= post.created - 120
+        if same and vim.trim((entry.body or ""):gsub("\r\n", "\n")) == post.body then
+          taken[entry.id] = true
+          post.status, post.error, post.comment = "posted", nil, entry
+          if post.key then
+            posts_file_set(session, post.key, nil)
+          end
+          break
+        end
+      end
+    end
+  end
+end
+
 -- Posting comments ------------------------------------------------------------------
 
 ---The comment that failed last, if any: c brings it back.
@@ -626,6 +761,9 @@ function M.comment_submit(session, text, retry, on_settle)
       for index, post in ipairs(posts) do
         if post == retry then
           table.remove(posts, index)
+          if post.key then
+            posts_file_set(session, post.key, nil)
+          end
           break
         end
       end
@@ -640,13 +778,26 @@ function M.comment_submit(session, text, retry, on_settle)
     post = { body = text, status = "posting", created = os.time() }
     table.insert(posts, post)
   end
+  if post.body ~= text then
+    post.created = os.time()
+  end
   post.body, post.status, post.error = text, "posting", nil
+  post.key = post.key or string.format("%d-%d-%d", post.created, vim.uv.os_getpid(), vim.uv.hrtime())
+  local function file_set(entry)
+    local file_err = posts_file_set(session, post.key, entry)
+    if file_err then
+      notify("Could not keep the comment in a file until it is posted: " .. file_err, vim.log.levels.WARN)
+    end
+  end
+  file_set({ body = text, created = post.created })
   local snapshot = session.snapshot or {}
-  github.comment_post(snapshot.id, text, nil, function(err, comment)
+  github.comment_post(snapshot.id, text, { host = session.repo and github.slug_host(session.repo.slug) }, function(err, comment)
     if err then
       post.status, post.error = "failed", one_line(err)
+      file_set({ body = text, created = post.created, error = post.error })
     else
       post.status, post.comment = "posted", comment
+      file_set(nil)
       -- Into the cache, so it shows after the review closes and before the
       -- next pull. Not having a cache to write to is fine.
       local slug = type(session.repo) == "table" and session.repo.slug or nil
@@ -718,6 +869,7 @@ local function draw(screen)
     return
   end
   local width = frame.width_for(screen.frame.opts)
+  posts_reconcile(screen.session)
   local view = M.view_of(screen.session)
   screen.drawn_busy = busy(screen)
   local header = M.render_header(view, width, screen.frame_count)
@@ -782,8 +934,35 @@ local function scroll_to_end(screen)
   pcall(vim.api.nvim_win_set_cursor, screen.frame.list_win, { last, PAD })
 end
 
----Write a PR comment in a float: :wq posts, :q! cancels. A comment that
----failed comes back for another try.
+---GitHub did not take a comment, or did not say. Say so when the overview is
+---not there to show it, and read the PR again: the comment may be there.
+---@param session FathomPrSession
+---@param post fathom.OverviewPost
+local function post_settled(session, post)
+  if current and current.session == session then
+    draw(current)
+  end
+  if post.status ~= "failed" then
+    return
+  end
+  local pr = require("fathom.pr")
+  if pr.session == session then
+    pr.refresh(session)
+  end
+  if current and current.session == session and frame.frame_is_open(current.frame) then
+    return
+  end
+  local config = require("fathom.config")
+  local key = config.keys(config.get().keymaps.overview)[1] or ":Fathom overview"
+  notify(
+    string.format("The comment on #%d was not posted: %s. It is kept: c in the overview (%s) tries again", session.number, post.error or "GitHub did not take it", key),
+    vim.log.levels.WARN
+  )
+end
+
+---Write a PR comment in a float: :w or :wq posts it and closes, :q! closes
+---without posting (the text comes back with the next c). A comment that failed
+---comes back for another try.
 ---@param screen fathom.OverviewScreen
 function M.compose(screen)
   screen = screen or current
@@ -792,15 +971,30 @@ function M.compose(screen)
   end
   local session = screen.session
   local retry = M.post_failed(session)
-  local buf = vim.api.nvim_create_buf(false, true)
-  pcall(vim.api.nvim_buf_set_name, buf, "fathom://pr-" .. session.number .. "/comment")
-  vim.bo[buf].buftype = "acwrite"
-  vim.bo[buf].bufhidden = "wipe"
+  local posted, sent = false, nil
+  ---@type fun()
+  local close
+  local writer = require("fathom.ui.compose").writer_new({
+    name = "fathom://pr-" .. session.number .. "/comment",
+    spot = table.concat({ session.repo.slug, "pr-" .. session.number, "comment" }, "\0"),
+    text = retry and retry.body or nil,
+    save = function(text)
+      -- Once: the float closes after the first write, but :w|w writes twice.
+      if posted then
+        return true
+      end
+      posted = true
+      sent = M.comment_submit(session, text, retry, function(post)
+        post_settled(session, post)
+      end)
+      vim.schedule(function()
+        close()
+      end)
+      return true
+    end,
+  })
+  local buf = writer.buf
   vim.bo[buf].filetype = "markdown"
-  if retry then
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(retry.body, "\n", { plain = true }))
-  end
-  vim.bo[buf].modified = false
   local list = vim.api.nvim_win_get_config(screen.frame.list_win)
   local height = 8
   local title = retry and (" Retry comment on #" .. session.number .. " ") or (" Comment on #" .. session.number .. " ")
@@ -818,31 +1012,18 @@ function M.compose(screen)
   })
   vim.wo[win].wrap = true
   vim.wo[win].linebreak = true
-  local function back()
+  close = function()
     if vim.api.nvim_win_is_valid(win) then
       vim.api.nvim_win_close(win, true)
     end
     if frame.frame_is_open(screen.frame) then
       vim.api.nvim_set_current_win(screen.frame.list_win)
     end
+    draw(screen)
+    if sent then
+      scroll_to_end(screen)
+    end
   end
-  vim.api.nvim_create_autocmd("BufWriteCmd", {
-    buffer = buf,
-    callback = function()
-      local text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
-      vim.bo[buf].modified = false
-      vim.schedule(function()
-        back()
-        local post = M.comment_submit(session, text, retry, function()
-          draw(screen)
-        end)
-        draw(screen)
-        if post then
-          scroll_to_end(screen)
-        end
-      end)
-    end,
-  })
   vim.cmd("startinsert")
 end
 
@@ -854,7 +1035,7 @@ function M.url_of(session)
   if type(snapshot.url) == "string" and snapshot.url ~= "" then
     return snapshot.url
   end
-  return string.format("https://github.com/%s/pull/%d", session.repo.slug, session.number)
+  return string.format("%s/pull/%d", github.slug_url(session.repo.slug), session.number)
 end
 
 ---@param screen fathom.OverviewScreen
@@ -898,6 +1079,7 @@ function M.open()
     return
   end
   frame.highlights_setup()
+  posts_load(session)
   ---@type fathom.OverviewScreen
   local screen = { session = session, items = {}, frame_count = 0, ticks = 0 }
   screen.frame = frame.frame_open({

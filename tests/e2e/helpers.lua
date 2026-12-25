@@ -118,6 +118,29 @@ return function()
     })
   end
 
+  -- The finish screen as shown: header, then the list with what is drawn over
+  -- it (flags at the right end, code and issues below), ids left out.
+  E.FINISH_TEXT = [[(function()
+    local screen = require("fathom.ui.finish")._current()
+    if not screen then return "" end
+    local function text_of(chunks)
+      return table.concat(vim.tbl_map(function(chunk) return chunk[1] end, chunks))
+    end
+    local out = vim.api.nvim_buf_get_lines(screen.frame.header_buf, 0, -1, false)
+    local buf = screen.frame.list_buf
+    for row, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
+      local _, size = require("fathom.ui.finish_list").heading_id(line)
+      local text, below = line:sub((size or 0) + 1), {}
+      for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, -1, { row - 1, 0 }, { row - 1, -1 }, { details = true })) do
+        if mark[4].virt_text then text = text .. "  " .. vim.trim(text_of(mark[4].virt_text)) end
+        for _, chunks in ipairs(mark[4].virt_lines or {}) do table.insert(below, text_of(chunks)) end
+      end
+      table.insert(out, text)
+      vim.list_extend(out, below)
+    end
+    return table.concat(out, "\n")
+  end)()]]
+
   ---Wait until `expression` is true in the child, letting the child's loop
   ---run between checks (a hit-enter prompt is answered); error after
   ---`timeout_ms` (5s) naming `what`.

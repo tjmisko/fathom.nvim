@@ -147,13 +147,56 @@ local function local_review_pending(codediff_args)
     notify("Already in a local review; :wqa to finish it first", vim.log.levels.WARN)
     return nil
   end
+  if require("fathom.pr").opening_blocks() then
+    return nil
+  end
+  local tabs_before = {}
+  for _, tabpage in ipairs(vim.api.nvim_list_tabpages()) do
+    tabs_before[tabpage] = true
+  end
   return {
     local_target = target,
     root = root,
+    tabs_before = tabs_before,
     prompt_buf = prompt_buffer(),
     quit_after = vim.v.vim_did_enter == 0,
     at = vim.uv.now(),
   }
+end
+
+---Drop a local review that has nothing to show: codediff opens no tab for it,
+---and a :CodeDiff of your own soon after would be taken for it. Asked of git,
+---because codediff only tells the user.
+---@param pending FathomLocalPending
+local function pending_drop_when_empty(pending)
+  local git = require("fathom.git")
+  local review_local = require("fathom.review_local")
+  local target = pending.local_target
+  local function drop()
+    if review_local.pending == pending then
+      review_local.pending = nil
+    end
+  end
+  local on_disk = target.target.commit == review_local.WORKTREE
+  local diff = { "diff", "--quiet", "--no-ext-diff", target.base or "HEAD" }
+  if not on_disk then
+    table.insert(diff, target.target.commit)
+  end
+  table.insert(diff, "--")
+  git.git_run(pending.root, diff, nil, function(changed)
+    if changed then
+      return
+    end
+    if not on_disk then
+      drop()
+      return
+    end
+    git.git_run(pending.root, { "status", "--porcelain" }, nil, function(err, stdout)
+      if not err and vim.trim(stdout or "") == "" then
+        drop()
+      end
+    end)
+  end)
 end
 
 ---Open codediff on `codediff_args` in a tab of its own and attach fathom.
@@ -176,6 +219,9 @@ local function diff_open(codediff_args, as_local_review)
     review_local.pending = pending
   end
   vim.cmd({ cmd = "CodeDiff", args = codediff_args })
+  if review_local.pending then
+    pending_drop_when_empty(review_local.pending)
+  end
   attach_when_open()
 end
 
@@ -194,7 +240,8 @@ function M.open_commits(rev_old, rev_new)
     return
   end
   if rev_old then
-    diff_open({ rev_old .. "^", rev_old }, true)
+    local root = repo.root()
+    diff_open({ root and require("fathom.ui.picker").revision_before(root, rev_old) or rev_old .. "^", rev_old }, true)
     return
   end
   require("fathom.ui.picker").commits_pick(function(picked_old, picked_new)
