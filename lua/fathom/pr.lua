@@ -49,6 +49,8 @@ end
 ---@field windows integer[]|nil the review windows last seen, see review_windows
 ---@field snapshot fathom.Cache|nil the PR as last read from GitHub; nil until a cache or refresh has it
 ---@field pr_oid string the PR head commit the review opened on
+---@field names FathomPrNames the PR's branches, as GitHub last named them
+---@field heads string[] the PR head commits seen, for telling whose the branch is
 ---@field pr_oid_remote string|nil a newer PR head found by the background fetch
 ---@field refresh_error string|nil why the last refresh from GitHub failed
 ---@field fetch_error string|nil why the background fetch failed
@@ -406,6 +408,8 @@ end
 ---@class FathomPrNames
 ---@field head string the PR's head branch; "" when not known
 ---@field base string the branch it merges into
+---@field cross boolean|nil the head branch is in a fork; nil when not known
+---@field head_repo string|nil owner/name the head branch is in, when known
 
 ---Branch names from a cached snapshot; nil when it has none.
 ---@param snapshot table|nil
@@ -414,13 +418,20 @@ local function names_of(snapshot)
   if type(snapshot) ~= "table" or type(snapshot.base) ~= "string" or snapshot.base == "" then
     return nil
   end
-  return { head = type(snapshot.head) == "string" and snapshot.head or "", base = snapshot.base }
+  local head = type(snapshot.head) == "string" and snapshot.head or ""
+  local cross = snapshot.is_cross_repository
+  if head == snapshot.base then
+    -- No repository merges a branch into itself.
+    cross = true
+  end
+  return { head = head, base = snapshot.base, cross = cross, head_repo = snapshot.head_repo }
 end
+M._names_of = names_of
 
 ---Refspecs for the one fetch an open makes: the PR head, the base branch,
----and the head branch when it is known. The head branch is a glob, so a
----fork's branch that is not on the remote matches nothing instead of failing
----the fetch. Without names, the PR head alone; never every branch.
+---and the head branch when it is known and may be on the remote. The head
+---branch is a glob, so one that is not there matches nothing instead of
+---failing the fetch. Without names, the PR head alone; never every branch.
 ---@param remote string
 ---@param number integer
 ---@param names FathomPrNames|nil
@@ -431,7 +442,7 @@ function M.fetch_refspecs(remote, number, names)
     return refspecs
   end
   table.insert(refspecs, string.format("+refs/heads/%s:refs/remotes/%s/%s", names.base, remote, names.base))
-  if names.head ~= "" and names.head ~= names.base then
+  if names.head ~= "" and names.head ~= names.base and names.cross ~= true then
     table.insert(refspecs, string.format("+refs/heads/%s*:refs/remotes/%s/%s*", names.head, remote, names.head))
   end
   return refspecs
@@ -494,9 +505,9 @@ local function base_default(repo)
   return queried or "main"
 end
 
----Head without GitHub: a remote-tracking branch already here that points at
----the PR's head commit, "" when none does (a fork, or never fetched). In a
----coroutine.
+---Head without GitHub: the one remote-tracking branch already here that
+---points at the PR's head commit, "" when none does (a fork, or never
+---fetched) or several do. In a coroutine.
 ---@param repo FathomPrRepo
 ---@param number integer
 ---@param base string
@@ -508,12 +519,10 @@ local function names_guess(repo, number, base)
     return { head = "", base = base }
   end
   local _, branches = await(git.refs_pointing_at, repo.root, "refs/remotes/" .. remote .. "/", pr_oid)
-  for _, branch in ipairs(branches or {}) do
-    if branch ~= base and branch ~= "HEAD" and not branch:match("^pr/%d+$") then
-      return { head = branch, base = base }
-    end
-  end
-  return { head = "", base = base }
+  local heads = vim.tbl_filter(function(branch)
+    return branch ~= base and branch ~= "HEAD" and not branch:match("^pr/%d+$")
+  end, branches or {})
+  return { head = #heads == 1 and heads[1] or "", base = base }
 end
 
 ---How long a first open (no cache) waits for gh to name base and head.
@@ -562,43 +571,177 @@ function M._refresh_wait(refresh, ms)
   return refresh.done
 end
 
----The local branch a PR is reviewed on: its head branch, or pr-N when that
----is not known.
----@param number integer
----@param names FathomPrNames
----@return string
-local function review_branch(number, names)
-  return names.head ~= "" and names.head or ("pr-" .. number)
+---@class FathomPrFacts what is known of a PR when a branch is held against it
+---@field names FathomPrNames
+---@field heads string[] PR head commits seen, the newest first
+---@field base_ref string the branch it merges into, e.g. origin/main
+---@field base_whole string|nil the commit the whole PR starts from
+
+---The branch and remote settings of a repository. In a coroutine.
+---@param root string
+---@return FathomGitSettings
+local function git_settings(root)
+  -- git exits 1 when nothing matches.
+  local _, text = await(git.git_run, root, { "config", "-z", "--get-regexp", pr_branch.SETTINGS_PATTERN }, nil)
+  return pr_branch.settings_parse(text)
 end
 
----The checkout of the PR's branch, created from the local PR ref when no
----checkout has it. Worktrees are kept after a review, so a reopen finds the
----same one. In a coroutine.
+---@param root string
+---@param ancestor string
+---@param commit string
+---@return boolean false too when either is not here
+local function is_ancestor(root, ancestor, commit)
+  return await(git.git_run, root, { "merge-base", "--is-ancestor", ancestor, commit }, nil) == nil
+end
+
+---Whether `commit` is on the PR's line of commits: one of its heads, one of
+---its commits, or built on it. Commits the base branch has too say nothing:
+---every branch has those. In a coroutine.
+---@param root string
+---@param commit string
+---@param facts FathomPrFacts
+---@return boolean
+local function commit_of_pr(root, commit, facts)
+  if vim.tbl_contains(facts.heads, commit) then
+    return true
+  end
+  for _, head in ipairs(facts.heads) do
+    if is_ancestor(root, commit, head) and not is_ancestor(root, commit, facts.base_whole or facts.base_ref) then
+      return true
+    end
+    if is_ancestor(root, head, commit) and not is_ancestor(root, head, facts.base_ref) then
+      return true
+    end
+  end
+  return false
+end
+
+---Whether a local branch at `tip` belongs to the PR. Its name is no
+---evidence. What is: its settings name the PR; it pulls from the PR's head
+---branch while that branch is the PR's; or its commits are the PR's, unless
+---the head branch is a fork's, whose name yours only happens to share. In a
+---coroutine.
 ---@param repo FathomPrRepo
 ---@param number integer
----@param names FathomPrNames
+---@param branch string
+---@param tip string
+---@param facts FathomPrFacts
+---@return boolean
+local function branch_belongs(repo, number, branch, tip, facts)
+  local names = facts.names
+  local own = branch == pr_branch.name_own(number)
+  if not own and branch ~= names.head then
+    return false
+  end
+  local settings = git_settings(repo.root)
+  local branch_settings = settings.branches[branch] or {}
+  if pr_branch.names_pr(branch_settings, repo, number) then
+    return true
+  end
+  if own or not names.cross then
+    if commit_of_pr(repo.root, tip, facts) then
+      return true
+    end
+  end
+  if not pr_branch.tracks_head(branch_settings, settings, repo, names) then
+    return false
+  end
+  if commit_of_pr(repo.root, tip, facts) then
+    return true
+  end
+  -- Another history than the PR's (one of the two was rewritten). With
+  -- nothing of its own past the base there is nothing of the PR on it.
+  if is_ancestor(repo.root, tip, facts.base_whole or facts.base_ref) then
+    return false
+  end
+  -- A name used again after its PR merged tracks another PR's branch.
+  local _, remote_tip = await(git.rev_parse, repo.root, string.format("refs/remotes/%s/%s", branch_settings.remote, names.head))
+  return remote_tip ~= nil and commit_of_pr(repo.root, remote_tip, facts)
+end
+
+---The names with `cross` settled, when GitHub has not said, by the remote
+---having the head branch at the PR's head commit. In a coroutine.
+---@param repo FathomPrRepo
+---@param facts FathomPrFacts
+---@return FathomPrNames
+local function names_settle(repo, facts)
+  local names = facts.names
+  if names.cross ~= nil or names.head == "" or names.head == names.base then
+    return names
+  end
+  local _, remote_tip = await(git.rev_parse, repo.root, string.format("refs/remotes/%s/%s", repo.remote, names.head))
+  if remote_tip ~= facts.heads[1] then
+    return names
+  end
+  return vim.tbl_extend("force", names, { cross = false })
+end
+
+---@param a string|nil
+---@param b string|nil
+---@return boolean
+local function same_path(a, b)
+  if not a or not b then
+    return false
+  end
+  return (vim.uv.fs_realpath(a) or a) == (vim.uv.fs_realpath(b) or b)
+end
+
+---The checkout to review a PR in: the one that has a branch of the PR's
+---(branch_belongs), else a new worktree at the PR's head. The PR's head
+---branch is used only when it is this repository's; a fork's PR, or one
+---nobody can place, gets the branch pr-<n>. Worktrees are kept after a
+---review, so a reopen finds the same one. In a coroutine.
+---@param repo FathomPrRepo
+---@param number integer
+---@param facts FathomPrFacts heads[1] is the PR's head here
+---@param recorded string|nil the worktree the PR's last review was in
 ---@return string worktree
 ---@return string branch checked out there
-local function worktree_ensure(repo, number, names)
-  local branch = review_branch(number, names)
-  local candidates = { branch }
-  if branch ~= "pr-" .. number then
-    -- Opened before its head branch was known.
-    table.insert(candidates, "pr-" .. number)
+local function worktree_ensure(repo, number, facts, recorded)
+  local names = names_settle(repo, facts)
+  facts = vim.tbl_extend("force", facts, { names = names })
+  local own = pr_branch.name_own(number)
+  local candidates = { own }
+  if names.head ~= "" and names.head ~= own then
+    table.insert(candidates, 1, names.head)
   end
+  local branch, existing = nil, {}
   for _, candidate in ipairs(candidates) do
     local err, path = await(git.worktree_find_branch, repo.root, candidate)
     if err then
       fail(err)
     end
-    if path then
-      return path, candidate
+    local _, tip = await(git.rev_parse, repo.root, "refs/heads/" .. candidate)
+    existing[candidate] = tip ~= nil
+    local made_for_it = candidate == own and same_path(path, recorded)
+    if tip and (made_for_it or branch_belongs(repo, number, candidate, tip, facts)) then
+      if path then
+        if candidate == own then
+          await(git.git_run, repo.root, { "config", "branch." .. own .. ".fathom-pr", pr_branch.mark(repo.slug, number) }, nil)
+        end
+        return path, candidate
+      end
+      branch = branch or candidate
     end
   end
+  local head_usable = names.cross == false and names.head ~= ""
+  if not branch and head_usable and not existing[names.head] then
+    branch = names.head
+  end
+  if not branch then
+    if existing[own] then
+      fail(string.format("The branch %s is not known to be #%d's, so it is left alone; rename it, then open #%d again", own, number, number))
+    end
+    branch = own
+    if existing[names.head] then
+      notify(string.format("Your branch %s is not known to be #%d's, so #%d is reviewed on %s", names.head, number, number, own))
+    end
+  end
+
   progress.set("Review #" .. number .. ": creating a worktree…")
   local start = pr_branch.head_ref(repo.remote, number)
   local upstream = nil
-  if names.head ~= "" then
+  if head_usable then
     local _, upstream_oid = await(git.rev_parse, repo.root, repo.remote .. "/" .. names.head)
     upstream = upstream_oid and (repo.remote .. "/" .. names.head) or nil
   end
@@ -611,6 +754,20 @@ local function worktree_ensure(repo, number, names)
   })
   if err then
     fail(err)
+  end
+  -- A worktree_cmd may ignore the revision it is given.
+  local _, created = await(git.rev_parse, path, "HEAD")
+  if created and not existing[branch] and not commit_of_pr(repo.root, created, facts) then
+    fail(string.format(
+      "pr.worktree_cmd made %s at %s, not at #%d's head %s; it must start the branch at the revision it is given",
+      path,
+      created:sub(1, 7),
+      number,
+      facts.heads[1]:sub(1, 7)
+    ))
+  end
+  if branch == own then
+    await(git.git_run, repo.root, { "config", "branch." .. own .. ".fathom-pr", pr_branch.mark(repo.slug, number) }, nil)
   end
   return path, branch
 end
@@ -1334,6 +1491,23 @@ function M._review_carry_to_head(slug, number, worktree, commit, base, base_whol
   )
 end
 
+---The PR head commits seen, each once, the local one first.
+---@param oid string
+---@param ... table|nil snapshots
+---@return string[]
+local function heads_seen(oid, ...)
+  local heads = { oid }
+  local snapshots = vim.F.pack_len(...)
+  for index = 1, snapshots.n do
+    local snapshot = snapshots[index]
+    local head = snapshot and snapshot.head_oid
+    if type(head) == "string" and head ~= "" and not vim.tbl_contains(heads, head) then
+      table.insert(heads, head)
+    end
+  end
+  return heads
+end
+
 ---@param repo FathomPrRepo
 ---@param number integer
 ---@param opts { prompt_buf: integer|nil, quit_after: boolean }
@@ -1379,7 +1553,16 @@ local function open_pr(repo, number, opts)
     return false
   end
 
-  local worktree, head = worktree_ensure(repo, number, names)
+  local snapshot_now = refresh.snapshot or cached
+  local names_now = names_of(snapshot_now)
+  if names_now and names_now.head == names.head and names_now.base == names.base then
+    -- GitHub answered meanwhile, and says whose branch it is.
+    names = names_now
+  end
+  local heads = heads_seen(pr_oid, cached, refresh.snapshot)
+  local facts = { names = names, heads = heads, base_ref = base_ref, base_whole = base_whole }
+  local recorded = read_line(state .. "/worktree")
+  local worktree, head = worktree_ensure(repo, number, facts, recorded)
   if vim.fn.isdirectory(worktree) == 0 then
     fail("No checkout for " .. head)
   end
@@ -1387,7 +1570,7 @@ local function open_pr(repo, number, opts)
     fail("A Claude session is still running in " .. worktree .. "; stop it first")
   end
   local edits = edit_count_async(worktree)
-  local resuming = read_line(state .. "/worktree") ~= nil
+  local resuming = same_path(recorded, worktree)
   -- On first open, changes already there would get mixed into yours.
   if not resuming and edits > 0 then
     fail(worktree .. " has uncommitted changes; commit or stash them first")
@@ -1461,6 +1644,8 @@ local function open_pr(repo, number, opts)
     merged_said = merged,
     snapshot = snapshot,
     pr_oid = pr_oid,
+    names = names,
+    heads = heads,
     worktree_commits_own = worktree_commits_own,
     refresh_running = not refresh.done,
   }
@@ -1588,6 +1773,7 @@ function M._refresh_apply(session, refresh)
     session.merged_said = true
     notify(string.format("#%d is already merged into %s", session.number, snapshot.base))
   end
+  session.names = names_of(snapshot) or session.names
   local repo = session.repo
   M._head_fetch_apply(session, snapshot)
   M._head_oid_apply(session, snapshot)
@@ -1681,14 +1867,17 @@ end
 ---A head branch gh named after the open (a late answer on a first open) that
 ---was not fetched: fetch it in the background, and when the worktree's
 ---branch tracks nothing or only the PR ref (created as pr-<n> for want of a
----name, or before the head branch was here), make it track the head branch. A fork's branch
----is not on the remote; the glob refspec then matches nothing and nothing
----changes. Runs once per session.
+---name, or before the head branch was here), make it track the head branch.
+---Not for a fork's branch: one here of the same name is someone else's. Runs
+---once per session.
 ---@param session FathomPrSession
 ---@param snapshot fathom.Cache
 function M._head_fetch_apply(session, snapshot)
   local head = type(snapshot.head) == "string" and snapshot.head or ""
-  if head == "" or head == snapshot.base or session.head_fetch_started then
+  if head == "" or head == snapshot.base or session.head_fetch_started or snapshot.is_cross_repository ~= false then
+    return
+  end
+  if session.head ~= head and session.head ~= pr_branch.name_own(session.number) then
     return
   end
   session.head_fetch_started = true
@@ -1765,7 +1954,12 @@ function M.prefetch(arg, callback)
     if not local_pr_oid(repo, spec.number, names) then
       fail(string.format("Could not find the head of #%d and %s/%s after fetching", spec.number, repo.remote, names.base))
     end
-    local worktree, branch = worktree_ensure(repo, spec.number, names)
+    local base_ref = repo.remote .. "/" .. names.base
+    local head_oid = assert(local_head_oid(repo, spec.number))
+    local base_whole = await(pr_base.find, repo.root, base_ref, head_oid, refresh.snapshot and refresh.snapshot.base_oid or nil)
+    local facts = { names = names, heads = heads_seen(head_oid, refresh.snapshot), base_ref = base_ref, base_whole = base_whole }
+    local recorded = read_line(M.state_root(repo.url) .. "/pr-" .. spec.number .. "/worktree")
+    local worktree, branch = worktree_ensure(repo, spec.number, facts, recorded)
     progress.stop()
     callback(nil, { worktree = worktree, branch = branch, cache_error = refresh.err })
   end, function(msg)
@@ -1949,6 +2143,16 @@ function M.forward(arg)
     if head_err or worktree_head ~= pinned then
       fail(string.format("%s is not at %s, the commit this review is on; move it back first", worktree, pinned:sub(1, 7)))
     end
+    -- Moving the review moves this branch, so it has to be the PR's.
+    local facts = { names = session.names, heads = session.heads, base_ref = session.base, base_whole = session.base_pr }
+    if not branch_belongs(repo, number, session.head, pinned, facts) then
+      fail(string.format(
+        "The branch %s is not known to be #%d's, so it is not moved; finish this review and open #%d again to review it on a branch of its own",
+        session.head,
+        number,
+        number
+      ))
+    end
     if edit_count_async(worktree) > 0 then
       fail(string.format(
         "%s has uncommitted changes; moving the review would carry them onto %s, a commit they were not made on. Commit or stash them first",
@@ -2028,6 +2232,7 @@ function M.forward(arg)
       end
     end
     session.pr_oid = new
+    table.insert(session.heads, 1, new)
     session.base_shown, session.base_pr = base_new, base_whole
     session.pr_oid_remote = nil
     session.pr_moved = nil

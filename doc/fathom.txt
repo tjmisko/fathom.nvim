@@ -77,8 +77,12 @@ Five rules hold everywhere:
 :Fathom {owner/repo#n}      {owner/repo#n} work too (|fathom-config-pr|).
 
 The pull request opens in the checkout that already has its branch, or else
-in a new worktree that is kept afterwards. A checkout where a Claude Code
-process runs is refused, unless that process started this Neovim.
+in a new worktree that is kept afterwards. A branch of the same name is not
+enough: it must pull from the pull request's branch or have the pull
+request's commits. A pull request from a fork, or one whose branch name you
+use for something else, is reviewed on a branch of its own, `pr-{n}`. A
+checkout where a Claude Code process runs is refused, unless that process
+started this Neovim.
 
 The diff draws from the cached snapshot while one GraphQL query refreshes
 it in the background (or on demand: |:Fathom-pull|, `R` in the overview).
@@ -149,7 +153,8 @@ the review. Not following sends against the commit you read.
 
 :Fathom forward force       Follow a force-pushed head although the
                             worktree has commits of its own; they leave its
-                            branch.
+                            branch. Refused on a branch not known to be the
+                            pull request's.
 
                                                                 *:Fathom-move*
 :Fathom move                Put the draft picked with `<leader>m` on the finish
@@ -442,8 +447,9 @@ pr.repo_dirs ~
     checkout of owner/repo. Default `{}`.
 
 pr.worktree_cmd ~
-    `function(branch, base)` returning a command that makes a worktree and
-    prints its path last. Default nil: `git worktree add` beside the
+    `function(branch, base)` returning a command that makes a worktree with
+    {branch} started at the revision {base} and prints its path last.
+    Default nil: `git worktree add` beside the
     repository.
 
 pr.first_open_wait_ms ~

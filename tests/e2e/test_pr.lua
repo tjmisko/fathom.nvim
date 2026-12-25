@@ -84,6 +84,7 @@ local function write_pr(body, base, head_oid)
     baseRefOid = "0000000000000000000000000000000000000000",
     headRefName = "feature",
     baseRefName = base or "main",
+    isCrossRepository = false,
     state = "OPEN",
     author = { login = "a" },
   }

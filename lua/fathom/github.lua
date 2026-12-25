@@ -43,7 +43,7 @@ query($owner:String!,$name:String!,$number:Int!){
   rateLimit{cost remaining}
   viewer{login}
   repository(owner:$owner,name:$name){ id pullRequest(number:$number){
-    id title body headRefOid baseRefOid headRefName baseRefName state author{login}
+    id title body headRefOid baseRefOid headRefName baseRefName isCrossRepository headRepository{nameWithOwner} state author{login}
 ]] .. OVERVIEW_FIELDS .. [[
 
     files(first:100){ totalCount pageInfo{hasNextPage endCursor} nodes{ ]] .. FILE_NODE .. [[ } }
@@ -227,6 +227,15 @@ end
 ---@return string
 local function text(value)
   return type(value) == "string" and value or ""
+end
+
+---@param value any
+---@return boolean|nil
+local function boolean(value)
+  if type(value) ~= "boolean" then
+    return nil
+  end
+  return value
 end
 
 ---@param actor any
@@ -499,6 +508,9 @@ function M.snapshot_from_pull_request(pr, extra)
     author = login(pr.author),
     base = text(pr.baseRefName),
     head = text(pr.headRefName),
+    -- Whether the head branch is a fork's, and whose; nil when not said.
+    is_cross_repository = boolean(pr.isCrossRepository),
+    head_repo = type(pr.headRepository) == "table" and text(pr.headRepository.nameWithOwner) or nil,
     additions = additions,
     deletions = deletions,
     changed_files = tonumber(pr.changedFiles) or #file_list,

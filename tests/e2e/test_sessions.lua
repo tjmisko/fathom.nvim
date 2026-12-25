@@ -174,4 +174,214 @@ T["pr head"]["should open without GitHub when only an earlier fathom's ref has t
   eq(child.fn.getcwd(), agent)
 end
 
+T["whose branch"] = MiniTest.new_set()
+
+---A PR from a fork: its head branch is called `head` there, and is not on
+---origin.
+local function fork_pr(number, head, lines)
+  local head_oid = pr_push(number, "main", lines)
+  pr_write(number, { headRefName = head, isCrossRepository = true, headRepository = { nameWithOwner = "fork" .. number .. "/repo" } })
+  return head_oid
+end
+
+T["whose branch"]["should review a fork's pr from main on its own branch and leave your main alone"] = function()
+  local head = fork_pr(8, "main", { "fork", "x", "y" })
+  local mine = commit_in(repo, { "one", "x", "y", "MY PRIVATE WORK" })
+  start()
+  open_review(8)
+  eq(shown(), { "fork", "x", "y" })
+  eq(child.fn.getcwd(), T_DIR .. "/repo-pr-8")
+  eq(branch_of(T_DIR .. "/repo-pr-8"), "pr-8")
+  eq(child.lua_get([[require("fathom.pr").session.pr_oid]]), head)
+  child.cmd("Fathom forward force")
+  wait_note("#8 is still at")
+  eq(oid(repo, "main"), mine)
+  -- A new pull must not make pr-8 track origin/main either.
+  eq(vim.fn.system({ "git", "-C", repo, "config", "branch.pr-8.merge" }), "")
+end
+
+T["whose branch"]["should open a fork's pr from main when your main is unchanged"] = function()
+  fork_pr(8, "main", { "fork", "x", "y" })
+  start()
+  open_review(8)
+  eq(shown(), { "fork", "x", "y" })
+end
+
+T["whose branch"]["should show each pr's own code when two forks call their branch patch-1"] = function()
+  fork_pr(8, "patch-1", { "eight", "x", "y" })
+  fork_pr(9, "patch-1", { "nine", "x", "y" })
+  start()
+  open_review(8)
+  eq(shown(), { "eight", "x", "y" })
+  close_review()
+  open_review(9)
+  eq(shown(), { "nine", "x", "y" })
+  close_review()
+  open_review(8)
+  eq(shown(), { "eight", "x", "y" })
+  eq(#vim.split(vim.trim(E.git(repo, "worktree", "list")), "\n"), 4)
+end
+
+T["whose branch"]["should not review a fork's feature in the worktree of the repository's own feature"] = function()
+  fork_pr(9, "feature", { "BOB", "x", "y" })
+  start()
+  open_review(9)
+  eq(shown(), { "BOB", "x", "y" })
+  eq(oid(agent, "HEAD"), oid(origin, "feature"))
+  eq(vim.trim(E.git(agent, "rev-parse", "--abbrev-ref", "feature@{upstream}")), "origin/feature")
+end
+
+T["whose branch"]["should review a fork's pr where gh pr checkout put it"] = function()
+  fork_pr(8, "patch-1", { "eight", "x", "y" })
+  local checkout = T_DIR .. "/checkout"
+  E.git(repo, "fetch", "-q", "origin", "refs/pull/8/head")
+  E.git(repo, "worktree", "add", "-q", checkout, "-b", "patch-1", "FETCH_HEAD")
+  E.git(repo, "config", "branch.patch-1.remote", "origin")
+  E.git(repo, "config", "branch.patch-1.merge", "refs/pull/8/head")
+  start()
+  open_review(8)
+  eq(child.fn.getcwd(), checkout)
+end
+
+T["whose branch"]["should review your own fork's pr in the worktree that pulls from your fork"] = function()
+  -- origin is your fork, upstream the repository the PR is on.
+  E.git(repo, "remote", "add", "upstream", origin)
+  E.git(repo, "remote", "set-url", "origin", "https://github.com/Me/repo.git")
+  pr_write(7, { isCrossRepository = true, headRepository = { nameWithOwner = "me/repo" } })
+  start()
+  open_review(7)
+  eq(child.fn.getcwd(), agent)
+end
+
+T["whose branch"]["should leave a branch of the pr's name alone when nothing on it is the pr's"] = function()
+  E.git(repo, "worktree", "remove", agent)
+  E.git(repo, "branch", "-q", "-D", "feature")
+  E.git(repo, "branch", "-q", "--no-track", "feature", "main")
+  E.git(repo, "worktree", "add", "-q", agent, "feature")
+  local mine = commit_in(agent, { "one", "x", "y", "something else" })
+  start()
+  open_review(7)
+  eq(shown(), { "two", "x", "y" })
+  eq(branch_of(T_DIR .. "/repo-pr-7"), "pr-7")
+  eq(oid(repo, "feature"), mine)
+  expect_match(notes(), "Your branch feature is not known to be #7's, so #7 is reviewed on pr-7", true)
+end
+
+T["whose branch"]["should review a pushed branch that tracks nothing when its commits are the pr's"] = function()
+  E.git(repo, "branch", "-q", "--unset-upstream", "feature")
+  local ahead = commit_in(agent, { "two", "x", "y", "not pushed" })
+  start()
+  open_review(7)
+  eq(child.fn.getcwd(), agent)
+  eq(child.lua_get([[require("fathom.pr").session.pr_oid]]), ahead)
+end
+
+T["whose branch"]["should not take a branch name used again for the merged pr that had it first"] = function()
+  start()
+  open_review(7)
+  E.wait_for([[require("fathom.pr").session.snapshot ~= nil]], "the pull")
+  close_review()
+  -- #7 merges; the branch is made again from main for #8.
+  E.git(seed, "checkout", "-q", "main")
+  E.git(seed, "merge", "-q", "--no-ff", "-m", "merge 7", oid(origin, "refs/pull/7/head"))
+  E.git(seed, "push", "-q", origin, "main")
+  local eight = pr_push(8, "main", { "eight", "x", "y" }, "feature")
+  pr_write(8)
+  E.git(repo, "fetch", "-q", "origin")
+  E.git(agent, "reset", "-q", "--hard", "origin/feature")
+  child.cmd("Fathom 7")
+  E.wait_for([[vim.api.nvim_win_get_config(0).relative ~= ""]], "the base picker", 15000)
+  child.type_keys("<CR>")
+  E.wait_for(IN_REVIEW, "a review session", 15000)
+  E.wait_ready("a.txt")
+  eq(shown(), { "two", "x", "y" })
+  eq(oid(repo, "feature"), eight)
+end
+
+T["whose branch"]["should refuse when a branch pr-n of yours is not the pr's"] = function()
+  fork_pr(8, "patch-1", { "eight", "x", "y" })
+  E.git(repo, "branch", "-q", "pr-8", "main")
+  start()
+  child.cmd("Fathom 8")
+  wait_note("The branch pr-8 is not known to be #8's, so it is left alone; rename it, then open #8 again")
+  eq(child.lua_get(NO_SESSION), true)
+  eq(oid(repo, "pr-8"), oid(repo, "main"))
+end
+
+T["whose branch"]["should refuse a worktree_cmd that starts the branch somewhere else"] = function()
+  fork_pr(8, "patch-1", { "eight", "x", "y" })
+  start()
+  child.lua([[local wt = ...
+  require("fathom.config").get().pr.worktree_cmd = function(branch)
+    return { "sh", "-c", 'git worktree add -q -b "$1" "$2" main && echo "$2"', "_", branch, wt }
+  end]], { T_DIR .. "/custom" })
+  child.cmd("Fathom 8")
+  wait_note("it must start the branch at the revision it is given")
+  eq(child.lua_get(NO_SESSION), true)
+end
+
+---Rewrite the cached snapshot of PR `number` as an earlier fathom wrote it:
+---without saying whose the head branch is.
+local function cache_age(number)
+  child.lua([[
+    local cache = require("fathom.core.cache")
+    local slug = require("fathom.pr").slug_of(...)
+    local number = select(2, ...)
+    local snapshot = assert(cache.cache_read(slug, number))
+    snapshot.is_cross_repository, snapshot.head_repo = nil, nil
+    assert(cache.cache_replace(slug, number, snapshot))
+  ]], { origin, number })
+end
+
+T["whose branch"]["should reuse the worktree of a same-repository pr offline when the cache is from before fathom asked"] = function()
+  E.git(repo, "worktree", "remove", agent)
+  E.git(repo, "branch", "-q", "-D", "feature")
+  start()
+  open_review(7)
+  E.wait_for([[require("fathom.pr").session.snapshot ~= nil]], "the pull")
+  eq(child.fn.getcwd(), T_DIR .. "/repo-feature")
+  close_review()
+  cache_age(7)
+  vim.fn.delete(T_DIR .. "/pr-7.json")
+  vim.fn.rename(origin, origin .. ".unreachable")
+  open_review(7)
+  eq(child.fn.getcwd(), T_DIR .. "/repo-feature")
+end
+
+T["whose branch"]["should not take another pr's worktree offline when an old cache does not say whose the head is"] = function()
+  fork_pr(9, "feature", { "BOB", "x", "y" })
+  start()
+  open_review(9)
+  E.wait_for([[require("fathom.pr").session.snapshot ~= nil]], "the pull")
+  close_review()
+  cache_age(9)
+  vim.fn.delete(T_DIR .. "/pr-9.json")
+  vim.fn.rename(origin, origin .. ".unreachable")
+  E.git(repo, "worktree", "remove", T_DIR .. "/repo-pr-9")
+  E.git(repo, "branch", "-q", "-D", "pr-9")
+  open_review(9)
+  eq(shown(), { "BOB", "x", "y" })
+  eq(branch_of(T_DIR .. "/repo-pr-9"), "pr-9")
+end
+
+T["whose branch"]["should refuse forward force when nothing ties the branch to the pr any more"] = function()
+  start()
+  open_review(7)
+  E.wait_for([[require("fathom.pr").session.snapshot ~= nil]], "the pull")
+  close_review()
+  -- The PR is rewritten; the worktree keeps a commit of its own on the old one.
+  local mine = commit_in(agent, { "two", "x", "y", "mine" })
+  pr_push(7, "main", { "rewritten", "x", "y" }, "feature")
+  pr_write(7)
+  E.git(repo, "fetch", "-q", "origin")
+  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/fathom/origin/pr/7")
+  open_review(7)
+  eq(child.fn.getcwd(), agent)
+  E.git(agent, "branch", "--unset-upstream")
+  child.lua([[local s = require("fathom.pr").session; s.heads = { s.heads[1] }]])
+  child.cmd("Fathom forward force")
+  wait_note("The branch feature is not known to be #7's, so it is not moved")
+  eq(oid(repo, "feature"), mine)
+end
+
 return T

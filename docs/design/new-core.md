@@ -90,6 +90,23 @@ rename).
 - **`fathom prefetch <pr>`** (headless, `nvim -l`): fetch, worktree, cache.
   For agent hooks later; not wired to any hook in v1.
 
+### The checkout of a PR
+
+A review shows the PR's code, never that of a branch which only shares its
+name. A checkout is used when its branch is the PR's by one of:
+
+- its settings name the PR: fathom's mark (`branch.pr-<n>.fathom-pr`), or
+  `refs/pull/<n>/head`, which `gh pr checkout` sets;
+- it pulls from the PR's head branch, in the repository that branch is in,
+  and has commits past the base;
+- its commits are the PR's (not for a fork's PR, unless on `pr-<n>`).
+
+Otherwise fathom makes a worktree: on the head branch when it is this
+repository's and the name is free, else on `pr-<n>`. When GitHub has not said
+whose the head branch is (an old cache, offline), only the commits count. A
+`pr-<n>` that is not the PR's is refused. `:Fathom forward` asks the same
+question before it moves a branch.
+
 ### Merged PRs
 
 A review compares against a commit, read when it opens (`pr_base.lua`), not
