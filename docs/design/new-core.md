@@ -339,6 +339,10 @@ than putting the comment on another line. GitHub's threads are drawn the same
 way, from the PR head their lines are of; when that commit is not here they
 show on the file.
 
+Typed text is not lost. A write in the comment float saves the draft at once,
+one that fails leaves the float open, and text left unsaved comes back when
+the float opens on the same spot (until Neovim quits).
+
 fathom never shadows a native key in a review buffer: no default is a
 Normal or Visual mode command in Vim's `:help index`, a prefix of one, or one
 of Neovim's default mappings (`]q`, `]b`, `]<Space>`, `gcc`, `grn`, ...); a

@@ -411,11 +411,15 @@ you may still map them.
 THE COMMENT FLOAT                                       *fathom-keymaps-popup*
 
 The comment float is a `markdown` buffer, so your markdown |FileType|
-autocommands run in it. `:w` keeps the text; `:wq` saves the comment.
+autocommands run in it. `:w` saves the comment; `:wq` saves it and closes
+the float. If it cannot be saved, the float stays open and says why.
+
+Text left unsaved with `q`, <Esc> or `:q!` is kept until Neovim quits: it is
+back the next time you comment on the same lines, and |u| takes it out.
 
     Option                  Default     Does ~
-    `popup_submit`            `<C-s>`       Save the comment         (i, n)
-    `popup_cancel`            `q` <Esc>     Cancel, in Normal mode   (n)
+    `popup_submit`            `<C-s>`       Save and close           (i, n)
+    `popup_cancel`            `q` <Esc>     Close, in Normal mode    (n)
     `popup_cycle_type`        `<Tab>`       Next type                (i, n)
     `popup_cycle_type_prev`   `<S-Tab>`     Previous type            (i, n)
 

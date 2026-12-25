@@ -469,6 +469,53 @@ T["should show an old-side thread of a renamed file on the old pane and reach it
   thread_wait("Thread T1", "the thread float")
 end
 
+T["should archive a reply that is emptied, so it can be restored"] = function()
+  start()
+  open_review()
+  child.lua([[
+    assert(require("fathom.ui.thread").reply_add(require("fathom.pr").session, "PRRT_b", "first words"))
+  ]])
+  child.type_keys("]n")
+  at("b.txt", 2)
+  child.type_keys("\\vt")
+  E.wait_for(IN_THREAD, "the thread float")
+  child.type_keys("r")
+  E.wait_for([[vim.bo.filetype == "markdown"]], "the edit float")
+  child.type_keys("ggdG", ":wq<CR>")
+  E.wait_for([[require("fathom.drafts").count() == 0]], "the reply gone")
+  local archived = child.lua_get([[(function()
+    local core_review = require("fathom.core.review")
+    local slug = require("fathom.pr").session.repo.slug
+    return vim.tbl_map(function(path) return core_review.review_archive_read(path).drafts[1].body end, core_review.review_archive_list(slug))
+  end)()]])
+  eq(archived, { "first words" })
+end
+
+T["should keep a reply's float open with its text when it cannot be saved"] = function()
+  start()
+  open_review()
+  child.type_keys("]n")
+  at("b.txt", 2)
+  child.type_keys("\\vt")
+  E.wait_for(IN_THREAD, "the thread float")
+  child.type_keys("r")
+  E.wait_for([[vim.bo.filetype == "markdown"]], "the reply float")
+  child.lua([[
+    local core_review = require("fathom.core.review")
+    _G.save_real = core_review.review_save
+    core_review.review_save = function() return nil, "disk full" end
+  ]])
+  child.type_keys("my reply", "<Esc>")
+  pcall(child.type_keys, ":wq<CR>")
+  eq(child.api.nvim_buf_get_lines(0, 0, -1, false), { "my reply" })
+  eq(child.lua_get([[vim.bo.modified]]), true)
+  expect_match(child.lua_get(LAST_NOTE), "disk full", true)
+  child.lua([[require("fathom.core.review").review_save = _G.save_real]])
+  child.type_keys(":wq<CR>")
+  E.wait_for(IN_THREAD, "the thread float again")
+  thread_wait("my reply", "the reply")
+end
+
 T["should show a thread's code and lists line by line"] = function()
   local node = thread_node({ id = "T1", path = "b.txt", line = 2 })
   node.comments.nodes[1].body = "Try:\n```lua\nif x then\n  y()\nend\n```\n- one\n- two"

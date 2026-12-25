@@ -111,6 +111,15 @@ T["should find the draft under the cursor when the file is edited and not writte
   eq(child.fn.line("."), 17)
 end
 
+T["should save a comment on its line when :wqa writes the edited file first"] = function()
+  child.cmd("edit api.lua")
+  child.type_keys("gg", "O-- a<CR>-- b<Esc>", "17G", ":Fathom note<CR>")
+  E.wait_for(E.IN_POPUP, "the compose float")
+  child.type_keys("about x15", "<Esc>", ":wall<CR>")
+  E.wait_for([[require("fathom.drafts").count() == 1]], "the comment saved")
+  eq(lines_stored(), { 17 })
+end
+
 T["should keep the notes where they were when the edits are thrown away with :e!"] = function()
   child.cmd("edit api.lua")
   comment(15, "about x15")

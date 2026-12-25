@@ -211,7 +211,7 @@ codediff's own view keys work too, such as `]c`/`[c` between hunks and `<leader>
 
 Closing the review tab some other way, with `:tabclose` for example, skips the finish screen: the drafts stay, and the next open resumes them.
 
-The comment float is a markdown buffer: `:w` keeps the text, `<C-s>` or `:wq` saves the comment, `q` or `Esc` in Normal mode cancels, and `<Tab>`/`<S-Tab>` step through the types.
+The comment float is a markdown buffer: `:w` saves the comment and leaves the float open, `<C-s>` or `:wq` saves and closes it, and `<Tab>`/`<S-Tab>` step through the types. `q` or `Esc` in Normal mode and `:q!` close it without saving. Text you had not saved is kept until Neovim quits: it is back the next time you comment on the same lines, and `u` takes it out again. If the comment cannot be saved, the float stays open with your text and says why.
 
 A reviewed mark holds for the exact contents of both sides of the diff. Change either side and the mark lapses.
 
