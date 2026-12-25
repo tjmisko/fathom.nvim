@@ -94,9 +94,11 @@ it against: where it began, for the whole pull request, then its own commits,
 to see only what came after one. `<CR>` picks, `q` opens nothing.
 
 The review is the tab with the two diff panes and the file panel. `:q` or
-`:wq` in its last window, `:qa` or `:wqa` anywhere in it, and `<leader>vq`
-lead to the finish screen (|fathom-finish|). In other windows, a fugitive
-or help window say, `:q` and `:wq` keep their meaning; `:qa!` still quits.
+`:wq` in its last window (or |ZZ|), `:qa` or `:wqa` anywhere in it, and
+`<leader>vq` lead to the finish screen (|fathom-finish|). `:wq` saves the
+file in its window, `:wqa` every file; the finish screen does not open while
+a file has unsaved changes. In other windows, a fugitive or help window say,
+`:q` and `:wq` keep their meaning; `:qa!` and |ZQ| still quit.
 
 THE OVERVIEW                                              *fathom-pr-overview*
 

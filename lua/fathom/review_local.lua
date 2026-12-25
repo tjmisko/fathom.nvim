@@ -409,9 +409,10 @@ end
 
 ---Close the local review's tab and forget it. Quits Neovim when :Fathom ran
 ---from the command line.
-function M.session_close()
+---@param ended FathomLocalSession|nil the session to close; nothing happens when it is not the open one. nil closes the open one
+function M.session_close(ended)
   local session = M.session
-  if not session then
+  if not session or (ended ~= nil and ended ~= session) then
     return
   end
   M.session_forget()

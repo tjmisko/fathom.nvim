@@ -65,7 +65,7 @@ Three promises hold everywhere:
 - **A review is pinned to the commit it was opened on.** Each comment is a *draft* until it is sent, anchored to a commit, path, side and lines.
 - **Your drafts are yours.** Nothing from GitHub overwrites them. They persist across restarts, so closing a review pauses it and opening the pull request again resumes it.
 
-The review is the tab with the two diff panes and the file panel. `:q` or `:wq` in its last window, `:qa` or `:wqa` anywhere in the tab, and `<leader>vq` all lead to the [finish screen](#the-finish-screen). Elsewhere, in a fugitive or help window, `:q` and `:wq` mean what they always do, and `:qa!` still quits outright. Closed a diff pane by accident? `:Fathom view reset` brings the panes and panel back; drafts, marks and edits are untouched.
+The review is the tab with the two diff panes and the file panel. `:q` or `:wq` in its last window, `:qa` or `:wqa` anywhere in the tab, and `<leader>vq` all lead to the [finish screen](#the-finish-screen). `ZZ` in the last window does too. As in Vim, `:wq` saves the file in its window and `:wqa` every file; the finish screen does not open while a file has unsaved changes. Elsewhere, in a fugitive or help window, `:q` and `:wq` mean what they always do, and `:qa!` and `ZQ` still quit outright. Closed a diff pane by accident? `:Fathom view reset` brings the panes and panel back; drafts, marks and edits are untouched.
 
 ### The overview
 

@@ -1078,20 +1078,50 @@ end
 -- (false) finishes the review only from the last review window; elsewhere it
 -- keeps its meaning, so a fugitive or help window closes as usual. Quitting
 -- everything (true) always finishes it. With a bang (:qa!) they keep their
--- meaning.
+-- meaning. By the full name Neovim gives a command, however short it is typed.
 local EXIT_COMMANDS = {
-  q = { all = false, writes = false },
   quit = { all = false, writes = false },
   wq = { all = false, writes = true },
-  x = { all = false, writes = true },
   xit = { all = false, writes = true },
-  qa = { all = true, writes = false },
+  exit = { all = false, writes = true },
   qall = { all = true, writes = false },
-  wqa = { all = true, writes = true },
+  quitall = { all = true, writes = false },
   wqall = { all = true, writes = true },
-  xa = { all = true, writes = true },
   xall = { all = true, writes = true },
 }
+
+---What the command line's abbreviations make of a line that is one word; the
+---line itself when they leave it alone.
+---@param line string
+---@return string
+local function abbreviation_expand(line)
+  if line == "" or line:find("%s") then
+    return line
+  end
+  local abbreviation = vim.fn.maparg(line, "c", true, true)
+  if abbreviation.expr ~= 1 then
+    return abbreviation.rhs or line
+  end
+  local ok, expanded
+  if abbreviation.callback then
+    ok, expanded = pcall(abbreviation.callback)
+  else
+    ok, expanded = pcall(vim.api.nvim_eval, abbreviation.rhs)
+  end
+  return ok and type(expanded) == "string" and expanded or line
+end
+
+---The exit command a command line is, nil when it is none, or one with a
+---bang, a file name, a range or another command after it.
+---@param line string
+---@return { all: boolean, writes: boolean }|nil
+local function exit_command_of(line)
+  local ok, parsed = pcall(vim.api.nvim_parse_cmd, abbreviation_expand(vim.trim(line)), {})
+  if not ok or parsed.bang or #(parsed.args or {}) > 0 or #(parsed.range or {}) > 0 or (parsed.nextcmd or "") ~= "" then
+    return nil
+  end
+  return EXIT_COMMANDS[parsed.cmd]
+end
 
 ---The windows codediff opened for the review that are still open: the two
 ---diff panes and the file panel. Closing a diff pane ends codediff's own
@@ -1131,14 +1161,21 @@ end
 
 ---@return string keys for <CR> on the command line
 function M.cmdline_enter()
-  local command = EXIT_COMMANDS[vim.trim(vim.fn.getcmdline())]
-  if vim.fn.getcmdtype() == ":" and command ~= nil and M.session and M.session.view_reopening then
+  -- A mapping that does not remap leaves the word typed last unexpanded;
+  -- <C-]> has Vim expand it, as a plain <CR> does.
+  local enter = "<C-]><CR>"
+  local command = vim.fn.getcmdtype() == ":" and exit_command_of(vim.fn.getcmdline()) or nil
+  if command == nil then
+    return enter
+  end
+  local exit = "<C-u>Fathom exit" .. (command.writes and " write" or "") .. (command.writes and command.all and " all" or "") .. "<CR>"
+  if M.session and M.session.view_reopening then
     -- The new tab is current but not yet the review's: a plain :wqa there
     -- would quit Neovim. M.exit says to wait instead.
-    return "<C-u>Fathom exit" .. (command.writes and " write" or "") .. "<CR>"
+    return exit
   end
-  if vim.fn.getcmdtype() ~= ":" or command == nil or not M.in_review() then
-    return "<CR>"
+  if not M.in_review() then
+    return enter
   end
   if not command.all and not in_last_review_window() then
     local session = M.session or require("fathom.review_local").session
@@ -1146,15 +1183,78 @@ function M.cmdline_enter()
       -- The base side is a revision, not a file: :wq there would stop at E382.
       return vim.bo.buftype == "" and "<C-u>update | quit<CR>" or "<C-u>quit<CR>"
     end
-    return "<CR>"
+    return enter
   end
-  return "<C-u>Fathom exit" .. (command.writes and " write" or "") .. "<CR>"
+  return exit
+end
+
+local exit_keys_ns = vim.api.nvim_create_namespace("fathom_exit_keys")
+---@type integer|nil
+local exit_keys_augroup = nil
+
+---ZZ in the last review window. It cannot be stopped once Vim quits the
+---window, so another window on the same buffer takes the review over, and
+---the finish screen opens from there. ZZ itself still writes and closes.
+local function exit_zz()
+  if not M.in_review() or not in_last_review_window() then
+    return
+  end
+  local win = vim.api.nvim_get_current_win()
+  local session = M.session or require("fathom.review_local").session
+  local opened, win_kept = pcall(vim.api.nvim_open_win, 0, false, { split = "below", win = win, noautocmd = true })
+  if not opened then
+    return
+  end
+  table.insert(session.windows, win_kept)
+  vim.schedule(function()
+    if not vim.api.nvim_win_is_valid(win_kept) then
+      return
+    end
+    if vim.api.nvim_win_is_valid(win) then
+      -- The write failed, and with it the quit.
+      vim.api.nvim_win_close(win_kept, true)
+      return
+    end
+    vim.api.nvim_set_current_win(win_kept)
+    M.exit(false)
+  end)
+end
+
+---Notice ZZ while a review is open, without mapping it: QuitPre says a window
+---is being quit, the two keys before it say by what.
+local function exit_keys_watch()
+  local before, last = "", ""
+  vim.on_key(function(key)
+    before, last = last, key
+  end, exit_keys_ns)
+  exit_keys_augroup = vim.api.nvim_create_augroup("fathom_exit_keys", { clear = true })
+  vim.api.nvim_create_autocmd("QuitPre", {
+    group = exit_keys_augroup,
+    callback = function()
+      if before == "Z" and last == "Z" then
+        before, last = "", ""
+        exit_zz()
+      end
+    end,
+  })
+end
+
+local function exit_keys_unwatch()
+  vim.on_key(nil, exit_keys_ns)
+  if exit_keys_augroup then
+    vim.api.nvim_del_augroup_by_id(exit_keys_augroup)
+    exit_keys_augroup = nil
+  end
 end
 
 ---@type table|nil the <CR> command-line mapping in place before the review
 local saved_enter = nil
 
 local function map_enter()
+  if saved_enter ~= nil then
+    return
+  end
+  exit_keys_watch()
   local existing = vim.fn.maparg("<CR>", "c", false, true)
   saved_enter = next(existing) and existing or false
   vim.keymap.set("c", "<CR>", M.cmdline_enter, { expr = true, desc = "fathom.nvim: :q and :wq finish the review" })
@@ -1164,6 +1264,7 @@ local function unmap_enter()
   if saved_enter == nil then
     return
   end
+  exit_keys_unwatch()
   pcall(vim.keymap.del, "c", "<CR>")
   if saved_enter then
     vim.fn.mapset("c", false, saved_enter)
@@ -2046,9 +2147,10 @@ end
 
 ---Close the review tab and forget the session. Quits Neovim when :Fathom ran
 ---from the command line.
-function M.close_session()
+---@param ended FathomPrSession|nil the session to close; nothing happens when it is not the open one. nil closes the open one
+function M.close_session(ended)
   local session = M.session
-  if not session then
+  if not session or (ended ~= nil and ended ~= session) then
     return
   end
   M.session = nil
@@ -2069,8 +2171,9 @@ end
 
 ---:wq / :q in the review tab (a PR's or a local one): save if asked, then
 ---show the finish screen.
----@param write boolean
-function M.exit(write)
+---@param write boolean save the file in this window, as :wq does
+---@param all boolean|nil save every file, as :wqa does
+function M.exit(write, all)
   if M.session and M.session.view_reopening then
     notify("The review is reopening; finish it once the diff shows", vim.log.levels.WARN)
     return
@@ -2080,8 +2183,10 @@ function M.exit(write)
     notify("Not in a review", vim.log.levels.WARN)
     return
   end
-  if write then
+  if write and all then
     vim.cmd("silent! wall")
+  elseif write and vim.bo.buftype == "" then
+    vim.cmd("silent! update")
   end
   local unsaved = {}
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
@@ -2090,7 +2195,7 @@ function M.exit(write)
     end
   end
   if #unsaved > 0 then
-    notify("Unsaved changes in " .. table.concat(unsaved, ", ") .. " (:wq saves, :qa! drops them)", vim.log.levels.ERROR)
+    notify("Unsaved changes in " .. table.concat(unsaved, ", ") .. " (:wqa saves them, :qa! drops them)", vim.log.levels.ERROR)
     return
   end
   require("fathom.ui.finish").open(session)

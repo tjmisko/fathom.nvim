@@ -446,4 +446,141 @@ T["forward"]["should refuse to replace an ignored file with one of the new head"
   eq(oid(agent, "HEAD"), before)
 end
 
+T["exit"] = MiniTest.new_set()
+
+---Leave only the new side of the review open.
+local function last_window()
+  child.lua([[
+    local pr = require("fathom.pr")
+    local current = vim.api.nvim_get_current_win()
+    for _, win in ipairs(pr.review_windows(pr.session)) do
+      if win ~= current and vim.api.nvim_win_is_valid(win) then vim.api.nvim_win_close(win, true) end
+    end
+  ]])
+  E.wait_for([[#require("fathom.pr").review_windows(require("fathom.pr").session) == 1]], "the other windows to close")
+end
+
+---Close every tab but the review's.
+local function only_tab()
+  child.cmd("tabonly")
+end
+
+T["exit"]["should open the finish screen on every spelling of a quit"] = function()
+  start()
+  open_review()
+  for _, command in ipairs({ "quitall", "quita", "qa", "wqal", "wqall", "xall", "conf qa" }) do
+    child.type_keys(":" .. command .. "<CR>")
+    E.wait_for(ON_FINISH, "the finish screen after :" .. command)
+    child.type_keys(":q<CR>")
+    E.wait_for("not (" .. ON_FINISH .. ")", "the diff")
+  end
+  last_window()
+  for _, command in ipairs({ "quit", "exit", "xit", "x" }) do
+    child.type_keys(":" .. command .. "<CR>")
+    E.wait_for(ON_FINISH, "the finish screen after :" .. command)
+    child.type_keys(":q<CR>")
+    E.wait_for("not (" .. ON_FINISH .. ")", "the diff")
+  end
+end
+
+T["exit"]["should open the finish screen on ZZ in the last review window, after writing the file"] = function()
+  start()
+  open_review()
+  last_window()
+  only_tab()
+  child.type_keys("Gotidied<Esc>")
+  child.type_keys("ZZ")
+  E.wait_for(ON_FINISH, "the finish screen")
+  eq(vim.fn.readfile(agent .. "/a.txt"), { "two", "x", "y", "tidied" })
+  eq(child.lua_get(IN_REVIEW), true)
+  child.type_keys(":q<CR>")
+  E.wait_for("not (" .. ON_FINISH .. ")", "the diff")
+  eq(shown(), { "two", "x", "y", "tidied" })
+  -- And again from the window that took its place.
+  child.type_keys("ZZ")
+  E.wait_for(ON_FINISH, "the finish screen again")
+end
+
+T["exit"]["should close only its window on ZZ while other review windows are open"] = function()
+  start()
+  open_review()
+  local win = child.api.nvim_get_current_win()
+  child.type_keys("ZZ")
+  E.wait_for("not vim.api.nvim_win_is_valid(" .. win .. ")", "the window to close")
+  vim.uv.sleep(100)
+  eq(child.lua_get(ON_FINISH), false)
+  eq(child.lua_get(IN_REVIEW), true)
+end
+
+T["exit"]["should leave one window when ZZ cannot write"] = function()
+  start()
+  open_review()
+  last_window()
+  child.type_keys("Gotidied<Esc>")
+  child.bo.readonly = true
+  local windows = #child.api.nvim_tabpage_list_wins(0)
+  pcall(child.type_keys, "ZZ")
+  child.lua([[vim.wait(100)]])
+  eq(#child.api.nvim_tabpage_list_wins(0), windows)
+  eq(child.lua_get(ON_FINISH), false)
+  eq(child.lua_get(IN_REVIEW), true)
+end
+
+T["exit"]["should map neither ZZ nor ZQ"] = function()
+  start()
+  open_review()
+  eq({ child.fn.maparg("ZZ", "n"), child.fn.maparg("ZQ", "n") }, { "", "" })
+end
+
+T["exit"]["should expand the user's command-line abbreviations while a review is open"] = function()
+  start()
+  child.cmd("cnoreabbrev WW w")
+  child.cmd("cnoreabbrev Q q")
+  child.cmd([[cnoreabbrev <expr> WQ getcmdtype() == ":" && getcmdline() ==# "WQ" ? "wqa" : "WQ"]])
+  open_review()
+  child.type_keys("Gotidied<Esc>")
+  child.type_keys(":WW<CR>")
+  eq(vim.fn.readfile(agent .. "/a.txt"), { "two", "x", "y", "tidied" })
+  child.type_keys(":WQ<CR>")
+  E.wait_for(ON_FINISH, "the finish screen on :WQ")
+  child.type_keys(":q<CR>")
+  E.wait_for("not (" .. ON_FINISH .. ")", "the diff")
+  last_window()
+  child.type_keys(":Q<CR>")
+  E.wait_for(ON_FINISH, "the finish screen on :Q")
+end
+
+T["exit"]["should write only its own file on :wq and say what else is unsaved"] = function()
+  start()
+  local other = T_DIR .. "/other.txt"
+  child.cmd("edit " .. other)
+  child.api.nvim_buf_set_lines(0, 0, -1, false, { "half done" })
+  open_review()
+  last_window()
+  child.type_keys("Gotidied<Esc>")
+  child.type_keys(":wq<CR>")
+  wait_note("(:wqa saves them, :qa! drops them)")
+  eq(vim.fn.filereadable(other), 0)
+  eq(vim.fn.readfile(agent .. "/a.txt"), { "two", "x", "y", "tidied" })
+  child.type_keys(":wqa<CR>")
+  E.wait_for(ON_FINISH, "the finish screen")
+  eq(vim.fn.readfile(other), { "half done" })
+end
+
+T["exit"]["should close only the session it is given, a pr's or a local one"] = function()
+  start()
+  open_review()
+  child.lua([[require("fathom.pr").close_session({ number = 7 })]])
+  eq(child.lua_get(IN_REVIEW), true)
+  child.lua([[require("fathom.pr").close_session(require("fathom.pr").session)]])
+  eq(child.lua_get(NO_SESSION), true)
+  E.files_write(repo, { ["a.txt"] = { "one", "x", "edited" } })
+  child.cmd("Fathom open")
+  E.wait_for([[require("fathom.review_local").session ~= nil]], "the local review", 15000)
+  child.lua([[require("fathom.review_local").session_close({ kind = "local" })]])
+  eq(child.lua_get([[require("fathom.review_local").session ~= nil]]), true)
+  child.lua([[require("fathom.review_local").session_close()]])
+  eq(child.lua_get([[require("fathom.review_local").session == nil]]), true)
+end
+
 return T

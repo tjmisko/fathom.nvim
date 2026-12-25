@@ -391,7 +391,9 @@ marks and file navigation), removed when the review closes.
 
 Off by default: one key per comment type, archive all drafts, the reviewed
 toggles that stay, hunks. `:q`, `:wq`, `:qa` and `:wqa` in the review open
-the finish screen. Plain single keys are used only inside fathom's own
+the finish screen, however they are abbreviated. So does `ZZ` in the last
+review window; it is not mapped, but noticed as Vim quits the window. `:wq`
+saves its own file, `:wqa` every file. Plain single keys are used only inside fathom's own
 read-only windows (overview, thread float); the finish screen's actions are
 behind `<leader>`.
 

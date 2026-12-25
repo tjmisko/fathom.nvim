@@ -25,7 +25,7 @@ local SUBCOMMANDS = {
     name = "exit",
     desc = "Finish the pull request review (:q and :wq in the last review window run this)",
     run = function(args)
-      require("fathom.pr").exit(args[1] == "write")
+      require("fathom.pr").exit(args[1] == "write", args[2] == "all")
     end,
   },
   {
