@@ -13,8 +13,8 @@ local T_DIR, repo, agent, origin
 -- graphql.hang exists (until the case's dir is deleted) and answers a second
 -- late while graphql.slow exists. The submit's requests are logged to
 -- check.log, create.log, adds.log and submit.log; review.pending and
--- review.submitted stand for the review on GitHub, and submit.fail makes the
--- last request fail.
+-- review.submitted stand for the review on GitHub, submit.fail makes the
+-- last request fail, and create.fail loses the create before it lands.
 local GH = [[#!/usr/bin/env bash
 dir=$(dirname "$0")/..
 echo "$1 $2" >> "$dir/calls.log"
@@ -40,6 +40,7 @@ case "$1 $2" in
         echo "{\"data\":{${out%,}}}" ;;
       *"addPullRequestReview(input"*)
         echo "$*" >> "$dir/create.log"
+        [ -f "$dir/create.fail" ] && { echo "gh: connection reset" >&2; exit 1; }
         touch "$dir/review.pending"
         echo '{"data":{"addPullRequestReview":{"pullRequestReview":{"id":"PRR_7"}}}}' ;;
       *"comments(first:1)"*)
@@ -48,7 +49,7 @@ case "$1 $2" in
         pending='[]'; ours='null'
         [ -f "$dir/review.pending" ] && { pending="[${review/STATE/PENDING}]"; ours="${review/STATE/PENDING}"; }
         [ -f "$dir/review.submitted" ] && ours="${review/STATE/COMMENTED}"
-        echo "{\"data\":{\"repository\":{\"pullRequest\":{\"id\":\"PR_7\",\"pending\":{\"nodes\":$pending},\"reviewThreads\":{\"nodes\":[]}}},\"ours\":$ours}}" ;;
+        echo "{\"data\":{\"repository\":{\"pullRequest\":{\"id\":\"PR_7\",\"pending\":{\"nodes\":$pending},\"reviewThreads\":{\"nodes\":[]},\"reviews\":{\"nodes\":[]}}},\"ours\":$ours}}" ;;
       *)
         while [ -f "$dir/graphql.hang" ]; do sleep 0.1; done
         [ -f "$dir/graphql.slow" ] && sleep 1
@@ -1918,6 +1919,92 @@ T["forward"]["should say so when the pr head has not moved"] = function()
   open_review()
   child.cmd("Fathom forward")
   E.wait_for([[table.concat(_G.notes, "\n"):find("is still at", 1, true) ~= nil]], "the notice")
+end
+
+T["interrupted submit"] = MiniTest.new_set({ parametrize = { { "its plan" }, { "no plan, as earlier versions left it" } } })
+
+-- Send `line` of a.txt with the create lost, and pause the review.
+local function submit_interrupt(line, recorded)
+  vim.fn.writefile({}, T_DIR .. "/create.fail")
+  start()
+  open_review()
+  child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = ..., type = "note", body = "about two" })]], { line })
+  finish_screen()
+  child.type_keys("\\<CR>")
+  finish_wait_text("Retry: comment on GitHub", "the retry line")
+  child.type_keys("\\q")
+  E.wait_for(NO_SESSION, "the review to pause")
+  vim.fn.delete(T_DIR .. "/create.fail")
+  if recorded ~= "its plan" then
+    child.lua(
+      [[local core = require("fathom.core.review")
+      local review = core.review_load_pr(...)
+      assert(review.submission.plan and review.submission.create_sent)
+      review.submission.plan = nil
+      assert(core.review_save(review))]],
+      { slug(), 7 }
+    )
+  end
+end
+
+local function submit_resume()
+  open_review()
+  finish_screen()
+  vim.uv.sleep(300) -- the screen looks for unpushed commits in the background
+  child.type_keys("\\<CR>")
+  E.wait_for(NO_SESSION, "the review to end")
+  eq(log_count("create.log"), 2)
+end
+
+T["interrupted submit"]["should send the lines it began with when the worktree got a commit since, with"] = function(recorded)
+  local commit = vim.trim(E.git(agent, "rev-parse", "HEAD"))
+  submit_interrupt(1, recorded)
+  vim.fn.writefile({ "new", "newer", "two", "x", "y" }, agent .. "/a.txt")
+  E.git(agent, "commit", "-q", "-am", "since")
+  submit_resume()
+  local _, same = log_read("create.log"):gsub("commit=" .. commit, "")
+  eq(same, 2)
+  local _, lines = log_read("create.log"):gsub("l1=1%f[%D]", "")
+  eq(lines, 2)
+  expect_no_match(log_read("submit.log"), "about two", true)
+end
+
+T["interrupted submit"]["should send the lines it began with when the unpushed commits were pushed since, with"] = function(recorded)
+  local commit = vim.trim(E.git(agent, "rev-parse", "HEAD"))
+  vim.fn.writefile({ "new", "two", "x", "y" }, agent .. "/a.txt")
+  E.git(agent, "commit", "-q", "-am", "unpushed")
+  submit_interrupt(2, recorded)
+  E.git(agent, "push", "-q", "origin", "feature")
+  E.git(origin, "update-ref", "refs/pull/7/head", "refs/heads/feature")
+  submit_resume()
+  local _, same = log_read("create.log"):gsub("commit=" .. commit, "")
+  eq(same, 2)
+  local _, lines = log_read("create.log"):gsub("l1=1%f[%D]", "")
+  eq(lines, 2)
+end
+
+T["finish"]["should say what a review submitted in the browser lacks, keep the drafts, and never send them again"] = function()
+  vim.fn.writefile({}, T_DIR .. "/submit.fail")
+  start()
+  open_review()
+  child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "note", body = "left out" })]])
+  finish_screen()
+  child.type_keys("\\a", "\\<CR>")
+  finish_wait_text("Retry: approve on GitHub", "the retry line")
+  -- Submitted in the browser as a comment, without the draft.
+  vim.fn.delete(T_DIR .. "/submit.fail")
+  vim.fn.writefile({}, T_DIR .. "/review.submitted")
+  child.type_keys("\\<CR>")
+  finish_wait_text("already submitted on GitHub", "the report")
+  local saved = child.lua_get([[require("fathom.core.review").review_load_pr(...)]], { slug(), 7 })
+  eq(saved.submission.state, "done")
+  expect_match(saved.submission.lacks, "1 comment is not in it (a.txt:1); it is commented, not approved", true)
+  eq(#saved.drafts, 1)
+  child.type_keys("\\<CR>")
+  finish_wait_text("this review was already submitted", "the refusal")
+  eq({ log_count("create.log"), log_count("submit.log") }, { 1, 1 })
+  child.type_keys("\\x")
+  E.wait_for(NO_SESSION, "the review to end")
 end
 
 return T

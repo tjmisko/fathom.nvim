@@ -384,6 +384,47 @@ function M.state_submit_plan(state, pr_diff, base_diff)
   return core_review.review_submit_plan(state.review, pr_diff, placements)
 end
 
+---The plan recorded when the interrupted submit began, to resume with, so
+---nothing is placed anew and posted twice. Only the body and the decision are
+---the current ones, and a draft that left the review since (GitHub refused it
+---and it moved to the body) is left out. nil when no plan is recorded (a
+---record from an earlier version) or it does not have every draft.
+---@param state fathom.FinishState
+---@return fathom.SubmitPlan|nil
+function M.state_submit_resumed(state)
+  local review = state.review
+  local saved = M.state_submit_interrupted(state) and review.submission.plan or nil
+  if type(saved) ~= "table" or type(saved.commit) ~= "string" or type(saved.body_entries) ~= "string" then
+    return nil
+  end
+  local plan = { commit = saved.commit, event = core_review.EVENTS[review.decision], in_body = saved.in_body, body_entries = saved.body_entries }
+  if type(saved.in_body) ~= "table" then
+    return nil
+  end
+  local planned = {}
+  for _, id in ipairs(saved.in_body) do
+    planned[id] = true
+  end
+  for _, group in ipairs({ "threads", "files", "replies" }) do
+    if type(saved[group]) ~= "table" then
+      return nil
+    end
+    plan[group] = vim.tbl_filter(function(item)
+      planned[item.key] = true
+      return core_review.review_draft_find(review, item.key) ~= nil
+    end, saved[group])
+  end
+  for _, draft in ipairs(review.drafts) do
+    if not planned[draft.id] then
+      return nil
+    end
+  end
+  plan.body = table.concat(vim.tbl_filter(function(part)
+    return part ~= ""
+  end, { vim.trim(review.body or ""), saved.body_entries }), "\n\n")
+  return plan
+end
+
 ---Is an earlier submit to GitHub recorded as interrupted? Enter resumes it.
 ---@param state fathom.FinishState
 ---@return boolean
@@ -623,15 +664,25 @@ end
 ---A submit that failed: forget a create GitHub definitely refused, and the
 ---whole submission record when nothing reached GitHub (no review id, no
 ---create sent), which unlocks the drafts. Remembers the drafts GitHub
----refused. Returns true when the submission record changed.
+---refused. A review found submitted without all of the plan is marked done,
+---with what it lacks: it takes no more comments, and the drafts stay to copy
+---or archive. Returns true when the submission record changed.
 ---@param state fathom.FinishState
 ---@param failure fathom.SubmitFailure|nil
 ---@return boolean changed
 function M.state_submit_failed(state, failure)
+  if failure and failure.in_flight then
+    return false
+  end
   state.refused = failure and failure.refused and next(failure.refused) and vim.deepcopy(failure.refused) or nil
   local submission = state.review.submission
   if type(submission) ~= "table" or submission.state ~= "submitting" then
     return false
+  end
+  if failure and failure.submitted then
+    core_review.review_submission_finish(state.review, failure.submitted.review_id)
+    submission.lacks = failure.submitted.lacks
+    return true
   end
   if failure and failure.create_refused then
     submission.create_sent = nil
@@ -1681,10 +1732,141 @@ local function settle(screen, id, err)
   end, M.CLOSE_DELAY_MS)
 end
 
----Submit the review to GitHub (submit steps 0 to 6): read the PR's diff at
----the commit submitted against, place every draft, record the submit before
+---How far the review's commit is ahead of the commit GitHub has, and where
+---each draft goes when submitted against that one. GitHub's commit is the PR
+---head (the local <remote>/pr/<n>), or the one an interrupted submit began
+---on. Local git only. `callback(nil, nil)` when GitHub has the commit.
+---@param screen fathom.FinishScreen
+---@param callback fun(err: string|nil, unpushed: fathom.FinishUnpushed|nil)
+local function unpushed_read(screen, callback)
+  local session, review = screen.session, screen.state.review
+  local root, pinned = session.worktree, review.commit
+  if not root or not session.repo.remote then
+    callback(nil, nil)
+    return
+  end
+  local recorded = M.state_submit_interrupted(screen.state) and review.submission.commit or nil
+  if recorded == pinned then
+    callback(nil, nil)
+    return
+  end
+  git.rev_parse(root, recorded or (session.repo.remote .. "/pr/" .. session.number), function(head_err, head)
+    if head_err or not head then
+      callback(recorded and ("could not find the commit this submit began on: " .. tostring(head_err)) or nil, nil)
+      return
+    end
+    git.git_run(root, { "rev-list", "--count", head .. ".." .. pinned }, nil, function(count_err, stdout)
+      local count = tonumber(vim.trim(stdout or ""))
+      if not recorded and (count_err or not count or count < 1) then
+        callback(nil, nil)
+        return
+      end
+      git.diff_text(root, pinned, head, nil, function(diff_err, diff)
+        if diff_err then
+          callback("could not carry the drafts to " .. head:sub(1, 7) .. ": " .. diff_err, nil)
+          return
+        end
+        local plan = core_review.review_unpushed_plan(review, diff, head)
+        callback(nil, plan and { count = math.max(count or 1, 1), plan = plan } or nil)
+      end)
+    end)
+  end)
+end
+
+---Submit `plan` (submit steps 2 to 6): record the submit and its plan before
 ---the first request (rule 5) and the review id as soon as it exists, then
----mark it done. An interrupted submit is resumed: github.submit checks
+---mark it done.
+---@param screen fathom.FinishScreen
+---@param plan fathom.SubmitPlan
+---@param callback fun(err: string|nil)
+local function github_submit(screen, plan, callback)
+  local state, session = screen.state, screen.session
+  local review = state.review
+  local resuming = review.submission ~= nil
+  if not resuming then
+    local begun, begin_err = core_review.review_submission_begin(review)
+    if not begun then
+      callback(begin_err)
+      return
+    end
+  end
+  review.submission.commit = plan.commit
+  if not M.state_submit_resumed(state) then
+    review.submission.plan = {
+      commit = plan.commit,
+      threads = plan.threads,
+      files = plan.files,
+      replies = plan.replies,
+      in_body = plan.in_body,
+      body_entries = plan.body_entries,
+    }
+  end
+  local before = vim.deepcopy({ review.drafts, review.body, review.decision })
+  local saved, save_err = review_save(screen)
+  if not saved then
+    if not resuming then
+      core_review.review_submission_clear(review)
+    end
+    callback("could not record the submit: " .. tostring(save_err))
+    return
+  end
+  -- Saving may have taken in what another Neovim wrote.
+  if not review.submission or review.submission.state == "done" then
+    callback("this review was submitted from another Neovim")
+    return
+  end
+  if not vim.deep_equal(before, { review.drafts, review.body, review.decision }) then
+    if not resuming then
+      core_review.review_submission_clear(review)
+      review_save(screen)
+    end
+    callback("the review changed in another Neovim; look it over, then send it again")
+    return
+  end
+  github.submit({
+    slug = session.repo.slug,
+    number = session.number,
+    plan = plan,
+    since = review.submission.at,
+    review_id = review.submission.review_id,
+    create_sent = review.submission.create_sent == true,
+    on_create_sent = function()
+      if review.submission.create_sent then
+        return true
+      end
+      core_review.review_submission_create_sent_set(review)
+      local marked, mark_err = review_save(screen)
+      if not marked then
+        review.submission.create_sent = nil
+      end
+      return marked, mark_err
+    end,
+    on_review_gone = function()
+      review.submission.review_id, review.submission.create_sent = nil, nil
+    end,
+    on_review_id = function(review_id)
+      core_review.review_submission_review_id_set(review, review_id)
+      review_save(screen)
+    end,
+  }, nil, function(err, result, failure)
+    if err then
+      if M.state_submit_failed(state, failure) then
+        review_save(screen)
+      end
+      callback(err)
+      return
+    end
+    ---@cast result fathom.SubmitResult
+    core_review.review_submission_finish(review, result.review_id)
+    review.submission.plan = nil
+    review_save(screen)
+    callback(nil)
+  end)
+end
+
+---Submit the review to GitHub (submit steps 0 to 6): read the PR's diff at
+---the commit submitted against, place every draft, then github_submit. An
+---interrupted submit goes on with the plan it recorded; github.submit checks
 ---GitHub for it before sending anything again. `callback(err)` on the main
 ---loop.
 ---@param screen fathom.FinishScreen
@@ -1694,75 +1876,43 @@ local function github_send_placed(screen, callback, base_diff)
   local state, session = screen.state, screen.session
   local review = state.review
   if review.submission and review.submission.state == "done" then
-    callback("this review was already submitted to GitHub; <leader>x archives it")
+    local lacks = review.submission.lacks
+    callback("this review was already submitted to GitHub" .. (lacks and (", but " .. lacks) or "") .. "; <leader>x archives it")
     return
   end
   if not screen.persistable then
     callback("cannot record the submit: the review has no owner/name repo or commit")
     return
   end
-  local unpushed = state.unpushed and state.unpushed.plan or nil
-  local commit = unpushed and unpushed.commit or review.commit
-  git.diff_text(session.worktree, session.base_pr or session.base, commit, { merge_base = true }, function(diff_err, diff)
-    if diff_err then
-      callback("could not read the PR's diff: " .. diff_err)
+  if github.submit_running(session.repo.slug, session.number) then
+    -- Before anything is saved: the running one keeps the record.
+    callback(string.format("a submit of #%d is already running; wait for it to finish", session.number))
+    return
+  end
+  local resumed = M.state_submit_resumed(state)
+  if resumed then
+    github_submit(screen, resumed, callback)
+    return
+  end
+  -- Read again: what the screen showed may be from before a push.
+  unpushed_read(screen, function(unpushed_err, unpushed)
+    if unpushed_err then
+      callback(unpushed_err)
       return
     end
-    local plan, plan_err = M.state_submit_plan(state, diff, base_diff)
-    if not plan then
-      callback(plan_err)
-      return
-    end
-    local resuming = review.submission ~= nil
-    if not resuming then
-      local begun, begin_err = core_review.review_submission_begin(review)
-      if not begun then
-        callback(begin_err)
+    state.unpushed = unpushed
+    local commit = unpushed and unpushed.plan.commit or review.commit
+    git.diff_text(session.worktree, session.base_pr or session.base, commit, { merge_base = true }, function(diff_err, diff)
+      if diff_err then
+        callback("could not read the PR's diff: " .. diff_err)
         return
       end
-      review.submission.commit = plan.commit
-    end
-    local saved, save_err = review_save(screen)
-    if not saved then
-      if not resuming then
-        core_review.review_submission_clear(review)
-      end
-      callback("could not record the submit: " .. tostring(save_err))
-      return
-    end
-    github.submit({
-      slug = session.repo.slug,
-      number = session.number,
-      plan = plan,
-      review_id = review.submission.review_id,
-      create_sent = review.submission.create_sent == true,
-      on_create_sent = function()
-        if review.submission.create_sent then
-          return true
-        end
-        core_review.review_submission_create_sent_set(review)
-        local marked, mark_err = review_save(screen)
-        if not marked then
-          review.submission.create_sent = nil
-        end
-        return marked, mark_err
-      end,
-      on_review_id = function(review_id)
-        core_review.review_submission_review_id_set(review, review_id)
-        review_save(screen)
-      end,
-    }, nil, function(err, result, failure)
-      if err then
-        if M.state_submit_failed(state, failure) then
-          review_save(screen)
-        end
-        callback(err)
+      local plan, plan_err = M.state_submit_plan(state, diff, base_diff)
+      if not plan then
+        callback(plan_err)
         return
       end
-      ---@cast result fathom.SubmitResult
-      core_review.review_submission_finish(review, result.review_id)
-      review_save(screen)
-      callback(nil)
+      github_submit(screen, plan, callback)
     end)
   end)
 end
@@ -1780,7 +1930,7 @@ local function github_send(screen, callback)
   if shown and require("fathom.pr_base").is_commit(base_saved) then
     shown = base_saved
   end
-  if not shown or not whole or shown == whole then
+  if not shown or not whole or shown == whole or M.state_submit_resumed(screen.state) then
     github_send_placed(screen, callback)
     return
   end
@@ -2247,35 +2397,16 @@ end
 ---screen is drawn already and redraws when the answer lands. Never blocks.
 ---@param screen fathom.FinishScreen
 local function unpushed_detect(screen)
-  local session = screen.session
   if not screen_is_pr(screen) then
     return
   end
-  local pinned = session.pr_oid
-  if type(pinned) ~= "string" or pinned == "" or not session.worktree or not session.repo.remote then
-    return
-  end
-  local root = session.worktree
-  local pr_ref = session.repo.remote .. "/pr/" .. session.number
-  git.git_run(root, { "rev-list", "--count", pr_ref .. ".." .. pinned }, nil, function(count_err, stdout)
-    local count = tonumber(vim.trim(stdout or ""))
-    if count_err or not count or count < 1 then
+  unpushed_read(screen, function(err, unpushed)
+    if err or not unpushed or current ~= screen then
       return
     end
-    git.rev_parse(root, pr_ref, function(head_err, pr_head)
-      if head_err or not pr_head then
-        return
-      end
-      git.diff_text(root, pinned, pr_head, nil, function(diff_err, diff)
-        if diff_err or current ~= screen then
-          return
-        end
-        local plan = core_review.review_unpushed_plan(screen.state.review, diff, pr_head)
-        if plan and M.state_unpushed_set(screen.state, { count = count, plan = plan }) then
-          draw(screen)
-        end
-      end)
-    end)
+    if M.state_unpushed_set(screen.state, unpushed) then
+      draw(screen)
+    end
   end)
 end
 

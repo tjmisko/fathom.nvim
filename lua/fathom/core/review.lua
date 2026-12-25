@@ -557,6 +557,7 @@ M.EVENTS = { comment = "COMMENT", changes = "REQUEST_CHANGES", approve = "APPROV
 ---@field files fathom.SubmitThread[] file-level threads (subjectType FILE)
 ---@field replies fathom.SubmitReply[] replies to existing threads
 ---@field in_body string[] ids of the drafts appended to the body
+---@field body_entries string|nil the text appended to the body for them
 
 ---"a.lua:12", "a.lua:~3-5" (~ is the old side), or the path alone.
 ---@param anchor fathom.Anchor
@@ -717,6 +718,7 @@ function M.review_submit_plan(review, pr_diff, unpushed)
     table.insert(parts, table.concat(entries, "\n"))
   end
   plan.body = table.concat(parts, "\n\n")
+  plan.body_entries = table.concat(entries, "\n")
   return plan
 end
 
