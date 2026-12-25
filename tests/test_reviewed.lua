@@ -248,4 +248,51 @@ T["marks on disk"]["should say so and keep the file when the marks file is corru
   eq(vim.fn.readfile(path), { "{oops" })
 end
 
+T["marks on disk"]["should drop a mark on a rewritten file when git cannot hash the file before it"] = function()
+  local names = { "a.bin", "b.lua", "c.lua" }
+  for _, name in ipairs(names) do
+    file_write(name, { "one" })
+  end
+  git("add", ".")
+  git("commit", "-q", "-m", "one")
+  for _, name in ipairs(names) do
+    file_write(name, { "two" })
+  end
+  -- As git-lfs leaves it when it is not installed.
+  file_write(".gitattributes", { "*.bin filter=gone" })
+  git("config", "filter.gone.clean", "no-such-filter-here")
+  git("config", "filter.gone.required", "true")
+  local explorer = panel("HEAD", names)
+  for _, name in ipairs(names) do
+    mark(explorer, name)
+    eq({ name, is_reviewed(explorer, name) }, { name, true })
+  end
+  for key in pairs(reviewed.marks_load(reviewed.marks_path())) do
+    helpers.expect_no_match(key, "missing")
+  end
+  for _, name in ipairs({ "a.bin", "c.lua" }) do
+    file_write(name, { "rewritten " .. name })
+  end
+  reviewed.reset() -- as another Neovim: marks read from the file
+  eq({ is_reviewed(explorer, "a.bin"), is_reviewed(explorer, "b.lua"), is_reviewed(explorer, "c.lua") }, { false, true, false })
+end
+
+T["marks on disk"]["should refuse to mark a file when it cannot be read"] = function()
+  file_write("a.lua", { "one" })
+  file_write("b.lua", { "one" })
+  git("add", ".")
+  git("commit", "-q", "-m", "one")
+  file_write("a.lua", { "two" })
+  file_write("b.lua", { "two" })
+  assert(vim.uv.fs_chmod(repo .. "/a.lua", 0))
+  if io.open(repo .. "/a.lua", "rb") then
+    MiniTest.skip("this user can read any file")
+  end
+  local explorer = panel("HEAD", { "a.lua", "b.lua" })
+  mark(explorer, "a.lua")
+  helpers.expect_match(notified[1], "Cannot mark a.lua reviewed")
+  mark(explorer, "b.lua")
+  eq({ is_reviewed(explorer, "a.lua"), is_reviewed(explorer, "b.lua") }, { false, true })
+end
+
 return T

@@ -105,6 +105,33 @@ local function git_line_per_item(root, args, items)
   return vim.split(result.stdout or "", "\n")
 end
 
+---What identifies the content of each file on disk: its blob id, or for a
+---file git cannot filter (its clean filter is not installed) "raw:" and the id
+---of its bytes as they are. A file that cannot be read has none.
+---@param root string
+---@param paths string[]
+---@return table<string, string> by path
+local function disk_blobs_hash(root, paths)
+  local blob_by_path = {}
+  local index = 1
+  while index <= #paths do
+    local lines = git_line_per_item(root, { "hash-object", "--stdin-paths" }, vim.list_slice(paths, index))
+    -- git stops at the first file it cannot hash: the lines are those before.
+    local hashed = 0
+    while index <= #paths and (lines[hashed + 1] or ""):match("^%x+$") do
+      hashed = hashed + 1
+      blob_by_path[paths[index]] = lines[hashed]
+      index = index + 1
+    end
+    if index <= #paths then
+      local raw = git_line_per_item(root, { "hash-object", "--no-filters", "--stdin-paths" }, { paths[index] })[1]:match("^%x+$")
+      blob_by_path[paths[index]] = raw and "raw:" .. raw or nil
+      index = index + 1
+    end
+  end
+  return blob_by_path
+end
+
 ---An object id from a line of git's output; "missing" when the line has none.
 ---@param line string|nil
 ---@return string
@@ -146,7 +173,7 @@ end
 ---@param specs string[] object specs, rev:path or :stage:path
 ---@param paths_on_disk string[]
 ---@return table<string, string> blob_by_spec
----@return table<string, string> blob_by_path
+---@return table<string, string> blob_by_path without the files that cannot be read
 local function blobs_lookup(root, specs, paths_on_disk)
   local blob_by_spec, blob_by_path = {}, {}
   if #specs > 0 then
@@ -165,10 +192,9 @@ local function blobs_lookup(root, specs, paths_on_disk)
     end
   end
   if #paths_to_hash > 0 then
-    local lines = git_line_per_item(root, { "hash-object", "--stdin-paths" }, paths_to_hash)
-    for index, path in ipairs(paths_to_hash) do
-      blob_by_path[path] = object_id(lines[index])
-      disk_blob_by_path[root .. "/" .. path] = { stamp = stamp_by_path[path], blob = blob_by_path[path] }
+    for path, blob in pairs(disk_blobs_hash(root, paths_to_hash)) do
+      blob_by_path[path] = blob
+      disk_blob_by_path[root .. "/" .. path] = { stamp = stamp_by_path[path], blob = blob }
     end
   end
   return blob_by_spec, blob_by_path
@@ -186,7 +212,8 @@ local STATUS_GROUPS = { "unstaged", "staged", "conflicts" }
 ---@type { explorer: table, key_by_file: table<string, string> }|nil
 local keys_this_tick = nil
 
----The mark key of every file in the panel, by file id. Worked out once per
+---The mark key of every file in the panel, by file id; none for a file that
+---cannot be read, which cannot be marked. Worked out once per
 ---event-loop tick: a panel render asks about each row within one tick.
 ---@param explorer table the file panel
 ---@return table<string, string>
@@ -212,7 +239,7 @@ local function mark_keys(explorer)
   for _, file in ipairs(files) do
     local blob_old = blob_by_spec[file.side_old]
     local blob_new = file.side_new and blob_by_spec[file.side_new] or blob_by_path[file.path]
-    key_by_file[file_id(file)] = string.format("%s %s %s", blob_old, blob_new, file.path)
+    key_by_file[file_id(file)] = blob_new and string.format("%s %s %s", blob_old, blob_new, file.path) or nil
   end
   keys_this_tick = { explorer = explorer, key_by_file = key_by_file }
   vim.schedule(function()
@@ -411,7 +438,7 @@ function M.mark_toggle(explorer, opts)
   end
   local key = mark_keys(explorer)[file_id(file)]
   if not key then
-    say(string.format("Cannot mark %s reviewed: it is not among this review's files", file.path), vim.log.levels.WARN)
+    say(string.format("Cannot mark %s reviewed: it cannot be read, or is not among this review's files", file.path), vim.log.levels.WARN)
     return false
   end
 
