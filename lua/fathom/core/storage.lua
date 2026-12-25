@@ -316,14 +316,15 @@ end
 
 ---Is the lock left over from a Neovim that is gone?
 ---@param path string
+---@param stale_s integer|nil the age that makes it so whoever owns it; LOCK_STALE_S when nil
 ---@return boolean
-local function lock_is_stale(path)
+local function lock_is_stale(path, stale_s)
   local stat = vim.uv.fs_stat(path)
   if not stat then
     return false
   end
   local age = math.abs(os.time() - stat.mtime.sec)
-  if age > M.LOCK_STALE_S then
+  if age > (stale_s or M.LOCK_STALE_S) then
     return true
   end
   local pid, host = (file_read(path) or ""):match("^(%d+) (%S+) %d+$")
@@ -341,7 +342,8 @@ end
 ---otherwise the second to notice would remove the lock the first just took.
 ---@param path string
 ---@param token string
-local function lock_stale_remove(path, token)
+---@param stale_s integer|nil
+local function lock_stale_remove(path, token, stale_s)
   local guard = path .. ".stale"
   if not lock_create(guard, token) then
     local stat = vim.uv.fs_stat(guard)
@@ -350,7 +352,7 @@ local function lock_stale_remove(path, token)
     end
     return
   end
-  if lock_is_stale(path) then
+  if lock_is_stale(path, stale_s) then
     vim.uv.fs_unlink(path)
   end
   vim.uv.fs_unlink(guard)
@@ -396,6 +398,33 @@ function M.lock_with(path, fn)
     error(results[2], 0)
   end
   return unpack(results, 2, results.n)
+end
+
+-- A claim outlasts any request; one this old was never let go.
+M.CLAIM_STALE_S = 600
+
+---Claim `path` ("<path>.claim") for work that takes a while and waits on the
+---network, where lock_with is only for a write. Never waits.
+---@param path string
+---@return fun()|nil release let the claim go; safe to call twice
+---@return string|nil err another Neovim has it
+function M.claim_take(path)
+  local claim = path .. ".claim"
+  pcall(vim.fn.mkdir, vim.fs.dirname(path), "p")
+  lock_counter = lock_counter + 1
+  local token = string.format("%d %s %d", vim.uv.os_getpid(), vim.uv.os_gethostname(), lock_counter)
+  if lock_is_stale(claim, M.CLAIM_STALE_S) then
+    lock_stale_remove(claim, token, M.CLAIM_STALE_S)
+  end
+  local created, code, err = lock_create(claim, token)
+  if not created then
+    return nil, code == "EEXIST" and "another Neovim has it" or tostring(err)
+  end
+  return function()
+    if file_read(claim) == token then
+      vim.uv.fs_unlink(claim)
+    end
+  end
 end
 
 return M

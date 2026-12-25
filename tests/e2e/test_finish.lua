@@ -267,4 +267,18 @@ T["leaving"]["should not put typing into the next comment when an issue lands"] 
   eq(saved(), "the body | f2.lua=beta text")
 end
 
+T["leaving"]["should not submit while another Neovim is submitting the same review"] = function()
+  child.lua([[
+    local path = require("fathom.core.review").review_path(_G.session and require("fathom.ui.finish")._current().state.review)
+    _G.release = assert(require("fathom.core.storage").claim_take(path))
+  ]])
+  keys("\\<CR>")
+  E.wait_for([[require("fathom.ui.finish")._current().state.failed ~= nil]], "the refusal")
+  eq(child.lua_get("_G.submits"), 0)
+  expect_match(child.lua_get(E.FINISH_TEXT), "another Neovim has it", true)
+  child.lua("_G.release()")
+  keys("\\<CR>")
+  E.wait_for("_G.submits == 1", "the submit")
+end
+
 return T

@@ -272,4 +272,30 @@ T["unreadable"]["should keep a file when it cannot be opened or is corrupt"] = f
   eq(file_read_raw(corrupt), "garbage")
 end
 
+T["claim"] = MiniTest.new_set()
+
+T["claim"]["should give a path to one owner at a time, until it is let go"] = function()
+  local path = vim.fn.tempname()
+  local release = assert(storage.claim_take(path))
+  local again, err = storage.claim_take(path)
+  eq({ again, err }, { nil, "another Neovim has it" })
+  release()
+  local second = assert(storage.claim_take(path))
+  release() -- the first owner's: not the second's claim
+  eq(storage.claim_take(path), nil)
+  second()
+end
+
+T["claim"]["should take over from a Neovim that died, and outlast a slow request"] = function()
+  local path = vim.fn.tempname()
+  local gone = vim.system({ "true" })
+  gone:wait()
+  vim.fn.writefile({ string.format("%d %s 1", gone.pid, vim.uv.os_gethostname()) }, path .. ".claim", "b")
+  assert(storage.claim_take(path))()
+  -- Two minutes old, its owner alive: still a submit on its way.
+  vim.fn.writefile({ string.format("%d %s 1", vim.uv.os_getpid(), vim.uv.os_gethostname()) }, path .. ".claim", "b")
+  vim.uv.fs_utime(path .. ".claim", os.time() - 120, os.time() - 120)
+  eq(storage.claim_take(path), nil)
+end
+
 return T

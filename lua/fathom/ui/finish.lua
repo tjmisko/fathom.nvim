@@ -2101,6 +2101,18 @@ local function github_send_placed(screen, callback, base_diff)
     callback(string.format("a submit of #%d is already running; wait for it to finish", session.number))
     return
   end
+  -- For as long as it runs: two Neovims resuming one submit would both post.
+  local path = core_review.review_path(review)
+  local release, claim_err = require("fathom.core.storage").claim_take(path or "")
+  if not path or not release then
+    callback(string.format("could not start a submit of #%d: %s", session.number, claim_err or "the review has no file"))
+    return
+  end
+  local answer = callback
+  callback = function(err)
+    release()
+    answer(err)
+  end
   local resumed = M.state_submit_resumed(state)
   if resumed then
     github_submit(screen, resumed, callback)
