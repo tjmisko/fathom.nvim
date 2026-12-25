@@ -60,7 +60,33 @@ Cache        one per PR, replaced whole on each pull
 ### Storage
 
 JSON, a `version` field in every file, written atomically (temp file, then
-rename).
+rename). A file that exists but cannot be read is an error, never "no review",
+and is not overwritten; only the cache replaces a corrupt one.
+
+A branch in a file name has everything but letters, digits, `-`, `_` and `.`
+percent-encoded; one longer than 200 bytes is cut and ends in `~` and a hash.
+
+Several Neovims may have one review open. A save holds a lock file
+(`<file>.lock`, for one read and write) and reads the file again first. When
+it changed since this Neovim last read or wrote it, the two are merged by
+draft id (`core/merge.lua`):
+
+- What only one side changed is kept: drafts added there join, drafts deleted
+  there go, the body and decision are ours if we changed them, else the
+  file's. Two new drafts with one id both stay; ours gets a new id.
+- A draft edited on one side and deleted on the other stays. When both
+  rewrote its text ours stays and the other goes to the archive.
+- A draft made on a commit (or, on the old side, a base) the other side moved
+  the review past comes out outdated.
+- A submit recorded by another Neovim wins (rule 5): drafts are frozen, and a
+  second submit cannot begin. One cannot begin over a merge that changed the
+  review either: the merge is saved, and you look before sending again.
+- A review archived elsewhere is not brought back by a stale copy. Archiving
+  a stale copy takes the drafts it did not know of along.
+
+The file's `revision` counts its saves and its `uid` tells it from a later
+review of the same PR or branch. A lock left by a Neovim that is gone is taken
+over; waiting for a lock ends after a second with an error, nothing written.
 
 | What | Where |
 |---|---|
@@ -298,7 +324,10 @@ finish screen; closing the tab another way pauses.
 - **Moving.** A local review reopened on another commit than it was pinned
   to (the branch moved, or it was reviewed once checked out and once not)
   carries its drafts there with the anchor-carrying code; `git diff A`
-  carries to the working tree, `git diff -R B` from it. What cannot be
+  carries to the working tree, `git diff -R B` from it. The old side moves
+  as well, when HEAD or the merge base does: the review records the commit it
+  was (`old_commit`), and old-side drafts are carried through the diff from it
+  on open, and before a draft is added or moved. What cannot be
   carried is outdated, as after `:Fathom forward`. Notes on an edited and
   written file follow their lines, in working-tree reviews only.
 - **Repository.** `<repo>` is owner/name from the upstream or origin remote;
@@ -382,6 +411,7 @@ lua/fathom/
   core/
     review.lua     drafts and reviews: add, edit, move, archive; the rules
     storage.lua    versioned JSON, atomic writes, paths
+    merge.lua      join what two Neovims changed in one review
     anchor.lua     check anchors against a diff; carry them across commits
     cache.lua      read and replace PR snapshots
   git.lua          async git: fetch, worktrees, diffs, line mapping

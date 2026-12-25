@@ -243,8 +243,7 @@ end
 ---@param callback fun(err: string|nil, text: string|nil)
 function M.diff_text(root, from, to, opts, callback)
   local range = (opts and opts.merge_base) and { from .. "..." .. to } or { from, to }
-  -- -M: follow renames whatever diff.renames says; anchors carry across them.
-  local args = { "diff", "--no-color", "--no-ext-diff", "-M" }
+  local args = vim.list_extend({ "diff" }, require("fathom.core.anchor").DIFF_ARGS)
   vim.list_extend(args, range)
   table.insert(args, "--")
   M.git_run(root, args, nil, function(err, stdout)

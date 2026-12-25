@@ -246,6 +246,8 @@ Plain JSON, each file with a `version` field, written atomically (a temp file, t
 
 `<repo>` is owner/name from the upstream or origin remote; without a remote, `local/<checkout>-<hash>`, so the worktrees of one repository share their reviews. A local review's `<key>` is the checked-out branch (`:Fathom open`, notes), `<branch>...<base>` (`:Fathom branch`) or `A..B` (`:Fathom commits`). Comments saved by fathom before review files existed are not read, moved or deleted.
 
+Two Neovims can have the same review open: a save joins what the other one saved, and only one of them can submit it. When both rewrite one comment, the text saved last stays and the other goes to the archive.
+
 ## Options
 
 Pass any of these to `setup()` (or lazy.nvim's `opts`); everything has a default.

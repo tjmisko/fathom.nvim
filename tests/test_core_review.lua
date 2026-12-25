@@ -1072,4 +1072,87 @@ T["rules"]["should keep every draft anchored to the pinned commit"] = function()
   eq(review.review_submittable(r), true)
 end
 
+T["archive"]["should take new drafts when a deleted draft was restored with no live review"] = function()
+  for _, count in ipairs({ 1, 3 }) do
+    local r = pr_review({ pr = count })
+    for index = 1, count do
+      assert(review.review_draft_add(r, { body = "draft " .. index, anchor = line_anchor(index) }))
+    end
+    local deleted = r.drafts[count]
+    local archived = assert(review.review_draft_archive(r, deleted))
+    assert(review.review_draft_delete(r, deleted.id))
+    assert(review.review_archive(r))
+    local restored = assert(review.review_restore(archived))
+    assert(review.review_draft_add(restored, { body = "right away", anchor = line_anchor(9) }))
+    assert(review.review_save(restored))
+    for index = 1, 3 do
+      local live = assert(review.review_load_pr("o/r", count))
+      assert(review.review_draft_add(live, { body = "more " .. index, anchor = line_anchor(9) }))
+      assert(review.review_save(live))
+    end
+    local live = assert(review.review_load_pr("o/r", count))
+    eq({ #live.drafts, live.drafts[1].body, live.commit }, { 5, "draft " .. count, "A" })
+  end
+end
+
+T["persistence"]["should take new drafts when a saved file counts behind the ids it holds"] = function()
+  local r = pr_review()
+  assert(review.review_draft_add(r, { body = "x", anchor = line_anchor(1) }))
+  r.drafts[1].id, r.draft_id_next = "d7", 1
+  assert(storage.json_write(storage.review_pr_path("o/r", 18), r, 1))
+  local live = assert(review.review_load_pr("o/r", 18))
+  eq(assert(review.review_draft_add(live, { body = "y", anchor = line_anchor(2) })).id, "d8")
+end
+
+T["archive"]["should keep a restored draft outdated through the next move when the review had moved past its commit"] = function()
+  local r = pr_review()
+  local deleted = assert(review.review_draft_add(r, { body = "line 5", anchor = line_anchor(5) }))
+  local archived = assert(review.review_draft_archive(r, deleted))
+  assert(review.review_draft_delete(r, deleted.id))
+  assert(review.review_carry(r, "B", "diff --git a/a.lua b/a.lua\n--- a/a.lua\n+++ b/a.lua\n@@ -0,0 +1,2 @@\n+x\n+y\n"))
+  assert(review.review_save(r))
+  local live = assert(review.review_restore(archived))
+  eq(live.drafts[1].outdated, true)
+  eq(assert(review.review_carry(live, "C", "")).outdated, { live.drafts[1].id })
+  eq({ live.drafts[1].anchor.commit, live.drafts[1].anchor.line, live.drafts[1].outdated }, { "A", 5, true })
+  eq(review.review_submittable(live), nil)
+end
+
+T["archive"]["should restore an old-side draft as outdated when the base moved"] = function()
+  local r = pr_review({ base = "base1" })
+  local left = assert(review.review_draft_add(r, { body = "old", anchor = { path = "a.lua", side = "LEFT", line = 2 } }))
+  local right = assert(review.review_draft_add(r, { body = "new", anchor = line_anchor(2) }))
+  local paths = { assert(review.review_draft_archive(r, left)), assert(review.review_draft_archive(r, right)) }
+  assert(review.review_save(pr_review({ base = "base2" })))
+  assert(review.review_restore(paths[1]))
+  local live = assert(review.review_restore(paths[2]))
+  eq({ live.drafts[1].outdated, live.drafts[2].outdated }, { true, nil })
+end
+
+T["carry"]["should mark a draft outdated when it is on another commit than the review"] = function()
+  local r = pr_review()
+  local draft = assert(review.review_draft_add(r, { body = "x", anchor = line_anchor(5) }))
+  draft.anchor.commit = "older"
+  local result = assert(review.review_carry(r, "B", ""))
+  eq({ result.carried, result.outdated }, { {}, { "d1" } })
+  eq({ draft.outdated, draft.anchor.commit }, { true, "older" })
+end
+
+T["persistence"]["should save, archive and restore when the branch name is very long"] = function()
+  local long = string.rep("\195\169", 60)
+  local paths = {}
+  for _, branch in ipairs({ long .. "a...main", long .. "b...main", string.rep("x", 240) }) do
+    local r = assert(review.review_new({ repo = "o/r", branch = branch, commit = "A" }))
+    local draft = assert(review.review_draft_add(r, { body = branch, anchor = line_anchor(1) }))
+    assert(review.review_save(r))
+    eq(assert(review.review_load_local("o/r", branch)).drafts[1].body, branch)
+    assert(review.review_draft_archive(r, draft))
+    paths[storage.review_local_path("o/r", branch)] = true
+    assert(review.review_restore(assert(review.review_archive(r))))
+  end
+  eq(vim.tbl_count(paths), 3)
+  -- Names that fit stay as they were.
+  eq(storage.branch_slug(string.rep("x", 200)), string.rep("x", 200))
+end
+
 return T

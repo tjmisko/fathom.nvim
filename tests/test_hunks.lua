@@ -86,4 +86,29 @@ T["should keep counting hunks when a removed or added line looks like a file hea
   eq(counts["elsewhere"], nil)
 end
 
+T["should count hunks of odd file names when git's diff config changes the output"] = function()
+  local dir = vim.fn.tempname()
+  vim.fn.mkdir(dir, "p")
+  local names = { "my file.lua", 'q"x.lua', "caf\195\169.lua", "plain.lua" }
+  H.git(dir, "init", "-q")
+  for _, name in ipairs(names) do
+    vim.fn.writefile({ "1", "2", "3", "4", "5" }, dir .. "/" .. name)
+  end
+  H.git(dir, "add", ".")
+  H.git(dir, "commit", "-q", "-m", "one")
+  for _, name in ipairs(names) do
+    vim.fn.writefile({ "one", "2", "3", "four", "5" }, dir .. "/" .. name)
+  end
+  for _, setting in ipairs({ "diff.mnemonicPrefix", "diff.noprefix", "diff.interHunkContext" }) do
+    H.git(dir, "config", setting, setting == "diff.interHunkContext" and "9" or "true")
+    -- A new table each time: counts are held per panel for one tick.
+    local explorer = { data = { git_root = dir } }
+    for _, name in ipairs(names) do
+      eq({ setting, name, hunks.for_file(explorer, { path = name, group = "unstaged" }) }, { setting, name, { added = 0, changed = 2, removed = 0 } })
+    end
+    H.git(dir, "config", "--unset", setting)
+  end
+  vim.fn.delete(dir, "rf")
+end
+
 return T

@@ -113,7 +113,7 @@ function M.cache_replace(repo, pr_number, snapshot, now)
   normalized.repo = repo
   normalized.pr = pr_number
   normalized.fetched_at = now or os.time()
-  local ok, err = storage.json_write(path, normalized, M.VERSION)
+  local ok, err = storage.json_write(path, normalized, M.VERSION, { corrupt_replace = true })
   if not ok then
     return nil, err
   end

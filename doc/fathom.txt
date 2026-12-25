@@ -542,6 +542,10 @@ replaced whole by each pull. {repo} is owner/name from the upstream or
 origin remote, or `local/{name}-{hash}` without a remote. Comments saved by
 fathom before review files existed are not read, moved or deleted.
 
+Two Neovims can have the same review open: a save joins what the other one
+saved, and only one of them can submit it. When both rewrite one comment,
+the text saved last stays and the other goes to the archive.
+
 ==============================================================================
 12. REVIEWED MARKS                                           *fathom-reviewed*
 

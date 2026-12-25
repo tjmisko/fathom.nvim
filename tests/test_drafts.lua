@@ -210,4 +210,17 @@ T["relocate"]["should never move drafts pinned to a commit, or move nothing"] = 
   eq(drafts.drafts_relocate({ d9 = { line = 1 } }, WORKTREE), 0)
 end
 
+T["relocate"]["should leave an outdated draft outdated when the lines above it change"] = function()
+  local kept = assert(drafts.draft_add({ path = "a.lua", line = 3, body = "fine" }, WORKTREE))
+  local stale = assert(drafts.draft_add({ path = "a.lua", line = 5, body = "stale" }, WORKTREE))
+  local review = assert(drafts.review_load(WORKTREE))
+  core_review.review_draft_find(review, stale.id).outdated = true
+  assert(core_review.review_save(review))
+  eq(drafts.drafts_relocate({ [kept.id] = { line = 4 }, [stale.id] = { line = 6 } }, WORKTREE), 1)
+  review = assert(drafts.review_load(WORKTREE))
+  eq(core_review.review_draft_find(review, kept.id).anchor.line, 4)
+  local after = core_review.review_draft_find(review, stale.id)
+  eq({ after.anchor.line, after.outdated }, { 5, true })
+end
+
 return T
