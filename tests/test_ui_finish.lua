@@ -1175,4 +1175,72 @@ T["render"]["should show the whole reason of a failure, wrapped"] = function()
   end
 end
 
+T["resume"] = MiniTest.new_set()
+
+local function resumable(fields)
+  local state = state_with({ drafts = 3 })
+  state.review.body = "Now this"
+  state.review.decision = "approve"
+  interrupted(state, vim.tbl_extend("force", {
+    review_id = "PRR_1",
+    plan = {
+      commit = "OLD",
+      threads = { { key = "d1", path = "a.lua", line = 40, side = "RIGHT", body = "as sent" } },
+      files = { { key = "d2", path = "a.lua", body = "`a.lua:35` far away" } },
+      replies = {},
+      in_body = { "d3" },
+      body_entries = "- **[NOTE]** `c.lua:1` - kept",
+    },
+  }, fields or {}))
+  return state
+end
+
+T["resume"]["should keep the recorded commit and places, with the body and decision of now"] = function()
+  local plan = finish.state_submit_resumed(resumable())
+  eq(plan.commit, "OLD")
+  eq(plan.threads[1].line, 40)
+  eq(plan.files[1].body, "`a.lua:35` far away")
+  eq(plan.event, "APPROVE")
+  eq(plan.body, "Now this\n\n- **[NOTE]** `c.lua:1` - kept")
+end
+
+T["resume"]["should not send a refused draft again after it moved into the body"] = function()
+  local state = resumable()
+  state.refused = { d2 = "GitHub did not place it" }
+  assert(finish.state_draft_body_move(state, "d2"))
+  local plan = finish.state_submit_resumed(state)
+  eq(plan.files, {})
+  eq(#plan.threads, 1)
+  expect_match(plan.body, "^Now this\n\n%- .*%- %*%*%[NOTE%]%*%* `c.lua:1`")
+end
+
+T["resume"]["should give no plan when none is recorded, it is damaged, or it lacks a draft"] = function()
+  eq(finish.state_submit_resumed(state_with({ drafts = 1 })), nil)
+  local state = resumable()
+  state.review.submission.plan = nil
+  eq(finish.state_submit_resumed(state), nil)
+  state = resumable()
+  state.review.submission.plan.files = nil
+  eq(finish.state_submit_resumed(state), nil)
+  state = resumable()
+  state.review.submission.plan.in_body = {}
+  eq(finish.state_submit_resumed(state), nil)
+end
+
+T["resume"]["should leave the record alone when another submit of the PR is running"] = function()
+  local state = resumable()
+  state.review.submission.review_id = nil
+  eq(finish.state_submit_failed(state, { in_flight = true }), false)
+  eq(state.review.submission.state, "submitting")
+end
+
+T["resume"]["should mark a review submitted without some comments as done, keeping the drafts and what it lacks"] = function()
+  local state = resumable()
+  eq(finish.state_submit_failed(state, { submitted = { review_id = "PRR_1", lacks = "1 comment is not in it (b.lua)" } }), true)
+  eq(state.review.submission.state, "done")
+  eq(state.review.submission.lacks, "1 comment is not in it (b.lua)")
+  eq(#state.review.drafts, 3)
+  eq(finish.state_archive_blocker(state), nil)
+end
+
 return T

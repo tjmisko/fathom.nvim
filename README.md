@@ -25,7 +25,7 @@ So fathom leaves Vim alone. In the diff, `i` still inserts, `d` still deletes an
 
 ## Install
 
-You need Neovim 0.10 or newer, git, [codediff.nvim](https://github.com/esmuellert/codediff.nvim), and, for pull requests, the [gh](https://cli.github.com/) CLI logged in. [telescope.nvim](https://github.com/nvim-telescope/telescope.nvim) is used for the pull request picker when it is installed.
+You need Neovim 0.10 or newer, git, [codediff.nvim](https://github.com/esmuellert/codediff.nvim), and, for pull requests, the [gh](https://cli.github.com/) CLI logged in. A pull request is read from and sent to the server its remote names, so GitHub Enterprise works once `gh auth login --hostname <server>` has run. [telescope.nvim](https://github.com/nvim-telescope/telescope.nvim) is used for the pull request picker when it is installed.
 
 [lazy.nvim](https://github.com/folke/lazy.nvim):
 
@@ -157,7 +157,7 @@ A submit is at most three requests: one pending review on the review's commit ca
 - Drafts other than notes start with their type, e.g. `**[ISSUE]**`.
 - When your checkout has commits the pull request lacks, the header says `N unpushed`. The drafts are carried to the PR head and sent there; any on lines that exist only in your unpushed commits go into the body, and the list marks them. Push first and the note disappears.
 
-**A submit happens at most once.** "Submitting" is written to the review file before the first request. If a submit is interrupted, the next `<leader>Enter` asks GitHub what arrived and sends only the rest; meanwhile the drafts are frozen, though the body and decision can still change (say, from approve to comment after GitHub refuses an approval of your own pull request). fathom only creates on GitHub: a pending review it did not start is reported and left for you, and nothing already there is edited or deleted.
+**A submit happens at most once.** "Submitting" is written to the review file before the first request. If a submit is interrupted, the next `<leader>Enter` asks GitHub what arrived and sends only the rest, to the commit and lines it began with; meanwhile the drafts are frozen, though the body and decision can still change (say, from approve to comment after GitHub refuses an approval of your own pull request). fathom only creates on GitHub: a pending review it did not start is reported and left for you, and nothing already there is edited or deleted. If you submit fathom's pending review in the browser yourself, the finish screen says what it lacks and keeps the drafts for you to copy or archive.
 
 ## Local reviews
 

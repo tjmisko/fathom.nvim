@@ -61,6 +61,7 @@ Five rules hold everywhere:
 - Neovim 0.10 or newer, and git
 - codediff.nvim: https://github.com/esmuellert/codediff.nvim
 - For pull requests, the gh CLI, logged in: https://cli.github.com/
+  For GitHub Enterprise: `gh auth login --hostname <server>`.
 - Optional: telescope.nvim, for the pull request picker
 
 ==============================================================================
@@ -229,10 +230,13 @@ and body. First every anchor is checked against the diff, locally:
 
 "Submitting" is written to the review file before the first request. After
 an interruption the next `<leader><CR>` asks GitHub what arrived and sends
-only the rest; until then the drafts are frozen, while the body and decision may
+only the rest, to the commit and lines it began with; until then the drafts
+are frozen, while the body and decision may
 still change. A pending review fathom did not start is reported and left
 alone: submit or discard it on GitHub, then try again. A draft GitHub keeps
-refusing stops the submit with an error that names it and `<leader>b`.
+refusing stops the submit with an error that names it and `<leader>b`. If
+you submit fathom's pending review in the browser yourself, the finish screen
+says what it lacks and keeps the drafts for you to copy or archive.
 
 ==============================================================================
 5. LOCAL REVIEWS                                                *fathom-local*
