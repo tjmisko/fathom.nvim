@@ -505,4 +505,31 @@ T["processes"]["should save when a Neovim was killed while it held the lock"] = 
   neq(load().revision, 1)
 end
 
+T["processes"]["should keep every deleted draft when two Neovims archive in the same second"] = function()
+  local script = root .. "/archiver.lua"
+  vim.fn.mkdir(root .. "/data", "p")
+  vim.fn.writefile(vim.split([[
+    vim.opt.runtimepath:prepend(arg[2])
+    local storage, review = require("fathom.core.storage"), require("fathom.core.review")
+    storage.roots_set(arg[1], arg[1] .. "-cache")
+    storage.LOCK_WAIT_MS = 20000
+    local r = review.review_new({ repo = "o/r", pr = 18, commit = "A" })
+    local draft = review.review_draft_add(r, { body = "x", anchor = { path = "a.lua" } })
+    while not vim.uv.fs_stat(arg[1] .. "/go") do vim.uv.sleep(1) end
+    for _ = 1, 40 do
+      assert(review.review_draft_archive(r, draft, 1000))
+    end
+  ]], "\n"), script)
+  local processes = {}
+  for index = 1, 2 do
+    processes[index] = vim.system({ vim.v.progpath, "-l", script, root .. "/data", vim.fn.getcwd() }, { text = true })
+  end
+  vim.fn.writefile({}, root .. "/data/go")
+  for _, process in ipairs(processes) do
+    local out = process:wait(60000)
+    eq({ out.code, out.stderr }, { 0, "" })
+  end
+  eq(#review.review_archive_list("o/r"), 80)
+end
+
 return T
