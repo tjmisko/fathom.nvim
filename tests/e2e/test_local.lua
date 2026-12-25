@@ -244,4 +244,10 @@ T["should keep the drafts for the next open when the review tab is closed withou
   eq(child.lua_get(E.DRAFTS .. "[1].body"), "keep me")
 end
 
+T["should review a history's first commit, against nothing"] = function()
+  open_review("Fathom commits " .. vim.trim(E.git(repo, "rev-list", "--max-parents=0", "HEAD")))
+  add_comment(3, "on the first commit")
+  eq(child.lua_get(E.DRAFTS .. "[1].anchor.line"), 3)
+end
+
 return T

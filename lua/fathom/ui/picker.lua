@@ -185,16 +185,31 @@ function M.commit_row(commit, selected)
   return { text = text, spans = spans }
 end
 
----The revisions a picked range of rows diffs: the oldest commit's parent
----and the newest commit. Rows are newest first.
+---What a commit's changes are compared against: its parent, or for the
+---first commit of a history the empty tree.
+---@param root string
+---@param rev string
+---@return string
+function M.revision_before(root, rev)
+  if repo.ref_exists(rev .. "^", root) or not repo.ref_exists(rev, root) then
+    return rev .. "^"
+  end
+  local result = vim.system({ "git", "-C", root, "hash-object", "-t", "tree", "--stdin" }, { text = true, stdin = "" }):wait()
+  return result.code == 0 and vim.trim(result.stdout) or rev .. "^"
+end
+
+---The revisions a picked range of rows diffs: what comes before the oldest
+---commit, and the newest commit. Rows are newest first.
 ---@param commits fathom.RepoCommit[]
 ---@param row_first integer
 ---@param row_last integer
+---@param root string|nil the repository, to tell a first commit
 ---@return string rev_old
 ---@return string rev_new
-function M.commit_range_revisions(commits, row_first, row_last)
+function M.commit_range_revisions(commits, row_first, row_last, root)
   local row_newest, row_oldest = math.min(row_first, row_last), math.max(row_first, row_last)
-  return commits[row_oldest].hash .. "^", commits[row_newest].hash
+  local oldest = commits[row_oldest].hash
+  return root and M.revision_before(root, oldest) or oldest .. "^", commits[row_newest].hash
 end
 
 ---Pick a range of the last commits: <Space> marks its ends, r clears them,
@@ -256,7 +271,7 @@ function M.commits_pick(on_pick)
       row_first, row_last = range.first, range.last
     end
     list.close()
-    on_pick(M.commit_range_revisions(commits, row_first, row_last))
+    on_pick(M.commit_range_revisions(commits, row_first, row_last, root))
   end)
   list_map(list, { "q", "<Esc>" }, list.close)
 end

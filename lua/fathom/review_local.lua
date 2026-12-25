@@ -166,7 +166,8 @@ function M.target_commits(root, rev_old, rev_new)
   if not repo then
     return nil, "Not in a git repository"
   end
-  local old = commit_of(root, rev_old)
+  -- A tree, not a commit: the empty one, before the first commit.
+  local old = commit_of(root, rev_old) or git_out(root, { "rev-parse", "--verify", "--quiet", rev_old .. "^{tree}" })
   local new = commit_of(root, rev_new)
   if not old or not new then
     return nil, string.format("No commit %s", not old and rev_old or rev_new)

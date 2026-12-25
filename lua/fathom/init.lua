@@ -194,7 +194,8 @@ function M.open_commits(rev_old, rev_new)
     return
   end
   if rev_old then
-    diff_open({ rev_old .. "^", rev_old }, true)
+    local root = repo.root()
+    diff_open({ root and require("fathom.ui.picker").revision_before(root, rev_old) or rev_old .. "^", rev_old }, true)
     return
   end
   require("fathom.ui.picker").commits_pick(function(picked_old, picked_new)
