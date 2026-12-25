@@ -433,7 +433,10 @@ function M.review_carry(review, commit_to, diff, now, opts)
   local time = time_now(now)
   for _, draft in ipairs(review.drafts) do
     if draft.anchor and not draft.outdated then
-      local carried = anchor.anchor_carry(files, draft.anchor, commit_to, base_files)
+      -- The diff starts at the pinned commit, so it says nothing about lines
+      -- of another one.
+      local pinned = draft.anchor.commit == review.commit
+      local carried = pinned and anchor.anchor_carry(files, draft.anchor, commit_to, base_files)
       if carried then
         draft.anchor = carried
         table.insert(result.carried, draft.id)
@@ -1249,7 +1252,8 @@ function M.review_archive_list(repo)
 end
 
 ---Add a draft that was deleted back to a review, under a new id (the old one
----may be taken), marked updated now. Refused while the drafts are frozen.
+---may be taken), marked updated now, and outdated when its lines are on
+---another commit than the review's. Refused while the drafts are frozen.
 ---@param review fathom.Review
 ---@param draft fathom.Draft
 ---@param now integer|nil
@@ -1275,6 +1279,9 @@ function M.review_draft_restore(review, draft, now)
   local copy = vim.deepcopy(draft)
   copy.source, copy.store_id = nil, nil
   copy.id = "d" .. review.draft_id_next
+  if copy.anchor and copy.anchor.commit ~= review.commit then
+    copy.outdated = true
+  end
   local time = time_now(now)
   copy.updated = time
   review.draft_id_next = review.draft_id_next + 1
@@ -1323,6 +1330,10 @@ function M.review_restore(archived_path, now)
         local restored, restore_err = M.review_draft_restore(joined, draft, now)
         if not restored then
           return nil, restore_err
+        end
+        -- Old-side lines count from the base, which may have moved since.
+        if archived.base ~= joined.base and draft.anchor and draft.anchor.side == "LEFT" then
+          restored.outdated = true
         end
       end
       review = joined

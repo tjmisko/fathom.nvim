@@ -1104,4 +1104,40 @@ T["persistence"]["should take new drafts when a saved file counts behind the ids
   eq(assert(review.review_draft_add(live, { body = "y", anchor = line_anchor(2) })).id, "d8")
 end
 
+T["archive"]["should keep a restored draft outdated through the next move when the review had moved past its commit"] = function()
+  local r = pr_review()
+  local deleted = assert(review.review_draft_add(r, { body = "line 5", anchor = line_anchor(5) }))
+  local archived = assert(review.review_draft_archive(r, deleted))
+  assert(review.review_draft_delete(r, deleted.id))
+  assert(review.review_carry(r, "B", "diff --git a/a.lua b/a.lua\n--- a/a.lua\n+++ b/a.lua\n@@ -0,0 +1,2 @@\n+x\n+y\n"))
+  assert(review.review_save(r))
+  local live = assert(review.review_restore(archived))
+  eq(live.drafts[1].outdated, true)
+  eq(assert(review.review_carry(live, "C", "")).outdated, { live.drafts[1].id })
+  eq({ live.drafts[1].anchor.commit, live.drafts[1].anchor.line, live.drafts[1].outdated }, { "A", 5, true })
+  eq(review.review_submittable(live), nil)
+end
+
+T["archive"]["should restore an old-side draft as outdated when the base moved"] = function()
+  local r = pr_review({ base = "base1" })
+  local left = assert(review.review_draft_add(r, { body = "old", anchor = { path = "a.lua", side = "LEFT", line = 2 } }))
+  local right = assert(review.review_draft_add(r, { body = "new", anchor = line_anchor(2) }))
+  local paths = { assert(review.review_draft_archive(r, left)), assert(review.review_draft_archive(r, right)) }
+  assert(review.review_save(pr_review({ base = "base2" })))
+  assert(review.review_restore(paths[1]))
+  local live = assert(review.review_restore(paths[2]))
+  eq({ live.drafts[1].outdated, live.drafts[2].outdated }, { true, nil })
+end
+
+T["review_carry"] = T["review_carry"] or MiniTest.new_set()
+
+T["review_carry"]["should mark a draft outdated when it is on another commit than the review"] = function()
+  local r = pr_review()
+  local draft = assert(review.review_draft_add(r, { body = "x", anchor = line_anchor(5) }))
+  draft.anchor.commit = "older"
+  local result = assert(review.review_carry(r, "B", ""))
+  eq({ result.carried, result.outdated }, { {}, { "d1" } })
+  eq({ draft.outdated, draft.anchor.commit }, { true, "older" })
+end
+
 return T
