@@ -47,7 +47,8 @@ end
 ---@field tab integer
 ---@field prompt_buf integer|nil the file buffer :Fathom was called from; an agent prompt when detected
 ---@field quit_after boolean :Fathom ran from the command line
----@field base string the branch the PR merges into, e.g. origin/main
+---@field base string the branch the PR merges into, e.g. origin/main; a ref with its last commit once the branch is gone
+---@field base_name string|nil that branch's name, e.g. main
 ---@field base_shown string|nil the commit the diff's old side starts from; nil follows `base`
 ---@field base_pr string|nil the commit the whole PR starts from, as GitHub's diff does; differs from base_shown when a merged PR is compared against one of its commits
 ---@field windows integer[]|nil the review windows last seen, see review_windows
@@ -450,10 +451,12 @@ M._names_of = names_of
 ---@return string[]
 function M.fetch_refspecs(remote, number, names)
   local refspecs = { string.format("+refs/pull/%d/head:%s", number, pr_branch.head_ref(remote, number)) }
-  if not names or names.base == "" then
+  if not names then
     return refspecs
   end
-  table.insert(refspecs, string.format("+refs/heads/%s:refs/remotes/%s/%s", names.base, remote, names.base))
+  if names.base ~= "" then
+    table.insert(refspecs, string.format("+refs/heads/%s:refs/remotes/%s/%s", names.base, remote, names.base))
+  end
   if names.head ~= "" and names.head ~= names.base and names.cross ~= true then
     table.insert(refspecs, string.format("+refs/heads/%s*:refs/remotes/%s/%s*", names.head, remote, names.head))
   end
@@ -479,21 +482,82 @@ local function local_head_oid(repo, number)
   return oid_old
 end
 
+---The commit GitHub names as a PR's base.
+---@param snapshot table|nil
+---@return string|nil
+local function base_oid_of(snapshot)
+  local oid = snapshot and snapshot.base_oid
+  return pr_base.is_commit(oid) and oid or nil
+end
+
+---The one fetch an open makes (fetch_refspecs). git refuses all of it when
+---the base branch is gone, as after a stacked PR's base merged: then the rest
+---is fetched, and the commit the branch was last at, as GitHub names it.
+---@param repo FathomPrRepo
+---@param number integer
+---@param names FathomPrNames|nil
+---@param base_oid string|nil
+---@param callback fun(err: string|nil)
+local function pr_fetch(repo, number, names, base_oid, callback)
+  local opts = { timeout = M.FETCH_TIMEOUT_MS }
+  git.fetch(repo.root, repo.remote, M.fetch_refspecs(repo.remote, number, names), opts, function(err)
+    local base_named = names and names.base ~= "" and "refs/heads/" .. names.base or nil
+    if not err or not base_named or not err:find(base_named, 1, true) then
+      callback(err)
+      return
+    end
+    local rest = vim.tbl_extend("force", names, { base = "" })
+    git.fetch(repo.root, repo.remote, M.fetch_refspecs(repo.remote, number, rest), opts, function(rest_err)
+      if rest_err or not base_oid then
+        callback(rest_err)
+        return
+      end
+      local refspec = "+" .. base_oid .. ":" .. pr_branch.base_ref(repo.remote, number)
+      git.fetch(repo.root, repo.remote, { refspec }, opts, function()
+        callback(nil)
+      end)
+    end)
+  end)
+end
+
+---The base to compare a PR with: its branch, else the commit that branch was
+---last at. nil when neither is here. In a coroutine.
+---@param repo FathomPrRepo
+---@param number integer
+---@param base string the branch
+---@param base_oid string|nil what GitHub names as its commit
+---@return string|nil a revision
+local function base_ref_find(repo, number, base, base_oid)
+  local branch = repo.remote .. "/" .. base
+  local _, branch_oid = await(git.rev_parse, repo.root, branch)
+  if branch_oid then
+    return branch
+  end
+  local kept = pr_branch.base_ref(repo.remote, number)
+  local _, named = await(git.rev_parse, repo.root, base_oid or kept)
+  if not named then
+    return nil
+  end
+  if base_oid then
+    await(git.git_run, repo.root, { "update-ref", kept, named }, nil)
+  end
+  return kept
+end
+
 ---The local PR head commit when both refs the diff needs exist; nil when
 ---either is missing. In a coroutine.
 ---@param repo FathomPrRepo
 ---@param number integer
 ---@param names FathomPrNames|nil
----@return string|nil
-local function local_pr_oid(repo, number, names)
-  if not names then
+---@param base_oid string|nil what GitHub names as the base's commit
+---@return string|nil pr_oid
+---@return string|nil base_ref
+local function local_pr_oid(repo, number, names, base_oid)
+  local base_ref = names and base_ref_find(repo, number, names.base, base_oid) or nil
+  if not base_ref then
     return nil
   end
-  local _, base_oid = await(git.rev_parse, repo.root, repo.remote .. "/" .. names.base)
-  if not base_oid then
-    return nil
-  end
-  return local_head_oid(repo, number)
+  return local_head_oid(repo, number), base_ref
 end
 
 ---The remote's default branch without fetching any branch: the local
@@ -1476,11 +1540,10 @@ end
 ---@param refresh FathomPrRefresh
 ---@return FathomPrNames
 function M._names_first_open(repo, number, refresh)
-  local remote = repo.remote
   M._refresh_wait(refresh, M.first_open_wait_ms())
   local answered = names_of(refresh.snapshot)
   local fetch_names = answered or { head = "", base = base_default(repo) }
-  local err = await(git.fetch, repo.root, remote, M.fetch_refspecs(remote, number, fetch_names), { timeout = M.FETCH_TIMEOUT_MS })
+  local err = await(pr_fetch, repo, number, fetch_names, base_oid_of(refresh.snapshot))
   if err then
     fail(err)
   end
@@ -1489,7 +1552,7 @@ function M._names_first_open(repo, number, refresh)
   end
   -- gh may have answered during the fetch; its names win when their refs are here.
   answered = names_of(refresh.snapshot)
-  if answered and local_pr_oid(repo, number, answered) then
+  if answered and local_pr_oid(repo, number, answered, base_oid_of(refresh.snapshot)) then
     return answered
   end
   return names_guess(repo, number, fetch_names.base)
@@ -1506,12 +1569,13 @@ local BASE_COMMITS_LIMIT_GUESS = 50
 ---@param repo FathomPrRepo
 ---@param number integer
 ---@param base_ref string
+---@param base string the branch, as the picker names it
 ---@param pr_oid string
 ---@param snapshot fathom.Cache|nil
 ---@return string|nil base_shown
 ---@return string|nil base_whole
 ---@return boolean merged
-local function base_choose(repo, number, base_ref, pr_oid, snapshot)
+local function base_choose(repo, number, base_ref, base, pr_oid, snapshot)
   local base_oid = snapshot and snapshot.base_oid or nil
   local whole, contained = await(pr_base.find, repo.root, base_ref, pr_oid, base_oid)
   if not contained and not (snapshot and snapshot.state == "MERGED") then
@@ -1523,7 +1587,7 @@ local function base_choose(repo, number, base_ref, pr_oid, snapshot)
   local commits = vim.tbl_filter(function(commit)
     return commit.hash ~= pr_oid
   end, repository.commits_list(repo.root, limit, revisions))
-  local title = string.format("#%d is already merged into %s: compare against", number, (base_ref:gsub("^[^/]+/", "")))
+  local title = string.format("#%d is already merged into %s: compare against", number, base)
   if not whole and #commits == 0 then
     fail(string.format("#%d is already merged, and nothing here shows where it began", number))
   end
@@ -1651,31 +1715,31 @@ local function open_pr(repo, number, opts)
   -- With a cache and the refs it names, draw now and fetch behind. Else
   -- (first open, or refs gone) wait on the one fetch; a first open gives gh
   -- only a short head start to name the branches (_names_first_open).
-  local pr_oid = local_pr_oid(repo, number, names)
+  local pr_oid, base_ref = local_pr_oid(repo, number, names, base_oid_of(cached))
   local fetch = nil
   if not pr_oid then
     progress.set(label .. "fetching…")
     if names then
       -- The cache names them but the refs are gone: fetch exactly those.
-      local err = await(git.fetch, repo.root, remote, M.fetch_refspecs(remote, number, names), { timeout = M.FETCH_TIMEOUT_MS })
+      local err = await(pr_fetch, repo, number, names, base_oid_of(cached))
       if err then
         fail(err)
       end
     else
       names = M._names_first_open(repo, number, refresh)
     end
-    pr_oid = local_pr_oid(repo, number, names)
+    pr_oid, base_ref = local_pr_oid(repo, number, names, base_oid_of(refresh.snapshot or cached))
     if not pr_oid then
       fail(string.format("Could not find the head of #%d and %s/%s after fetching", number, remote, names.base))
     end
   else
-    fetch = M._fetch_behind_start(repo, number, names)
+    fetch = M._fetch_behind_start(repo, number, names, base_oid_of(cached))
   end
   ---@cast names FathomPrNames
+  ---@cast base_ref string
 
-  local base_ref = remote .. "/" .. names.base
   opts.opening.asking = true
-  local base_shown, base_whole, merged = base_choose(repo, number, base_ref, pr_oid, refresh.snapshot or cached)
+  local base_shown, base_whole, merged = base_choose(repo, number, base_ref, names.base, pr_oid, refresh.snapshot or cached)
   if M.opening ~= opts.opening then
     return false
   end
@@ -1770,6 +1834,7 @@ local function open_pr(repo, number, opts)
     prompt_buf = opts.prompt_buf,
     quit_after = opts.quit_after,
     base = base_ref,
+    base_name = names.base,
     base_shown = base_shown,
     base_pr = base_whole,
     merged_said = merged,
@@ -1815,8 +1880,9 @@ end
 ---@param repo FathomPrRepo
 ---@param number integer
 ---@param names FathomPrNames|nil nil fetches the PR head alone
+---@param base_oid string|nil what GitHub names as the base's commit
 ---@return FathomPrFetch
-function M._fetch_behind_start(repo, number, names)
+function M._fetch_behind_start(repo, number, names, base_oid)
   local fetch = { done = false }
   local function land()
     fetch.done = true
@@ -1824,8 +1890,7 @@ function M._fetch_behind_start(repo, number, names)
       fetch.on_done()
     end
   end
-  local refspecs = M.fetch_refspecs(repo.remote, number, names)
-  git.fetch(repo.root, repo.remote, refspecs, { timeout = M.FETCH_TIMEOUT_MS }, function(err)
+  pr_fetch(repo, number, names, base_oid, function(err)
     if err then
       fetch.err = err
       land()
@@ -1909,7 +1974,7 @@ function M._refresh_apply(session, refresh)
   M._head_fetch_apply(session, snapshot)
   M._head_oid_apply(session, snapshot)
   local base = repo.remote .. "/" .. snapshot.base
-  if snapshot.base == "" or base == session.base then
+  if snapshot.base == "" or base == session.base or snapshot.base == session.base_name then
     return
   end
   if session.base_next and session.base_next.ref == base then
@@ -1944,7 +2009,7 @@ local function base_next_apply(session)
   end
   local shown = session.base_shown
   session.base_next = nil
-  session.base = base_next.ref
+  session.base, session.base_name = base_next.ref, base_next.name
   session.base_shown, session.base_pr = commit, commit
   local message = M._review_carry_to_head(session.repo.slug, session.number, session.worktree, session.pr_oid, commit, shown)
   if message then
@@ -2166,17 +2231,17 @@ function M.prefetch(arg, callback)
     end
     local names = names_of(refresh.snapshot) or names_of(cache.cache_read(repo.slug, spec.number))
     local base = names and names.base or base_default(repo)
-    local err = await(git.fetch, repo.root, repo.remote, M.fetch_refspecs(repo.remote, spec.number, names or { head = "", base = base }), { timeout = M.FETCH_TIMEOUT_MS })
+    local base_oid = base_oid_of(refresh.snapshot)
+    local err = await(pr_fetch, repo, spec.number, names or { head = "", base = base }, base_oid)
     if err then
       fail(err)
     end
     names = names or names_guess(repo, spec.number, base)
-    if not local_pr_oid(repo, spec.number, names) then
+    local head_oid, base_ref = local_pr_oid(repo, spec.number, names, base_oid)
+    if not head_oid or not base_ref then
       fail(string.format("Could not find the head of #%d and %s/%s after fetching", spec.number, repo.remote, names.base))
     end
-    local base_ref = repo.remote .. "/" .. names.base
-    local head_oid = assert(local_head_oid(repo, spec.number))
-    local base_whole = await(pr_base.find, repo.root, base_ref, head_oid, refresh.snapshot and refresh.snapshot.base_oid or nil)
+    local base_whole = await(pr_base.find, repo.root, base_ref, head_oid, base_oid)
     local facts = { names = names, heads = heads_seen(head_oid, refresh.snapshot), base_ref = base_ref, base_whole = base_whole }
     local recorded = read_line(M.state_root(repo.url) .. "/pr-" .. spec.number .. "/worktree")
     local worktree, branch = worktree_ensure(repo, spec.number, facts, recorded)

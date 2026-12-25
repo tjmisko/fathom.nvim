@@ -687,6 +687,66 @@ T["opening"]["should not start a local review on a codediff tab that was open be
   eq(child.lua_get([[require("fathom.review_local").session.tab]]) ~= tab, true)
 end
 
+T["base"] = MiniTest.new_set()
+
+---PR 8, stacked on stack-1, with stack-1 deleted on origin. The clone has
+---neither.
+local function stacked_pr()
+  E.git(seed, "checkout", "-q", "-b", "stack-1", "main")
+  local base = commit_in(seed, { "one", "x", "y", "stacked" })
+  E.git(seed, "push", "-q", origin, "HEAD:refs/heads/stack-1")
+  pr_push(8, "stack-1", { "eight", "x", "y", "stacked" }, "stack-2")
+  E.git(origin, "branch", "-q", "-D", "stack-1")
+  pr_write(8, { headRefName = "stack-2", baseRefName = "stack-1", baseRefOid = base })
+end
+
+local function old_side()
+  return child.lua_get([[(function()
+    local buf = require("codediff.ui.lifecycle").get_buffers(require("fathom.pr").session.tab)
+    return vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  end)()]])
+end
+
+T["base"]["should open a pr whose base branch is deleted, against the commit it was last at"] = function()
+  stacked_pr()
+  start()
+  child.lua([[require("fathom.config").get().pr.first_open_wait_ms = 5000]])
+  open_review(8)
+  eq(shown(), { "eight", "x", "y", "stacked" })
+  eq(old_side(), { "one", "x", "y", "stacked" })
+  E.wait_for([[require("fathom.pr").session.snapshot ~= nil]], "the pull")
+  expect_no_match(notes(), "merges into", true)
+  close_review()
+  -- And again from the cache, with nothing to fetch from.
+  vim.fn.delete(T_DIR .. "/pr-8.json")
+  vim.fn.rename(origin, origin .. ".unreachable")
+  open_review(8)
+  eq(old_side(), { "one", "x", "y", "stacked" })
+end
+
+T["base"]["should still announce a moved head when the base branch is deleted"] = function()
+  stacked_pr()
+  start()
+  child.lua([[require("fathom.config").get().pr.first_open_wait_ms = 5000]])
+  open_review(8)
+  E.wait_for([[require("fathom.pr").session.snapshot ~= nil]], "the pull")
+  close_review()
+  pr_push(8, oid(origin, "refs/pull/8/head"), { "EIGHT", "x", "y", "stacked" })
+  flag("hang")
+  child.cmd("Fathom 8")
+  wait_note("#8 moved 1 commit ahead")
+end
+
+T["base"]["should say what is missing when neither the base branch nor its commit can be had"] = function()
+  stacked_pr()
+  E.git(origin, "config", "uploadpack.allowAnySHA1InWant", "false")
+  pr_write(8, { headRefName = "stack-2", baseRefName = "stack-1", baseRefOid = string.rep("ab", 20) })
+  start()
+  child.lua([[require("fathom.config").get().pr.first_open_wait_ms = 5000]])
+  child.cmd("Fathom 8")
+  wait_note("Could not find the head of #8 and origin/stack-1 after fetching")
+end
+
 T["reopening"] = MiniTest.new_set()
 
 ---Have the open review learn that PR 7 merges into develop, a second late.

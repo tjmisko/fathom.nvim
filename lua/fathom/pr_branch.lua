@@ -13,6 +13,15 @@ function M.head_ref(remote, number)
   return string.format("refs/fathom/%s/pr/%s", remote, number)
 end
 
+---Where fathom keeps the last commit of a PR's base branch, once the branch
+---is gone from the remote (a stacked PR's, after the one below merged).
+---@param remote string
+---@param number integer
+---@return string
+function M.base_ref(remote, number)
+  return string.format("refs/fathom/%s/base/%d", remote, number)
+end
+
 ---Where earlier versions of fathom kept it.
 ---@param remote string
 ---@param number integer

@@ -90,6 +90,9 @@ rename).
   reopen you did not ask for waits until the review's tab is current, in
   Normal mode, with no float open and no key typed for a second; old-side
   drafts are carried to the new base.
+- **A base branch that is gone** (a stacked PR's, after the one below merged):
+  the rest is fetched, and the commit GitHub says the branch was last at
+  (`refs/fathom/<remote>/base/<n>`) stands in for it.
 - **`fathom prefetch <pr>`** (headless, `nvim -l`): fetch, worktree, cache.
   For agent hooks later; not wired to any hook in v1.
 
