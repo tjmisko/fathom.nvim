@@ -210,6 +210,29 @@ T["relocate"]["should never move drafts pinned to a commit, or move nothing"] = 
   eq(drafts.drafts_relocate({ d9 = { line = 1 } }, WORKTREE), 0)
 end
 
+T["drafts_relocate"] = MiniTest.new_set()
+
+T["drafts_relocate"]["should leave an outdated draft alone, so a write never calls it fixed"] = function()
+  local one = assert(drafts.draft_add({ path = "a.lua", line = 2, body = "one" }, WORKTREE))
+  local review = assert(drafts.review_load(WORKTREE))
+  review.drafts[1].outdated = true
+  assert(core_review.review_save(review))
+  eq(drafts.drafts_relocate({ [one.id] = { line = 5 } }, WORKTREE), 0)
+  local draft = assert(drafts.review_load(WORKTREE)).drafts[1]
+  eq({ draft.outdated, draft.anchor.line }, { true, 2 })
+end
+
+T["drafts_relocate"]["should give the reason when the moved lines cannot be saved"] = function()
+  local one = assert(drafts.draft_add({ path = "a.lua", line = 2, body = "one" }, WORKTREE))
+  local save = core_review.review_save
+  core_review.review_save = function()
+    return nil, "disk full"
+  end
+  local moved, err = drafts.drafts_relocate({ [one.id] = { line = 5 } }, WORKTREE)
+  core_review.review_save = save
+  eq({ moved, err }, { 0, "disk full" })
+end
+
 T["review_archive_current"] = MiniTest.new_set()
 
 T["review_archive_current"]["should name the finish screen's send key when a submit was interrupted"] = function()

@@ -118,6 +118,13 @@ on, the text shows under the line instead and the other pane is padded to
 stay aligned. `]n` and `[n` go to the next and previous draft or thread,
 across files.
 
+The new side is the real file and can be edited. A comment belongs to the
+commit under review: after an edit it goes on that commit's line for the
+code the cursor is on, and signs stay on their code. A line that exists only
+in your edit cannot take a comment; fathom says so. Comment on a line of the
+commit, or on the file (`<leader>vF`). When the pull request has moved past
+the commit you read, its threads show on the matching lines of your version.
+
 `<leader>vt` opens the thread under the cursor in a float below the line
 (above it near the bottom of the window): the thread's state in the title,
 its comments, and your draft marked "draft, sent with the review".

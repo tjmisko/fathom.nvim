@@ -502,12 +502,13 @@ show = function(item, code_win, line)
     return
   end
   frame.highlights_setup()
+  item = signs.item_placed(item, vim.api.nvim_win_get_buf(code_win))
   local session = require("fathom.pr").session
   local viewer = session and type(session.snapshot) == "table" and session.snapshot.viewer or nil
   local draft_label = signs.draft_label()
   if not line then
     local cursor = vim.api.nvim_win_get_cursor(code_win)[1]
-    line = (cursor >= item.line and cursor <= item.line_end) and cursor or item.line
+    line = (cursor >= item.at and cursor <= item.at_end) and cursor or item.at
   end
   local code_width = vim.api.nvim_win_get_width(code_win)
   -- Wide enough for the footer's keys, even past a narrow pane's edge.
@@ -604,8 +605,7 @@ function M.open()
     notify("Put the cursor on a line of the diff first", vim.log.levels.WARN)
     return
   end
-  local items = signs.session_items(session)
-  local here = signs.items_at(items, position.path, position.side, position.line)
+  local here = signs.items_under_cursor(session)
   if #here == 0 then
     notify("No thread or draft on this line; ]n goes to the next one")
     return
@@ -625,7 +625,7 @@ function M.edit_at_cursor()
   local session = require("fathom.pr").session
   local position = signs.cursor_position()
   if session and position.path then
-    for _, item in ipairs(signs.items_at(signs.session_items(session), position.path, position.side, position.line)) do
+    for _, item in ipairs(signs.items_under_cursor(session)) do
       local reply = item.drafts[#item.drafts]
       if reply then
         M.draft_open(reply, item.key, vim.api.nvim_get_current_win())

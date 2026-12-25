@@ -386,20 +386,22 @@ end
 ---edit (notes on a written file). Only a working-tree review moves this way.
 ---@param moves table<string, { line: integer, line_end: integer|nil }> by draft id
 ---@param target fathom.ReviewTarget|nil
+---Outdated drafts stay: only the user says which lines they are about now.
 ---@return integer moved
+---@return string|nil err
 function M.drafts_relocate(moves, target)
   target = target or M.target_current()
   if not target or target.commit ~= require("fathom.review_local").WORKTREE or next(moves) == nil then
     return 0
   end
-  local moved = review_change(target, function(review)
+  local moved, err = review_change(target, function(review)
     if review.commit ~= target.commit then
       return 0
     end
     local count = 0
     for id, lines in pairs(moves) do
       local draft = core_review.review_draft_find(review, id)
-      if draft and draft.anchor and draft.anchor.line then
+      if draft and draft.anchor and draft.anchor.line and not draft.outdated and draft.anchor.commit == review.commit then
         local anchor = vim.deepcopy(draft.anchor)
         anchor.line = lines.line
         anchor.line_end = (lines.line_end and lines.line_end > lines.line) and lines.line_end or nil
@@ -410,7 +412,7 @@ function M.drafts_relocate(moves, target)
     end
     return count
   end)
-  return moved or 0
+  return moved or 0, err
 end
 
 ---How many drafts the current review has.
@@ -418,6 +420,81 @@ end
 function M.count()
   local review = M.review_current()
   return review and #review.drafts or 0
+end
+
+-- Buffer lines and stored lines (line_map.lua) ----------------------------------------------
+
+---The lines of `buf` as an anchor on the review's commit, or why they are
+---not lines of it: a line that exists only in an edit cannot take a comment,
+---because the comment would be about another line there.
+---@param path string
+---@param side string|nil "old"/"new" or "LEFT"/"RIGHT"
+---@param first integer buffer line
+---@param last integer|nil
+---@param target fathom.ReviewTarget
+---@param buf integer|nil the buffer showing `path`; the current one when nil
+---@return table|nil anchor
+---@return string|nil message for the user
+function M.anchor_at_lines(path, side, first, last, target, buf)
+  local line_map = require("fathom.line_map")
+  buf = buf or vim.api.nvim_get_current_buf()
+  last = last or first
+  if last < first then
+    first, last = last, first
+  end
+  local root = line_map.root_current()
+  local place = root and line_map.place_of(buf, root, path, M.side_of(side), target.commit) or nil
+  local stored_first, stored_last = line_map.stored(buf, place, first, last)
+  if stored_first then
+    return M.anchor_of(path, side, stored_first, stored_last --[[@as integer]])
+  end
+  local lines = last > first and string.format("Lines %d-%d", first, last) or "Line " .. first
+  local config = require("fathom.config")
+  local file_key = config.keys(config.get().keymaps.add_file_comment)[1]
+  file_key = file_key and " (" .. file_key .. ")" or ""
+  if place.rev == line_map.WORKTREE then
+    if stored_last == "edited" then
+      return nil, lines .. " changed since the file was written: :w it, then comment"
+    end
+    return nil, "Could not read " .. path .. " to find the line in it"
+  end
+  local commit = place.rev:sub(1, 7)
+  if stored_last == "edited" then
+    return nil, string.format("%s: edited here, not in %s, the commit under review. Comment on a line of that commit, or on the file%s", lines, commit, file_key)
+  end
+  if stored_last == "missing" then
+    return nil, string.format("%s is not in %s, the commit under review, so its lines cannot take comments; the file can%s", path, commit, file_key)
+  end
+  return nil, string.format("Could not read %s at %s to find the line in it", path, commit)
+end
+
+---The review with its drafts on `path`'s `side` anchored on the lines of
+---the current buffer they are on now, for looking drafts up by buffer line.
+---Find a draft of it again by id before changing it.
+---@param review fathom.Review|nil
+---@param path string
+---@param side string|nil
+---@return fathom.Review|nil
+local function review_as_shown(review, path, side)
+  if not review then
+    return nil
+  end
+  local line_map = require("fathom.line_map")
+  local buf = vim.api.nvim_get_current_buf()
+  local root = line_map.root_current()
+  local side_wanted = M.side_of(side)
+  local drafts_shown = {}
+  for _, draft in ipairs(review.drafts) do
+    local anchor = draft.anchor
+    if root and anchor and anchor.path == path and anchor.line and (anchor.side or "RIGHT") == side_wanted then
+      local place = line_map.place_of(buf, root, path, side_wanted, anchor.commit)
+      local first, last = line_map.draft_shown(buf, place, draft)
+      anchor = vim.tbl_extend("force", {}, anchor, { line = first, line_end = last })
+      draft = vim.tbl_extend("force", {}, draft, { anchor = anchor })
+    end
+    table.insert(drafts_shown, draft)
+  end
+  return vim.tbl_extend("force", {}, review, { drafts = drafts_shown })
 end
 
 -- Comment entry at the cursor ---------------------------------------------------------
@@ -525,11 +602,16 @@ function M.add_at_cursor(type_initial)
   if not target then
     return
   end
-  if M.draft_at_line(review, path, side, line) then
+  if M.draft_at_line(review_as_shown(review, path, side), path, side, line) then
     notify(SAY.line_taken, vim.log.levels.WARN)
     return
   end
-  compose_new(type_initial, { path = path, line = line, side = side }, target, "comment")
+  local anchor, refusal = M.anchor_at_lines(path, side, line, line, target)
+  if not anchor then
+    notify(tostring(refusal), vim.log.levels.WARN)
+    return
+  end
+  compose_new(type_initial, anchor, target, "comment")
 end
 
 ---Comment on the whole file the cursor is in; with a file draft there
@@ -575,11 +657,16 @@ function M.add_for_range(type_initial, line_first, line_last)
   if not target then
     return
   end
-  if M.draft_overlapping(review, path, side, line_first, line_last) then
+  if M.draft_overlapping(review_as_shown(review, path, side), path, side, line_first, line_last) then
     notify(SAY.range_taken, vim.log.levels.WARN)
     return
   end
-  compose_new(type_initial, { path = path, line = line_first, line_end = line_last, side = side }, target, "comment")
+  local anchor, refusal = M.anchor_at_lines(path, side, line_first, line_last, target)
+  if not anchor then
+    notify(tostring(refusal), vim.log.levels.WARN)
+    return
+  end
+  compose_new(type_initial, anchor, target, "comment")
 end
 
 ---The draft the cursor is on, with its target; nil when there is none.
@@ -594,7 +681,12 @@ function M.draft_under_cursor()
   if not target then
     return nil
   end
-  return M.draft_at_cursor(M.review_load(target), path, side, line), target
+  local review = M.review_load(target)
+  local shown = M.draft_at_cursor(review_as_shown(review, path, side), path, side, line)
+  if not review or not shown then
+    return nil, target
+  end
+  return core_review.review_draft_find(review, shown.id), target
 end
 
 ---The draft at the cursor for an edit or delete, nil after saying why not.
@@ -653,7 +745,7 @@ local function draft_line_step(delta)
   end
   local side_wanted = M.side_of(side)
   local line_best = nil
-  for _, draft in ipairs(M.drafts_sorted(M.review_current())) do
+  for _, draft in ipairs(M.drafts_sorted(review_as_shown(M.review_current(), path, side))) do
     local anchor = draft.anchor
     local on_side = anchor.path == path and anchor.line and (anchor.side or "RIGHT") == side_wanted
     if on_side and (anchor.line - line) * delta > 0 then
@@ -679,6 +771,18 @@ function M.goto_prev()
   draft_line_step(-1)
 end
 
+---Put the cursor on a draft's line in the current window.
+---@param draft fathom.Draft
+function M.cursor_to_draft(draft)
+  local anchor = draft.anchor
+  if not anchor.line then
+    pcall(vim.api.nvim_win_set_cursor, 0, { 1, 0 })
+    return
+  end
+  local shown = review_as_shown({ drafts = { draft } }, anchor.path, anchor.side)
+  pcall(vim.api.nvim_win_set_cursor, 0, { shown.drafts[1].anchor.line, 0 })
+end
+
 ---Show a draft: through the review's file panel when one is open, else by
 ---editing its file; then the cursor goes to its line, in the pane of its side.
 ---@param draft fathom.Draft
@@ -698,7 +802,7 @@ function M.draft_show(draft)
     end
     vim.cmd.edit(vim.fn.fnameescape(root .. "/" .. anchor.path))
     vim.defer_fn(function()
-      pcall(vim.api.nvim_win_set_cursor, 0, { anchor.line or 1, 0 })
+      M.cursor_to_draft(draft)
     end, 100)
     return
   end
@@ -722,7 +826,7 @@ function M.draft_show(draft)
     if win and vim.api.nvim_win_is_valid(win) then
       vim.api.nvim_set_current_win(win)
     end
-    pcall(vim.api.nvim_win_set_cursor, 0, { anchor.line or 1, 0 })
+    M.cursor_to_draft(draft)
   end, 100)
 end
 

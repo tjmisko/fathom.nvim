@@ -2057,7 +2057,12 @@ function M.draft_move(range)
   if range then
     first, last = math.min(range[1], range[2]), math.max(range[1], range[2])
   end
-  local moved, move_err = drafts.draft_move(pending.id, drafts.anchor_of(file, side, first, last), drafts.target_of(session))
+  local anchor, refusal = drafts.anchor_at_lines(file, side, first, last, drafts.target_of(session))
+  if not anchor then
+    notify(tostring(refusal), vim.log.levels.WARN)
+    return
+  end
+  local moved, move_err = drafts.draft_move(pending.id, anchor, drafts.target_of(session))
   if not moved then
     if move_err and move_err:match("^no draft") then
       session.move_pending = nil

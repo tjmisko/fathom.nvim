@@ -19,21 +19,23 @@ case "$1 $2" in
 esac
 ]]
 
-local function write_pr()
+---@param head_oid string the PR head, which the threads' lines are of
+---@param threads table[]|nil review threads; the two on b.txt when nil
+local function write_pr(head_oid, threads)
   local pr = {
     id = "PR_7",
     url = "https://github.com/o/r/pull/7",
     createdAt = "2026-12-10T09:00:00Z",
     title = "Feature",
     body = "Changes a and b.",
-    headRefOid = "0000000000000000000000000000000000000007",
+    headRefOid = head_oid,
     baseRefOid = "0000000000000000000000000000000000000000",
     headRefName = "feature",
     baseRefName = "main",
     state = "OPEN",
     author = { login = "agent" },
     reviewThreads = {
-      nodes = {
+      nodes = threads or {
         {
           id = "PRRT_b",
           isResolved = false,
@@ -72,7 +74,6 @@ local function setup_repos()
   vim.fn.mkdir(T_DIR .. "/bin", "p")
   vim.fn.writefile(vim.split(GH, "\n"), T_DIR .. "/bin/gh")
   vim.fn.setfperm(T_DIR .. "/bin/gh", "rwxr-xr-x")
-  write_pr()
   origin = T_DIR .. "/origin.git"
   vim.fn.system({ "git", "init", "-q", "--bare", origin })
   local seed = T_DIR .. "/seed"
@@ -88,6 +89,7 @@ local function setup_repos()
   E.git(seed, "commit", "-q", "-am", "feature")
   E.git(seed, "push", "-q", origin, "main", "feature")
   E.git(origin, "update-ref", "refs/pull/7/head", "refs/heads/feature")
+  write_pr(vim.trim(E.git(seed, "rev-parse", "HEAD")))
   repo = T_DIR .. "/repo"
   vim.fn.system({ "git", "clone", "-q", origin, repo })
   E.git(repo, "worktree", "add", "-q", T_DIR .. "/agent", "-b", "feature", "origin/feature")
@@ -323,6 +325,161 @@ T["should edit your reply draft with r instead of adding a second one"] = functi
     return vim.tbl_map(function(d) return d.body end, review.drafts)
   end)()]])
   eq(bodies, { "first words, and more" })
+end
+
+---A thread as GitHub gives it.
+local function thread_node(fields)
+  return vim.tbl_extend("force", {
+    isResolved = false,
+    isOutdated = false,
+    diffSide = "RIGHT",
+    viewerCanReply = true,
+    comments = { nodes = { { id = "C_" .. fields.id, body = "Thread " .. fields.id, createdAt = "2026-12-10T10:00:00Z", author = { login = "octocat" }, state = "SUBMITTED" } } },
+  }, fields)
+end
+
+---Commit to the PR's branch on GitHub (the seed) and move the PR head there.
+local function head_push(change)
+  local seed = T_DIR .. "/seed"
+  change(seed)
+  E.git(seed, "add", "-A")
+  E.git(seed, "commit", "-q", "-m", "more")
+  E.git(seed, "push", "-q", origin, "feature")
+  E.git(origin, "update-ref", "refs/pull/7/head", "refs/heads/feature")
+  return vim.trim(E.git(seed, "rev-parse", "HEAD"))
+end
+
+local DRAFT_ANCHORS = "vim.tbl_map(function(draft) return draft.anchor end, " .. E.DRAFTS .. ")"
+local LAST_NOTE = [[_G.notes[#_G.notes] ]]
+
+local function commit_reviewed()
+  return child.lua_get([[require("fathom.pr").session.pr_oid]])
+end
+
+T["should store a comment on the commit's line when the file was edited and written in the review"] = function()
+  start()
+  open_review()
+  child.type_keys("gg", "Oinserted<Esc>", ":w<CR>", "2G", "\\va")
+  E.wait_for(E.IN_POPUP, "the compose float")
+  child.type_keys("about two", "<C-s>")
+  E.wait_for([[require("fathom.drafts").count() == 1]], "the draft")
+  E.wait_for(E.BACK_IN_DIFF, "the cursor back")
+  vim.uv.sleep(50)
+  eq(child.lua_get(DRAFT_ANCHORS), { { path = "a.txt", side = "RIGHT", line = 1, commit = commit_reviewed() } })
+  -- Shown and found on the line it is about.
+  signs_wait({ { 1, "●" } }, "the sign on 'two'")
+  child.type_keys("2G", "\\ve")
+  E.wait_for(E.IN_POPUP, "the draft to edit")
+  eq(child.api.nvim_buf_get_lines(0, 0, -1, false), { "about two" })
+  child.type_keys("<Esc>", "q", ":wqa<CR>")
+  E.wait_for(ON_FINISH, "the finish screen")
+  -- The code GitHub will show it on, not line 1 of the edited file.
+  expect_match(child.lua_get(E.FINISH_TEXT), "1  two", true)
+end
+
+T["should refuse a comment on a line that exists only in the edit, naming the commit and the way out"] = function()
+  start()
+  open_review()
+  child.type_keys("gg", "Oinserted<Esc>", ":w<CR>", "1G", "\\va")
+  expect_match(child.lua_get(LAST_NOTE), "Line 1: edited here, not in " .. commit_reviewed():sub(1, 7), true)
+  expect_match(child.lua_get(LAST_NOTE), "or on the file (<leader>vF)", true)
+  eq(child.lua_get([[vim.api.nvim_win_get_config(0).relative]]), "")
+  child.type_keys("V", "j", "\\va")
+  expect_match(child.lua_get(LAST_NOTE), "Lines 1-2: edited here", true)
+  eq(child.lua_get([[require("fathom.drafts").count()]]), 0)
+end
+
+T["should move a draft to the commit's line, and refuse one the commit does not have, with :Fathom move"] = function()
+  start()
+  open_review()
+  child.lua([[
+    local draft = require("fathom.drafts").draft_add({ path = "a.txt", line = 1, body = "on two" })
+    require("fathom.pr").session.move_pending = { id = draft.id }
+  ]])
+  child.type_keys("gg", "Oinserted<Esc>", ":w<CR>", "1G", "\\vm")
+  expect_match(child.lua_get(LAST_NOTE), "Line 1: edited here", true)
+  eq(child.lua_get(DRAFT_ANCHORS)[1].line, 1)
+  child.type_keys("4G", "\\vm")
+  eq(child.lua_get(DRAFT_ANCHORS)[1].line, 3)
+end
+
+T["should draw threads on the code they are about when the PR head moved past the review's commit"] = function()
+  local head = head_push(function(seed)
+    vim.fn.writefile({ "new 1", "new 2", "b1", "B2", "B3", "b4" }, seed .. "/b.txt")
+  end)
+  write_pr(head, { thread_node({ id = "T1", path = "b.txt", line = 4 }) })
+  start()
+  open_review()
+  child.type_keys("]n")
+  at("b.txt", 2)
+  signs_wait({ { 1, "◆" } }, "the thread on B2")
+  child.type_keys("\\vt")
+  E.wait_for(IN_THREAD, "the thread float")
+end
+
+T["should show a thread on the file when the commit its lines are of is not here"] = function()
+  write_pr(string.rep("7", 40), { thread_node({ id = "T1", path = "b.txt", line = 3 }) })
+  start()
+  open_review()
+  child.type_keys("]n")
+  at("b.txt", 1)
+  child.type_keys("\\vt")
+  E.wait_for(IN_THREAD, "the thread float")
+  expect_match(thread_title(), "◆ file", true)
+end
+
+T["should walk past, open and list a thread whose line is past the end of the file"] = function()
+  write_pr(vim.trim(E.git(T_DIR .. "/seed", "rev-parse", "HEAD")), {
+    thread_node({ id = "T1", path = "a.txt", isOutdated = true, originalLine = 40 }),
+    thread_node({ id = "T2", path = "b.txt", line = 2 }),
+  })
+  start()
+  open_review()
+  child.type_keys("gg", "]n")
+  at("a.txt", 3)
+  child.type_keys("\\vt")
+  thread_wait("Thread T1", "the thread float")
+  child.type_keys("q", "]n")
+  at("b.txt", 2)
+end
+
+T["should show an old-side thread of a renamed file on the old pane and reach it with ]n"] = function()
+  local head = head_push(function(seed)
+    E.git(seed, "checkout", "-q", "-B", "feature", "main")
+    E.git(seed, "mv", "b.txt", "c.txt")
+    vim.fn.writefile({ "b1", "b2", "B3", "b4" }, seed .. "/c.txt")
+    -- A new branch from main, so the push has to replace the old one.
+    E.git(origin, "update-ref", "-d", "refs/heads/feature")
+  end)
+  E.git(repo, "fetch", "-q", "origin", "+feature:refs/remotes/origin/feature")
+  E.git(T_DIR .. "/agent", "reset", "-q", "--hard", "origin/feature")
+  write_pr(head, { thread_node({ id = "T1", path = "c.txt", line = 3, diffSide = "LEFT" }) })
+  start()
+  child.cmd("Fathom 7")
+  E.wait_for(IN_REVIEW, "a review session", 15000)
+  E.wait_ready("c.txt")
+  E.wait_for(REFRESHED, "the pull to land")
+  child.type_keys("gg", "]n")
+  E.wait_for([[(function()
+    local win_old = require("fathom.diff_tab").windows(vim.api.nvim_get_current_tabpage())
+    return vim.api.nvim_get_current_win() == win_old and vim.fn.line(".") == 3
+  end)()]], "the old pane, line 3")
+  eq(child.lua_get(E.MARK_COUNT), 1)
+  child.type_keys("\\vt")
+  thread_wait("Thread T1", "the thread float")
+end
+
+T["should show a thread's code and lists line by line"] = function()
+  local node = thread_node({ id = "T1", path = "b.txt", line = 2 })
+  node.comments.nodes[1].body = "Try:\n```lua\nif x then\n  y()\nend\n```\n- one\n- two"
+  write_pr(vim.trim(E.git(T_DIR .. "/seed", "rev-parse", "HEAD")), { node })
+  start()
+  open_review()
+  child.type_keys("]n")
+  at("b.txt", 2)
+  child.type_keys("\\vt")
+  thread_wait("▎   y()", "the code's own line")
+  expect_match(child.lua_get(THREAD_TEXT), "• one\n%s*• two")
 end
 
 return T

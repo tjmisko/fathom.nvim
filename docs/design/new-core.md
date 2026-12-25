@@ -330,6 +330,15 @@ Review buffers are the real files and always editable: fixing a line while
 reading is part of reviewing (the work is mostly an agent's, so fixing it on
 the spot beats asking its author). There is no read-only mode.
 
+Because they are editable, the line the cursor is on is not always a line of
+the version drafts are anchored to (the review's commit, or the file on disk
+in a working-tree review). `line_map.lua` diffs the two, and adding, looking
+up, moving, navigating and drawing all go through it. A line that exists only
+in the buffer cannot take a line comment: fathom refuses and says why, rather
+than putting the comment on another line. GitHub's threads are drawn the same
+way, from the PR head their lines are of; when that commit is not here they
+show on the file.
+
 fathom never shadows a native key in a review buffer: no default is a
 Normal or Visual mode command in Vim's `:help index`, a prefix of one, or one
 of Neovim's default mappings (`]q`, `]b`, `]<Space>`, `gcc`, `grn`, ...); a
@@ -388,6 +397,7 @@ lua/fathom/
   github.lua       async gh api graphql: pull, submit, post comment/issue
   agent.lua        prompt-file detection and export
   drafts.lua       the review in progress: which review file, comment entry
+  line_map.lua     buffer lines to the lines of the stored version, and back
   review_local.lua local reviews: what is reviewed, pinning, carrying
   repo.lua         sync repository queries: root, paths, branches, commits
   diff_tab.lua     the codediff tab of a review: panes, panel, cursor position
