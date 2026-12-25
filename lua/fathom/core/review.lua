@@ -46,6 +46,7 @@ M.SIDES = { LEFT = true, RIGHT = true }
 ---@field branch string|nil for local reviews
 ---@field commit string pinned commit
 ---@field base string|nil
+---@field old_commit string|nil for local reviews: the commit `base` was when old-side lines were last placed
 ---@field head string|nil head branch
 ---@field body string
 ---@field decision "comment"|"changes"|"approve"
@@ -119,7 +120,7 @@ end
 
 ---New review pinned to `fields.commit`. A PR review needs `pr`; a local
 ---review needs `branch`.
----@param fields { repo: string, commit: string, pr?: integer, branch?: string, base?: string, head?: string }
+---@param fields { repo: string, commit: string, pr?: integer, branch?: string, base?: string, old_commit?: string, head?: string }
 ---@param now integer|nil
 ---@return fathom.Review|nil
 ---@return string|nil err
@@ -152,6 +153,7 @@ function M.review_new(fields, now)
     branch = kind == "local" and fields.branch or nil,
     commit = fields.commit,
     base = fields.base,
+    old_commit = fields.old_commit,
     head = fields.head,
     body = "",
     decision = "comment",
@@ -1198,6 +1200,7 @@ function M.review_draft_archive(review, draft, now)
     branch = review.branch,
     commit = review.commit,
     base = review.base,
+    old_commit = review.old_commit,
     head = review.head,
     body = "",
     decision = "comment",
@@ -1332,7 +1335,8 @@ function M.review_restore(archived_path, now)
           return nil, restore_err
         end
         -- Old-side lines count from the base, which may have moved since.
-        if archived.base ~= joined.base and draft.anchor and draft.anchor.side == "LEFT" then
+        local base_moved = archived.base ~= joined.base or archived.old_commit ~= joined.old_commit
+        if base_moved and draft.anchor and draft.anchor.side == "LEFT" then
           restored.outdated = true
         end
       end

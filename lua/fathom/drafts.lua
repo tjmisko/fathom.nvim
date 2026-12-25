@@ -23,6 +23,8 @@ end
 ---@field key string|nil for a local review: its branch, or its commit range
 ---@field commit string what a new review pins to; "WORKTREE" for the working tree
 ---@field base string|nil
+---@field old_commit string|nil for a local review: the commit `base` names
+---@field root string|nil for a local review: the checkout git runs in
 ---@field head string|nil
 
 -- Sessions and targets ---------------------------------------------------------
@@ -117,6 +119,7 @@ function M.review_load_or_new(target)
     branch = target.kind == "local" and target.key or nil,
     commit = target.commit,
     base = target.base,
+    old_commit = target.old_commit,
     head = target.head,
   })
 end
@@ -319,6 +322,7 @@ function M.draft_add(fields, target)
     end
   end
   return review_change(target, function(review)
+    require("fathom.review_local").old_side_follow(review, target)
     return core_review.review_draft_add(review, {
       type = fields.type,
       body = fields.body,
@@ -378,6 +382,7 @@ end
 function M.draft_move(id, anchor, target)
   target = target or M.target_current()
   return review_change(target, function(review)
+    require("fathom.review_local").old_side_follow(review, target)
     return core_review.review_draft_move(review, id, anchor)
   end)
 end

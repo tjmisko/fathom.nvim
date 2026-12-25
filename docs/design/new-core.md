@@ -321,7 +321,10 @@ finish screen; closing the tab another way pauses.
 - **Moving.** A local review reopened on another commit than it was pinned
   to (the branch moved, or it was reviewed once checked out and once not)
   carries its drafts there with the anchor-carrying code; `git diff A`
-  carries to the working tree, `git diff -R B` from it. What cannot be
+  carries to the working tree, `git diff -R B` from it. The old side moves
+  as well, when HEAD or the merge base does: the review records the commit it
+  was (`old_commit`), and old-side drafts are carried through the diff from it
+  on open, and before a draft is added or moved. What cannot be
   carried is outdated, as after `:Fathom forward`. Notes on an edited and
   written file follow their lines, in working-tree reviews only.
 - **Repository.** `<repo>` is owner/name from the upstream or origin remote;
