@@ -1,6 +1,8 @@
 -- Hunks per file in the explorer, split into added, changed and removed.
 local M = {}
 
+local anchor = require("fathom.core.anchor")
+
 ---Count the hunks in `git diff -U0` output by the file they belong to.
 ---@param lines string[]
 ---@return table<string, { added: integer, changed: integer, removed: integer }>
@@ -9,12 +11,10 @@ function M.parse(lines)
   for _, line in ipairs(lines) do
     if line:sub(1, 11) == "diff --git " then
       old_path, path, in_header = nil, nil, true
-    elseif in_header and line:sub(1, 6) == "--- a/" then
-      old_path = line:sub(7)
-    elseif in_header and line:sub(1, 6) == "+++ b/" then
-      path = line:sub(7)
-    elseif in_header and line == "+++ /dev/null" then
-      path = old_path
+    elseif in_header and line:sub(1, 4) == "--- " then
+      old_path = anchor.path_from_marker(line:sub(5))
+    elseif in_header and line:sub(1, 4) == "+++ " then
+      path = anchor.path_from_marker(line:sub(5)) or old_path
     elseif path and line:sub(1, 3) == "@@ " then
       in_header = false
       local old_len = line:match("^@@ %-%d+,(%d+)") or "1"
@@ -70,7 +70,9 @@ function M.for_file(explorer, file)
     if not args then
       return nil
     end
-    local cmd = { "git", "-C", data.git_root, "-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff" }
+    local cmd = { "git", "-C", data.git_root, "diff" }
+    vim.list_extend(cmd, anchor.DIFF_ARGS)
+    table.insert(cmd, "--unified=0")
     vim.list_extend(cmd, args)
     local out = vim.fn.systemlist(cmd)
     counts = vim.v.shell_error == 0 and M.parse(out) or {}

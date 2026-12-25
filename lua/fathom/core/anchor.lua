@@ -87,10 +87,11 @@ local function path_unquote(text)
   return table.concat(out)
 end
 
----Path from a "--- a/x" or "+++ b/x" line; nil for /dev/null.
+---Path from a "--- a/x" or "+++ b/x" line, given what follows the marker; nil
+---for /dev/null.
 ---@param text string
 ---@return string|nil
-local function path_from_marker(text)
+function M.path_from_marker(text)
   text = text:gsub("\t.*$", "")
   if text == "/dev/null" then
     return nil
@@ -107,7 +108,7 @@ end
 local function paths_from_diff_git(rest)
   local quoted_old, quoted_new = rest:match('^(".-[^\\]") (".*")$')
   if quoted_old then
-    return path_from_marker(quoted_old), path_from_marker(quoted_new)
+    return M.path_from_marker(quoted_old), M.path_from_marker(quoted_new)
   end
   local half = (#rest - 1) / 2
   if half == math.floor(half) then
@@ -194,9 +195,9 @@ function M.diff_parse(diff_text)
       end
     elseif file and not hunk then
       if line:match("^%-%-%- ") then
-        file.old_path = path_from_marker(line:sub(5))
+        file.old_path = M.path_from_marker(line:sub(5))
       elseif line:match("^%+%+%+ ") then
-        file.new_path = path_from_marker(line:sub(5))
+        file.new_path = M.path_from_marker(line:sub(5))
       elseif line:match("^new file mode") then
         file.old_path = nil
         file.status = "added"
