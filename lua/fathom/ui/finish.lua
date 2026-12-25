@@ -1839,7 +1839,7 @@ local function send(screen)
 end
 
 ---Where an issue links a draft whose commit is not on GitHub: the draft
----carried to the PR head (the local <remote>/pr/<n>), or whether its file is
+---carried to the PR head (the local refs/fathom/<remote>/pr/<n>), or whether its file is
 ---there. `callback(nil)` when the commit is on GitHub (the PR head has it),
 ---for old-side lines (they are on the base) and for replies. Local git only.
 ---@param worktree string
@@ -1920,7 +1920,7 @@ local function issue_create(screen)
   end
   draw(screen)
   local id = draft.id
-  local pr_ref = (session.repo.remote or "origin") .. "/pr/" .. session.number
+  local pr_ref = require("fathom.pr_branch").head_ref(session.repo.remote or "origin", session.number)
   M.issue_unpushed(session.worktree, pr_ref, draft, function(unpushed)
     local issue = M.issue_text(draft, {
       slug = session.repo.slug,
@@ -2242,7 +2242,7 @@ local function list_setup(screen)
 end
 
 ---Check, in the background, whether the review's commit has commits the PR
----head on GitHub (the local <remote>/pr/<n>) does not, and if so plan where
+---head on GitHub (the local refs/fathom/<remote>/pr/<n>) does not, and if so plan where
 ---each draft goes when submitted against the PR head. Local git only; the
 ---screen is drawn already and redraws when the answer lands. Never blocks.
 ---@param screen fathom.FinishScreen
@@ -2256,7 +2256,7 @@ local function unpushed_detect(screen)
     return
   end
   local root = session.worktree
-  local pr_ref = session.repo.remote .. "/pr/" .. session.number
+  local pr_ref = require("fathom.pr_branch").head_ref(session.repo.remote, session.number)
   git.git_run(root, { "rev-list", "--count", pr_ref .. ".." .. pinned }, nil, function(count_err, stdout)
     local count = tonumber(vim.trim(stdout or ""))
     if count_err or not count or count < 1 then

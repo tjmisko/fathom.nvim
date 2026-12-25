@@ -79,8 +79,10 @@ rename).
   `R` in the overview; `:Fathom pull` (`<leader>vp`), which says when the
   pull lands or why it failed.
 - **Picker:** opening it runs one fetch of every PR head
-  (`+refs/pull/*/head:refs/remotes/origin/pr/*`) and one list query, both in
-  the background.
+  (`+refs/pull/*/head:refs/fathom/origin/pr/*`) and one list query, both in
+  the background. PR heads are kept outside `refs/remotes`, where a
+  `git fetch --prune` would delete them and a branch of the remote could have
+  the same name.
 - **First open, no cache:** wait up to about 300ms for gh to name the base
   and head branches. If it has not answered, fetch only the PR head
   (`refs/pull/<n>/head`) and the remote's default branch, never every branch;
@@ -387,6 +389,7 @@ lua/fathom/
   git.lua          async git: fetch, worktrees, diffs, line mapping
   github.lua       async gh api graphql: pull, submit, post comment/issue
   agent.lua        prompt-file detection and export
+  pr_branch.lua    the refs and local branches of a PR
   drafts.lua       the review in progress: which review file, comment entry
   review_local.lua local reviews: what is reviewed, pinning, carrying
   repo.lua         sync repository queries: root, paths, branches, commits

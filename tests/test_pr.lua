@@ -44,15 +44,15 @@ T["fetch_refspecs"] = MiniTest.new_set()
 
 T["fetch_refspecs"]["should fetch the pr head, the base and a glob of the head branch when names are known"] = function()
   eq(pr.fetch_refspecs("origin", 18, { head = "feat/x", base = "main" }), {
-    "+refs/pull/18/head:refs/remotes/origin/pr/18",
+    "+refs/pull/18/head:refs/fathom/origin/pr/18",
     "+refs/heads/main:refs/remotes/origin/main",
     "+refs/heads/feat/x*:refs/remotes/origin/feat/x*",
   })
 end
 
 T["fetch_refspecs"]["should fetch only the pr head, never every branch, when names are not known"] = function()
-  eq(pr.fetch_refspecs("upstream", 3, nil), { "+refs/pull/3/head:refs/remotes/upstream/pr/3" })
-  eq(pr.fetch_refspecs("origin", 3, { head = "", base = "" }), { "+refs/pull/3/head:refs/remotes/origin/pr/3" })
+  eq(pr.fetch_refspecs("upstream", 3, nil), { "+refs/pull/3/head:refs/fathom/upstream/pr/3" })
+  eq(pr.fetch_refspecs("origin", 3, { head = "", base = "" }), { "+refs/pull/3/head:refs/fathom/origin/pr/3" })
   for _, refspec in ipairs(pr.fetch_refspecs("origin", 3, { head = "", base = "main" })) do
     eq(refspec:find("*", 1, true), nil)
   end
@@ -60,7 +60,7 @@ end
 
 T["fetch_refspecs"]["should skip the head branch when it is unknown or the base itself"] = function()
   eq(pr.fetch_refspecs("origin", 1, { head = "", base = "main" }), {
-    "+refs/pull/1/head:refs/remotes/origin/pr/1",
+    "+refs/pull/1/head:refs/fathom/origin/pr/1",
     "+refs/heads/main:refs/remotes/origin/main",
   })
   eq(#pr.fetch_refspecs("origin", 1, { head = "main", base = "main" }), 2)

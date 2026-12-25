@@ -418,7 +418,7 @@ end
 T["open fast"] = MiniTest.new_set()
 
 T["open fast"]["should draw the diff from the cache while gh hangs"] = function()
-  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/remotes/origin/pr/7")
+  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/fathom/origin/pr/7")
   gh_hang()
   start()
   cache_write()
@@ -472,7 +472,7 @@ T["open fast"]["should fetch only the pr head and the default branch, never ever
   start()
   child.lua([[require("fathom.config").get().pr.first_open_wait_ms = 50]])
   open_review()
-  eq(remote_ref_exists("pr/7"), true)
+  expect_match(vim.fn.system({ "git", "-C", repo, "rev-parse", "refs/fathom/origin/pr/7" }), "^%x+")
   eq(remote_ref_exists("unrelated"), false)
   eq(child.lua_get([[require("fathom.pr").session.base]]), "origin/main")
 end
@@ -507,7 +507,7 @@ T["open fast"]["should fill the title and the cache when the refresh lands"] = f
 end
 
 T["open fast"]["should replace a cached title with the refreshed one"] = function()
-  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/remotes/origin/pr/7")
+  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/fathom/origin/pr/7")
   start()
   cache_write({ title = "Old title" })
   open_review()
@@ -528,9 +528,9 @@ T["open fast"]["should fetch when the cache names refs that are not here"] = fun
   gh_hang()
   start()
   cache_write()
-  -- refs/remotes/origin/pr/7 was never fetched.
+  -- refs/fathom/origin/pr/7 was never fetched.
   open_review()
-  eq(vim.trim(E.git(repo, "rev-parse", "origin/pr/7")), vim.trim(E.git(origin, "rev-parse", "feature")))
+  eq(vim.trim(E.git(repo, "rev-parse", "refs/fathom/origin/pr/7")), vim.trim(E.git(origin, "rev-parse", "feature")))
 end
 
 T["open fast"]["should reopen the diff against the base the refresh names"] = function()
@@ -552,7 +552,7 @@ T["open fast"]["should reopen the diff against the base the refresh names"] = fu
 end
 
 T["open fast"]["should say so when the background fetch finds new commits"] = function()
-  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/remotes/origin/pr/7")
+  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/fathom/origin/pr/7")
   local seed = T_DIR .. "/seed"
   vim.fn.writefile({ "three", "x", "y" }, seed .. "/a.txt")
   E.git(seed, "commit", "-q", "-am", "more")
@@ -566,15 +566,15 @@ T["open fast"]["should say so when the background fetch finds new commits"] = fu
 end
 
 T["open fast"]["should pin the review to the worktree head and say so when the pr ref moved past it"] = function()
-  -- An earlier background fetch moved origin/pr/7 past the kept worktree.
+  -- An earlier background fetch moved the PR head past the kept worktree.
   local seed = T_DIR .. "/seed"
   vim.fn.writefile({ "three", "x", "y" }, seed .. "/a.txt")
   E.git(seed, "commit", "-q", "-am", "more")
   E.git(seed, "push", "-q", origin, "feature")
   E.git(origin, "update-ref", "refs/pull/7/head", "refs/heads/feature")
-  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/remotes/origin/pr/7")
+  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/fathom/origin/pr/7")
   local worktree_head = vim.trim(E.git(agent, "rev-parse", "HEAD"))
-  local moved_head = vim.trim(E.git(repo, "rev-parse", "origin/pr/7"))
+  local moved_head = vim.trim(E.git(repo, "rev-parse", "refs/fathom/origin/pr/7"))
   gh_hang()
   start()
   cache_write()
@@ -586,8 +586,8 @@ T["open fast"]["should pin the review to the worktree head and say so when the p
 end
 
 T["open fast"]["should not announce a moved head when the worktree has an unpushed commit and the pr is unchanged"] = function()
-  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/remotes/origin/pr/7")
-  local pr_head = vim.trim(E.git(repo, "rev-parse", "origin/pr/7"))
+  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/fathom/origin/pr/7")
+  local pr_head = vim.trim(E.git(repo, "rev-parse", "refs/fathom/origin/pr/7"))
   vim.fn.writefile({ "three", "local" }, agent .. "/a.txt")
   E.git(agent, "commit", "-q", "-am", "unpushed")
   local worktree_head = vim.trim(E.git(agent, "rev-parse", "HEAD"))
@@ -703,11 +703,11 @@ T["picker"]["should fetch every pr head in the background when it opens"] = func
   child.cmd("Fathom")
   E.wait_for([[_G.listed ~= nil]], "the pr list")
   local deadline = vim.uv.now() + 10000
-  while vim.fn.system({ "git", "-C", repo, "rev-parse", "--verify", "--quiet", "origin/pr/3" }) == "" and vim.uv.now() < deadline do
+  while vim.fn.system({ "git", "-C", repo, "rev-parse", "--verify", "--quiet", "refs/fathom/origin/pr/3" }) == "" and vim.uv.now() < deadline do
     vim.uv.sleep(50)
   end
-  eq(vim.trim(E.git(repo, "rev-parse", "origin/pr/3")), vim.trim(E.git(origin, "rev-parse", "main")))
-  eq(vim.trim(E.git(repo, "rev-parse", "origin/pr/7")), vim.trim(E.git(origin, "rev-parse", "feature")))
+  eq(vim.trim(E.git(repo, "rev-parse", "refs/fathom/origin/pr/3")), vim.trim(E.git(origin, "rev-parse", "main")))
+  eq(vim.trim(E.git(repo, "rev-parse", "refs/fathom/origin/pr/7")), vim.trim(E.git(origin, "rev-parse", "feature")))
 end
 
 T["picker"]["should list a paused review with edits first"] = function()
@@ -1901,7 +1901,7 @@ T["forward"]["should follow a head rewritten before the open without force when 
   E.wait_for(NO_SESSION, "the review to pause")
   -- The rewrite is fetched before the review opens again (the picker's fetch).
   local new = pr_push_rewritten()
-  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/remotes/origin/pr/7")
+  E.git(repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/fathom/origin/pr/7")
   -- GitHub names the new head now; only the cache still names the old one.
   write_pr("", nil, new)
   open_review()

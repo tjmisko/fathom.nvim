@@ -11,6 +11,7 @@ local config = require("fathom.config")
 local focus = require("fathom.focus")
 local git = require("fathom.git")
 local pr_base = require("fathom.pr_base")
+local pr_branch = require("fathom.pr_branch")
 local github = require("fathom.github")
 local cache = require("fathom.core.cache")
 
@@ -425,7 +426,7 @@ end
 ---@param names FathomPrNames|nil
 ---@return string[]
 function M.fetch_refspecs(remote, number, names)
-  local refspecs = { string.format("+refs/pull/%d/head:refs/remotes/%s/pr/%d", number, remote, number) }
+  local refspecs = { string.format("+refs/pull/%d/head:%s", number, pr_branch.head_ref(remote, number)) }
   if not names or names.base == "" then
     return refspecs
   end
@@ -434,6 +435,25 @@ function M.fetch_refspecs(remote, number, names)
     table.insert(refspecs, string.format("+refs/heads/%s*:refs/remotes/%s/%s*", names.head, remote, names.head))
   end
   return refspecs
+end
+
+---The PR head fetched last; nil when there is none here. One an earlier
+---fathom kept under refs/remotes is moved to where it is kept now. In a
+---coroutine.
+---@param repo FathomPrRepo
+---@param number integer
+---@return string|nil
+local function local_head_oid(repo, number)
+  local ref = pr_branch.head_ref(repo.remote, number)
+  local _, oid = await(git.rev_parse, repo.root, ref)
+  if oid then
+    return oid
+  end
+  local _, oid_old = await(git.rev_parse, repo.root, pr_branch.head_ref_old(repo.remote, number))
+  if not oid_old or await(git.git_run, repo.root, { "update-ref", ref, oid_old }, nil) then
+    return nil
+  end
+  return oid_old
 end
 
 ---The local PR head commit when both refs the diff needs exist; nil when
@@ -450,8 +470,7 @@ local function local_pr_oid(repo, number, names)
   if not base_oid then
     return nil
   end
-  local _, pr_oid = await(git.rev_parse, repo.root, repo.remote .. "/pr/" .. number)
-  return pr_oid
+  return local_head_oid(repo, number)
 end
 
 ---The remote's default branch without fetching any branch: the local
@@ -484,13 +503,13 @@ end
 ---@return FathomPrNames
 local function names_guess(repo, number, base)
   local remote = repo.remote
-  local _, pr_oid = await(git.rev_parse, repo.root, remote .. "/pr/" .. number)
+  local pr_oid = local_head_oid(repo, number)
   if not pr_oid then
     return { head = "", base = base }
   end
   local _, branches = await(git.refs_pointing_at, repo.root, "refs/remotes/" .. remote .. "/", pr_oid)
   for _, branch in ipairs(branches or {}) do
-    if branch ~= base and branch ~= "HEAD" and not branch:match("^pr/") then
+    if branch ~= base and branch ~= "HEAD" and not branch:match("^pr/%d+$") then
       return { head = branch, base = base }
     end
   end
@@ -577,7 +596,7 @@ local function worktree_ensure(repo, number, names)
     end
   end
   progress.set("Review #" .. number .. ": creating a worktree…")
-  local start = repo.remote .. "/pr/" .. number
+  local start = pr_branch.head_ref(repo.remote, number)
   local upstream = nil
   if names.head ~= "" then
     local _, upstream_oid = await(git.rev_parse, repo.root, repo.remote .. "/" .. names.head)
@@ -740,7 +759,7 @@ local function pick(repo)
   -- local refs. Fetches into one repository queue, so an open's own fetch
   -- runs after this one.
   git.fetch(repo.root, repo.remote, {
-    string.format("+refs/pull/*/head:refs/remotes/%s/pr/*", repo.remote),
+    "+refs/pull/*/head:" .. pr_branch.head_ref(repo.remote, "*"),
   }, { timeout = M.FETCH_TIMEOUT_MS }, function() end)
   local root = M.state_root(repo.url)
   local cache = root .. "/prs.json"
@@ -1347,7 +1366,7 @@ local function open_pr(repo, number, opts)
     end
     pr_oid = local_pr_oid(repo, number, names)
     if not pr_oid then
-      fail(string.format("No %s/pr/%d and %s/%s after fetching", remote, number, remote, names.base))
+      fail(string.format("Could not find the head of #%d and %s/%s after fetching", number, remote, names.base))
     end
   else
     fetch = M._fetch_behind_start(repo, number, names)
@@ -1379,7 +1398,7 @@ local function open_pr(repo, number, opts)
   if has_work(counts) then
     notify("Resuming #" .. number .. ": " .. M.describe(counts))
   end
-  local ahead_behind = must({ "git", "-C", worktree, "rev-list", "--left-right", "--count", remote .. "/pr/" .. number .. "...HEAD" })
+  local ahead_behind = must({ "git", "-C", worktree, "rev-list", "--left-right", "--count", pr_branch.head_ref(remote, number) .. "...HEAD" })
   local behind, ahead = ahead_behind:match("(%d+)%s+(%d+)")
   if behind ~= "0" or ahead ~= "0" then
     notify(string.format("%s in %s is %s ahead, %s behind the PR head", head, worktree, ahead, behind), vim.log.levels.WARN)
@@ -1496,7 +1515,7 @@ function M._fetch_behind_start(repo, number, names)
       land()
       return
     end
-    git.rev_parse(repo.root, repo.remote .. "/pr/" .. number, function(_, oid)
+    git.rev_parse(repo.root, pr_branch.head_ref(repo.remote, number), function(_, oid)
       fetch.oid = oid
       land()
     end)
@@ -1744,7 +1763,7 @@ function M.prefetch(arg, callback)
     end
     names = names or names_guess(repo, spec.number, base)
     if not local_pr_oid(repo, spec.number, names) then
-      fail(string.format("No %s/pr/%d and %s/%s after fetching", repo.remote, spec.number, repo.remote, names.base))
+      fail(string.format("Could not find the head of #%d and %s/%s after fetching", spec.number, repo.remote, names.base))
     end
     local worktree, branch = worktree_ensure(repo, spec.number, names)
     progress.stop()
@@ -1917,9 +1936,9 @@ function M.forward(arg)
   spawn(function()
     local repo, worktree, number = session.repo, session.worktree, session.number
     local pinned = session.pr_oid
-    local _, new = await(git.rev_parse, repo.root, repo.remote .. "/pr/" .. number)
+    local _, new = await(git.rev_parse, repo.root, pr_branch.head_ref(repo.remote, number))
     if not new then
-      fail(string.format("No %s/pr/%d to move to", repo.remote, number))
+      fail(string.format("The head of #%d was never fetched; :Fathom pull, then try again", number))
     end
     if new == pinned then
       done()
