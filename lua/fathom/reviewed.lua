@@ -248,10 +248,11 @@ local function mark_keys(explorer)
   return key_by_file
 end
 
+---The old blob and the path of a mark key.
 ---@param key string
----@return string|nil path
-local function key_path(key)
-  return key:match("^%S+ %S+ (.*)$")
+---@return string
+local function key_old_side(key)
+  return (key:gsub("^(%S+) %S+ ", "%1 "))
 end
 
 ---Whether `file` of the panel is marked reviewed as it is now.
@@ -268,18 +269,18 @@ function M.file_is_reviewed(explorer, file)
 end
 
 ---Write the marks, first dropping those of files in this review whose
----content changed since: they can never match again.
+---content changed since. A mark made against another old side (the PR compared
+---from another commit) stays: it matches when that comparison is shown again.
 ---@param explorer table the file panel
 ---@param marks table<string, number>
 local function marks_save(explorer, marks)
-  local key_current, path_in_review = {}, {}
+  local key_current, old_side_in_review = {}, {}
   for _, key in pairs(mark_keys(explorer)) do
     key_current[key] = true
-    path_in_review[key_path(key)] = true
+    old_side_in_review[key_old_side(key)] = true
   end
   for key in pairs(marks) do
-    local path = key_path(key)
-    if path and path_in_review[path] and not key_current[key] then
+    if old_side_in_review[key_old_side(key)] and not key_current[key] then
       marks[key] = nil
     end
   end

@@ -295,4 +295,30 @@ T["marks on disk"]["should refuse to mark a file when it cannot be read"] = func
   eq({ is_reviewed(explorer, "a.lua"), is_reviewed(explorer, "b.lua") }, { false, true })
 end
 
+T["marks on disk"]["should keep the marks of another comparison and drop those of changed content when marking"] = function()
+  file_write("a.lua", { "one" })
+  file_write("b.lua", { "one" })
+  git("add", ".")
+  git("commit", "-q", "-m", "one")
+  file_write("a.lua", { "two" })
+  file_write("b.lua", { "two" })
+  git("commit", "-q", "-am", "two")
+  file_write("a.lua", { "three" })
+  file_write("b.lua", { "three" })
+  local names = { "a.lua", "b.lua" }
+  local since_first, since_second = panel("HEAD^", names), panel("HEAD", names)
+  mark(since_first, "a.lua")
+  mark(since_second, "b.lua")
+  mark(since_second, "a.lua")
+  eq({ is_reviewed(since_first, "a.lua"), is_reviewed(since_second, "a.lua") }, { true, true })
+  eq(reviewed.count(), 3)
+  file_write("a.lua", { "changed again" })
+  mark(since_second, "a.lua")
+  eq(is_reviewed(since_first, "a.lua"), false)
+  -- The old mark against HEAD went; the one against HEAD^ goes when seen there.
+  eq(reviewed.count(), 3)
+  mark(since_first, "b.lua")
+  eq(reviewed.count(), 3)
+end
+
 return T
