@@ -147,11 +147,37 @@ M.defaults = {
 ---@type FathomConfig
 M.config = nil
 
+---The user's options without the ones that are not what fathom reads: each
+---top-level option is a table. `keymaps = false` would otherwise break every
+---review half way in.
+---@param options_user any
+---@return table
+local function options_checked(options_user)
+  local function warn(message)
+    vim.notify(message .. "; using the default", vim.log.levels.WARN, { title = "fathom.nvim" })
+  end
+  if type(options_user) ~= "table" then
+    warn("setup() takes a table of options, not " .. type(options_user))
+    return {}
+  end
+  local options = {}
+  for name, value in pairs(options_user) do
+    local expected = type(M.defaults[name])
+    if expected ~= "nil" and type(value) ~= expected then
+      warn(string.format("The option %s must be a %s, not %s", name, expected, vim.inspect(value)))
+    else
+      options[name] = value
+    end
+  end
+  return options
+end
+
 ---Merge `options_user` over the defaults. Tables merge key by key, except
----comment_order, a list, which replaces the default whole.
+---comment_order, a list, which replaces the default whole. An option of the
+---wrong type is reported and left at its default.
 ---@param options_user FathomConfig|nil
 function M.setup(options_user)
-  options_user = options_user or {}
+  options_user = options_checked(options_user == nil and {} or options_user)
   -- The defaults are copied first: tbl_deep_extend shares a nested table
   -- found on one side only, and editing the options would edit the defaults.
   local options = vim.tbl_deep_extend("force", vim.deepcopy(M.defaults), options_user)

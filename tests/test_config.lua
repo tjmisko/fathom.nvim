@@ -75,4 +75,26 @@ T["should keep a user's export header whole when one is given"] = function()
   eq(config.get().export.clipboard, true)
 end
 
+T["should warn and keep the default when a top-level option has the wrong type"] = function()
+  local notes = {}
+  local notify = vim.notify
+  vim.notify = function(message)
+    table.insert(notes, message)
+  end
+  config.setup({ keymaps = false, comment_order = "note", ui = { virtual_text = true } })
+  local options = config.get()
+  config.setup(false)
+  vim.notify = notify
+  table.sort(notes)
+  eq(options.keymaps, config.defaults.keymaps)
+  eq(options.comment_order, config.defaults.comment_order)
+  eq(options.ui.virtual_text, true)
+  eq(notes, {
+    "The option comment_order must be a table, not \"note\"; using the default",
+    "The option keymaps must be a table, not false; using the default",
+    "setup() takes a table of options, not boolean; using the default",
+  })
+  eq(config.get().keymaps, config.defaults.keymaps)
+end
+
 return T
