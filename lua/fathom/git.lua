@@ -256,6 +256,59 @@ function M.diff_text(root, from, to, opts, callback)
   end)
 end
 
+---@param root string
+---@param path string relative to root
+---@return string|nil what is in the way of a file at `path`: something there already, or a parent that is no directory
+local function path_blocked(root, path)
+  if vim.uv.fs_lstat(root .. "/" .. path) then
+    return path
+  end
+  for parent in vim.fs.parents(path) do
+    local stat = parent ~= "." and vim.uv.fs_stat(root .. "/" .. parent) or nil
+    if stat then
+      return stat.type ~= "directory" and parent or nil
+    end
+  end
+  return nil
+end
+
+---The files git does not track, ignored ones too, that moving a clean
+---checkout from one commit to another would write over. git itself replaces
+---ignored files without a word.
+---@param root string the top of the checkout
+---@param from string
+---@param to string
+---@param callback fun(err: string|nil, paths: string[]|nil)
+function M.untracked_in_the_way(root, from, to, callback)
+  local args = { "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", from, to, "--" }
+  M.git_run(root, args, nil, function(err, stdout)
+    if err then
+      callback(err)
+      return
+    end
+    local blocked = {}
+    for _, path in ipairs(vim.split(stdout, "\0", { plain = true, trimempty = true })) do
+      local what = path_blocked(root, path)
+      if what and not vim.tbl_contains(blocked, what) then
+        table.insert(blocked, what)
+      end
+    end
+    if #blocked == 0 then
+      callback(nil, {})
+      return
+    end
+    -- A tracked file may be there too: one the move takes away.
+    local list = { "--literal-pathspecs", "ls-files", "--others", "-z", "--" }
+    M.git_run(root, vim.list_extend(list, blocked), nil, function(list_err, others)
+      if list_err then
+        callback(list_err)
+        return
+      end
+      callback(nil, vim.split(others, "\0", { plain = true, trimempty = true }))
+    end)
+  end)
+end
+
 ---Short names of the refs under `prefix` that point at `oid`, sorted.
 ---@param root string
 ---@param prefix string e.g. "refs/remotes/origin/"

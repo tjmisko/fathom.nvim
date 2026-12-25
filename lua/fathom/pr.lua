@@ -59,7 +59,7 @@ end
 ---@field worktree_commits_own boolean|nil the review's commit has commits no PR head fathom saw has; only then does following a rewritten head need force
 ---@field head_oid_fetching string|nil a head GitHub named that a background fetch is getting
 ---@field forward_running boolean|nil :Fathom forward is moving the review
----@field move_pending { id: string }|nil the draft m on the finish screen picked; :Fathom move puts it on the cursor line
+---@field move_pending { id: string }|nil the draft <leader>m on the finish screen picked; :Fathom move puts it on the cursor line
 ---@field refresh_running boolean|nil a pull from GitHub is running (the open's, R in the overview, or :Fathom pull)
 ---@field pull_report boolean|nil :Fathom pull is waiting to say how the running pull ends
 ---@field refreshed_at integer|nil when a pull last landed in this session
@@ -2098,13 +2098,40 @@ end
 
 -- Moving the review forward ------------------------------------------------------
 
+---Files under `dir` with changes that are only in a buffer.
+---@param dir string
+---@return string[] names, as shown to the user
+local function files_unsaved(dir)
+  local root = (vim.uv.fs_realpath(dir) or dir) .. "/"
+  local names = {}
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    local name = vim.bo[buf].modified and vim.bo[buf].buftype == "" and vim.api.nvim_buf_get_name(buf) or ""
+    local parent = name ~= "" and vim.fs.dirname(name) or ""
+    if name ~= "" and ((vim.uv.fs_realpath(parent) or parent) .. "/"):sub(1, #root) == root then
+      table.insert(names, vim.fn.fnamemodify(name, ":~:."))
+    end
+  end
+  return names
+end
+
+---End a :Fathom forward that would leave a buffer's changes on top of a file
+---from another commit.
+---@param worktree string
+local function forward_unsaved_check(worktree)
+  local unsaved = files_unsaved(worktree)
+  if #unsaved > 0 then
+    fail("Unsaved changes in " .. table.concat(unsaved, ", ") .. "; write and commit them, or undo them, before moving the review")
+  end
+end
+
 ---Move the review to the PR's new head (:Fathom forward): carry every draft
 ---from the review's commit to the new head with `git diff pinned new` (and
 ---old-side lines with the diff between the two merge bases with the base,
 ---when the base moved), mark the rest outdated with their old anchors, move
 ---the worktree to the new head, and reopen the diff there. Local only.
----Refused while the worktree has uncommitted changes, is not on the
----review's commit, or a submit is recorded. A head that does not contain the
+---Refused while the worktree has unsaved or uncommitted changes, is not on
+---the review's branch and commit, has an untracked file where the new head
+---has one, or a submit is recorded. A head that does not contain the
 ---review's commit (rewritten) is followed with `git reset --keep`; that
 ---needs `force` only when the worktree has commits of its own
 ---(session.worktree_commits_own), which the reset takes off the branch.
@@ -2143,6 +2170,16 @@ function M.forward(arg)
     if head_err or worktree_head ~= pinned then
       fail(string.format("%s is not at %s, the commit this review is on; move it back first", worktree, pinned:sub(1, 7)))
     end
+    local _, branch = await(git.git_run, worktree, { "symbolic-ref", "--quiet", "--short", "HEAD" }, nil)
+    branch = vim.trim(branch or "")
+    if branch ~= session.head then
+      fail(string.format(
+        "%s has %s checked out, not %s, the branch this review is on; switch back first",
+        worktree,
+        branch ~= "" and branch or "no branch",
+        session.head
+      ))
+    end
     -- Moving the review moves this branch, so it has to be the PR's.
     local facts = { names = session.names, heads = session.heads, base_ref = session.base, base_whole = session.base_pr }
     if not branch_belongs(repo, number, session.head, pinned, facts) then
@@ -2153,6 +2190,7 @@ function M.forward(arg)
         number
       ))
     end
+    forward_unsaved_check(worktree)
     if edit_count_async(worktree) > 0 then
       fail(string.format(
         "%s has uncommitted changes; moving the review would carry them onto %s, a commit they were not made on. Commit or stash them first",
@@ -2170,7 +2208,7 @@ function M.forward(arg)
       fail("A submit to GitHub was interrupted; resume it on the finish screen before moving the review")
     end
     if submission and submission.state == "done" then
-      fail("This review was submitted to GitHub; x on the finish screen archives it")
+      fail("This review was submitted to GitHub; <leader>x on the finish screen archives it")
     end
     local not_ancestor = await(git.git_run, worktree, { "merge-base", "--is-ancestor", pinned, new }, nil)
     -- A rewritten head is safe to follow (reset --keep) when the worktree has
@@ -2219,10 +2257,23 @@ function M.forward(arg)
       fail("Could not move the drafts: " .. tostring(carry_err))
     end
 
+    local blocked_err, blocked = await(git.untracked_in_the_way, worktree, pinned, new)
+    if blocked_err or #blocked > 0 then
+      fail(blocked_err or string.format(
+        "%s of #%d would replace %s in %s, which git does not track; move %s away first",
+        new:sub(1, 7),
+        number,
+        table.concat(vim.list_slice(blocked, 1, 5), ", ") .. (#blocked > 5 and string.format(" and %d more", #blocked - 5) or ""),
+        worktree,
+        #blocked == 1 and "it" or "them"
+      ))
+    end
+    -- Again: you may have typed while git answered.
+    forward_unsaved_check(worktree)
     if not_ancestor then
       must({ "git", "-C", worktree, "reset", "--keep", "--quiet", new })
     else
-      must({ "git", "-C", worktree, "merge", "--ff-only", "--quiet", new })
+      must({ "git", "-C", worktree, "merge", "--ff-only", "--no-overwrite-ignore", "--quiet", new })
     end
     if saved then
       review.base = base_new or review.base
@@ -2255,7 +2306,7 @@ function M.forward(arg)
   end)
 end
 
----Put the draft picked with m on the finish screen on the cursor line, or
+---Put the draft picked with <leader>m on the finish screen on the cursor line, or
 ---on `range` (:'<,'>Fathom move). This is how an outdated draft is fixed.
 ---In a PR review or a local one.
 ---@param range { [1]: integer, [2]: integer }|nil first and last line
@@ -2268,7 +2319,7 @@ function M.draft_move(range)
   end
   local pending = session.move_pending
   if not pending then
-    notify("Nothing to move: press m on a draft on the finish screen first", vim.log.levels.WARN)
+    notify("Nothing to move: press <leader>m on a draft on the finish screen first", vim.log.levels.WARN)
     return
   end
   local diff_tab = require("fathom.diff_tab")

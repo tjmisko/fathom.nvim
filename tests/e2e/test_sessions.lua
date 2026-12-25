@@ -384,4 +384,66 @@ T["whose branch"]["should refuse forward force when nothing ties the branch to t
   eq(oid(repo, "feature"), mine)
 end
 
+T["forward"] = MiniTest.new_set()
+
+---Give PR 7 a second commit with `files` in it, and have the open review see it.
+local function pr_advance(files)
+  E.git(seed, "checkout", "-q", "--detach", oid(origin, "feature"))
+  E.files_write(seed, files)
+  E.git(seed, "add", "-A", "-f")
+  E.git(seed, "commit", "-q", "-m", "second")
+  E.git(seed, "push", "-q", origin, "HEAD:refs/heads/feature", "HEAD:refs/pull/7/head")
+  pr_write(7)
+  child.cmd("Fathom pull")
+  wait_note("#7 moved 1 commit ahead")
+  return oid(seed, "HEAD")
+end
+
+T["forward"]["should refuse to move when a file of the worktree has unsaved changes"] = function()
+  start()
+  open_review()
+  local before = oid(agent, "HEAD")
+  pr_advance({ ["a.txt"] = { "TWO", "inserted", "x", "y" } })
+  child.type_keys("Gomy unsaved line<Esc>")
+  child.cmd("Fathom forward")
+  wait_note("Unsaved changes in a.txt")
+  eq(oid(agent, "HEAD"), before)
+  eq(shown(), { "two", "x", "y", "my unsaved line" })
+end
+
+T["forward"]["should move although a file outside the worktree has unsaved changes"] = function()
+  start()
+  child.cmd("edit " .. repo .. "/a.txt")
+  child.api.nvim_buf_set_lines(0, 0, 1, false, { "half done" })
+  open_review()
+  local new = pr_advance({ ["a.txt"] = { "TWO", "inserted", "x", "y" } })
+  child.cmd("Fathom forward")
+  wait_note("Moved #7 to")
+  eq(oid(agent, "HEAD"), new)
+end
+
+T["forward"]["should refuse to move another branch checked out at the review's commit"] = function()
+  start()
+  open_review()
+  local before = oid(agent, "HEAD")
+  pr_advance({ ["a.txt"] = { "TWO", "x", "y" } })
+  E.git(agent, "switch", "-q", "-c", "my-experiment")
+  child.cmd("Fathom forward")
+  wait_note("has my-experiment checked out, not feature, the branch this review is on")
+  eq({ oid(repo, "my-experiment"), oid(repo, "feature") }, { before, before })
+end
+
+T["forward"]["should refuse to replace an ignored file with one of the new head"] = function()
+  vim.fn.writefile({ ".secret", "build" }, vim.trim(E.git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")) .. "/info/exclude")
+  E.files_write(agent, { [".secret"] = { "mine" }, ["build/out.txt"] = { "made" } })
+  start()
+  open_review()
+  local before = oid(agent, "HEAD")
+  pr_advance({ [".secret"] = { "example" }, ["a.txt"] = { "TWO", "x", "y" } })
+  child.cmd("Fathom forward")
+  wait_note("would replace .secret in")
+  eq(vim.fn.readfile(agent .. "/.secret"), { "mine" })
+  eq(oid(agent, "HEAD"), before)
+end
+
 return T

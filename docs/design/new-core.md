@@ -135,8 +135,9 @@ commit you read.
   reopens there.
 - It is refused while the worktree has uncommitted changes (moving would
   carry them onto a commit they were not made on; the message says so and
-  asks to commit or stash them), is not on the review's commit, or a submit
-  is recorded.
+  asks to commit or stash them) or unsaved buffers, is not on the review's
+  branch and commit, has an ignored file the new head would replace, or a
+  submit is recorded.
 - A head that no longer contains the review's commit (force-pushed) is
   announced as rewritten. When the worktree has no commits of its own (its
   HEAD is a PR head the review saw), plain `:Fathom forward` follows it with

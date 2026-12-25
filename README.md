@@ -96,7 +96,7 @@ Signs in the sign column mark your drafts and GitHub's review threads, one color
 
 A pull that sees a new head says so ("#18 moved 2 commits ahead") and names the key that follows it. Following is local: each draft travels through `git diff old..new` to its new line, and a draft whose lines changed becomes *outdated*. If you do not follow, the review is still sent against the commit you read.
 
-- `<leader>vf` (`:Fathom forward`) follows. The worktree fast-forwards and the diff reopens at the new head. It refuses while the worktree has uncommitted changes, sits on another commit than the review's, or has a submit recorded.
+- `<leader>vf` (`:Fathom forward`) follows. The worktree fast-forwards and the diff reopens at the new head. It refuses while the worktree has unsaved or uncommitted changes, is on another branch or commit than the review's, has a file git ignores or does not track where the new head has one, or while a submit is recorded.
 - A force-pushed head is announced as rewritten. If the worktree has no commits of its own, plain `:Fathom forward` follows it with `git reset --keep`; if it has, `:Fathom forward force` is needed, and those commits leave its branch. Either way the branch must be known to be the pull request's; fathom does not move any other.
 - Outdated drafts are flagged on the finish screen and hold back GitHub until dealt with: `<leader>m` picks one and `<leader>vm` (`:Fathom move`, `:'<,'>Fathom move`) drops it on the cursor's lines, `<leader>b` moves it into the review body, `dd` on its heading deletes it.
 

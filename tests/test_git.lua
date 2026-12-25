@@ -604,4 +604,50 @@ T["real git"]["should fetch a pr ref and create its worktree in a real repositor
   vim.fn.delete(dir, "rf")
 end
 
+T["untracked_in_the_way"] = MiniTest.new_set()
+
+T["untracked_in_the_way"]["should name ignored files the move would replace, and no tracked ones"] = function()
+  local root = vim.fn.tempname()
+  vim.fn.mkdir(root .. "/dir", "p")
+  local function write(path, text)
+    vim.fn.mkdir(vim.fs.dirname(root .. "/" .. path), "p")
+    vim.fn.writefile({ text }, root .. "/" .. path)
+  end
+  H.git(root, "init", "-q", "--initial-branch=main")
+  write("swap", "a tracked file, a directory after the move")
+  write("dir/tracked", "a tracked directory, a file after it")
+  vim.fn.writefile({ "ignored", "conf", "out", "[[]odd]*" }, root .. "/.gitignore")
+  H.git(root, "add", "-A")
+  H.git(root, "commit", "-q", "-m", "one")
+  H.git(root, "rm", "-q", "-r", "swap", "dir")
+  write("swap/inside", "x")
+  write("dir", "x")
+  write("ignored", "theirs")
+  write("conf/inside", "theirs")
+  write("out", "theirs")
+  write("[odd] name", "theirs")
+  write("new", "theirs")
+  H.git(root, "add", "-A", "-f")
+  H.git(root, "commit", "-q", "-m", "two")
+  H.git(root, "checkout", "-q", "--detach", "HEAD~1")
+  local function in_the_way()
+    local answer
+    git.untracked_in_the_way(root, "HEAD", "main", function(err, paths)
+      answer = { err = err, paths = paths }
+    end)
+    vim.wait(5000, function()
+      return answer ~= nil
+    end, 5)
+    table.sort(answer.paths or {})
+    return answer
+  end
+  eq(in_the_way(), { paths = {} })
+  write("ignored", "mine")
+  write("conf", "mine: a file where the move wants a directory")
+  write("out/deep", "mine: a directory where the move wants a file")
+  write("[odd] name", "mine")
+  eq(in_the_way(), { paths = { "[odd] name", "conf", "ignored", "out/deep" } })
+  vim.fn.delete(root, "rf")
+end
+
 return T

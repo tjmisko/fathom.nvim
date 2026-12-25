@@ -145,9 +145,10 @@ the review. Not following sends against the commit you read.
 :Fathom forward             Follow the pull request to its new head
                             (`<leader>vf`). The worktree fast-forwards and
                             the diff reopens there. Refused while the
-                            worktree has uncommitted changes, is on another
-                            commit than the review's, or has a submit
-                            recorded. A force-pushed head is followed with
+                            worktree has unsaved or uncommitted changes, is
+                            on another branch or commit than the review's,
+                            has an ignored or untracked file where the new
+                            head has one, or while a submit is recorded. A force-pushed head is followed with
                             `git reset --keep` when the worktree has no
                             commits of its own.
 

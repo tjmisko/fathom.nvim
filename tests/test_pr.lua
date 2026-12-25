@@ -534,7 +534,7 @@ T["forward"]["should refuse outside a review and with an unknown option"] = func
     "Not in a pull request review",
     "Not in a review",
     "Unknown forward option: sideways (try :Fathom forward force)",
-    "Nothing to move: press m on a draft on the finish screen first",
+    "Nothing to move: press <leader>m on a draft on the finish screen first",
   })
 end
 
