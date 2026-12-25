@@ -59,6 +59,10 @@ Cache        one per PR, replaced whole on each pull
 
 ### Storage
 
+`<repo>` is `owner/name` percent-encoded. For a PR on a server other than
+github.com it is `host:owner/name`, and every gh request names that host; an
+ssh alias is looked up with `ssh -G`.
+
 JSON, a `version` field in every file, written atomically (temp file, then
 rename).
 

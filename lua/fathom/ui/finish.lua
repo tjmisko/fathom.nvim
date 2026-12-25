@@ -2072,10 +2072,11 @@ local function issue_create(screen)
   local id = draft.id
   local pr_ref = (session.repo.remote or "origin") .. "/pr/" .. session.number
   M.issue_unpushed(session.worktree, pr_ref, draft, function(unpushed)
+    local host = github.slug_host(session.repo.slug)
     local issue = M.issue_text(draft, {
-      slug = session.repo.slug,
+      slug = session.repo.name or session.repo.slug,
       number = session.number,
-      host = url and url:match("^(https?://[^/]+)/") or nil,
+      host = url and url:match("^(https?://[^/]+)/") or (host and "https://" .. host) or nil,
       old_commit = old_commit,
       pr_url = url,
       unpushed = unpushed,

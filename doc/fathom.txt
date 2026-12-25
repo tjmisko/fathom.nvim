@@ -61,6 +61,7 @@ Five rules hold everywhere:
 - Neovim 0.10 or newer, and git
 - codediff.nvim: https://github.com/esmuellert/codediff.nvim
 - For pull requests, the gh CLI, logged in: https://cli.github.com/
+  For GitHub Enterprise: `gh auth login --hostname <server>`.
 - Optional: telescope.nvim, for the pull request picker
 
 ==============================================================================

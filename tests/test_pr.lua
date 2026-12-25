@@ -696,4 +696,23 @@ T["pull"]["should stay quiet on a background refresh with a snapshot when :Fatho
   eq(notes, {})
 end
 
+T["host_of"] = MiniTest.new_set()
+
+T["host_of"]["should read the host from each remote form, and none from a path"] = function()
+  local cases = {
+    ["https://github.com/o/r.git"] = { "github.com", false },
+    ["https://user:p@ss@GHE.corp.example:8443/o/r"] = { "ghe.corp.example", false },
+    ["git@ghe.corp.example:o/r.git"] = { "ghe.corp.example", true },
+    ["ssh://git@ghe.corp.example:2222/o/r.git"] = { "ghe.corp.example", true },
+    ["github-work:o/r"] = { "github-work", true },
+    ["/srv/git/o/r.git"] = { nil, false },
+    ["../o/r"] = { nil, false },
+    ["file:///srv/o/r.git"] = { nil, false },
+    ["-oProxyCommand=x:o/r"] = { nil, false },
+  }
+  for url, want in pairs(cases) do
+    eq({ pr.host_of(url) }, want)
+  end
+end
+
 return T

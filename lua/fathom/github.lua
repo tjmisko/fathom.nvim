@@ -84,6 +84,7 @@ M.PAGED_CONNECTIONS = {
 M.PAGES_MAX = 50
 
 ---@class fathom.GithubOpts
+---@field host string|nil the GitHub server; nil for github.com
 ---@field timeout integer|nil ms per request
 ---@field partial_ok (fun(data: table, errors: fathom.GraphqlError[]): boolean)|nil M.graphql: take data that came back with errors
 
@@ -95,9 +96,14 @@ M.PAGES_MAX = 50
 ---(typed), so a repo named "123" stays a string.
 ---@param query string
 ---@param variables table<string, string|number|boolean>
+---@param host string|nil the GitHub server; nil leaves it to gh
 ---@return string[]
-function M.graphql_command(query, variables)
-  local cmd = { "gh", "api", "graphql", "-f", "query=" .. query }
+function M.graphql_command(query, variables, host)
+  local cmd = { "gh", "api", "graphql" }
+  if host then
+    vim.list_extend(cmd, { "--hostname", host })
+  end
+  vim.list_extend(cmd, { "-f", "query=" .. query })
   local names = vim.tbl_keys(variables or {})
   table.sort(names)
   for _, name in ipairs(names) do
@@ -204,7 +210,7 @@ local function graphql_response(query, variables, opts, callback)
     end)
     return
   end
-  local cmd = M.graphql_command(query, variables)
+  local cmd = M.graphql_command(query, variables, opts and opts.host)
   process.process_run(runner, cmd, { timeout = opts and opts.timeout }, function(result)
     local ok, response = pcall(vim.json.decode, result.stdout, { luanil = { object = true } })
     if ok and type(response) == "table" then
@@ -580,14 +586,49 @@ function M.snapshot_from_pull_request(pr, extra)
   }
 end
 
+---A repository's parts: "owner/name", or "host:owner/name" on a server other
+---than github.com.
 ---@param slug string
 ---@return string|nil owner
 ---@return string|nil name
+---@return string|nil host nil for github.com
 local function slug_split(slug)
   if type(slug) ~= "string" then
     return nil
   end
-  return slug:match("^([^/]+)/([^/]+)$")
+  local host, rest = slug:match("^([^/:]+):(.+)$")
+  local owner, name = (rest or slug):match("^([^/]+)/([^/]+)$")
+  return owner, name, owner and host or nil
+end
+
+---@param slug string
+---@return string|nil host nil for github.com
+function M.slug_host(slug)
+  return (select(3, slug_split(slug)))
+end
+
+---The repository's page.
+---@param slug string
+---@return string
+function M.slug_url(slug)
+  local owner, name, host = slug_split(slug)
+  return string.format("https://%s/%s", host or "github.com", owner and (owner .. "/" .. name) or slug)
+end
+
+---The repository as gh's -R takes it.
+---@param slug string
+---@return string
+function M.slug_gh(slug)
+  local owner, name, host = slug_split(slug)
+  return host and string.format("%s/%s/%s", host, owner, name) or slug
+end
+
+---`opts` for requests to the server `host`.
+---@param opts fathom.GithubOpts|nil
+---@param host string|nil
+---@return fathom.GithubOpts
+local function opts_for(opts, host)
+  return vim.tbl_extend("force", opts or {}, { host = host })
 end
 
 ---Fetch the remaining pages of one connection into `pr[connection]`, one
@@ -676,12 +717,13 @@ end
 
 ---Read a PR from GitHub into the cache shape. One query; one more per page
 ---of a connection that has more than its first 100.
----@param slug string owner/name
+---@param slug string owner/name, or host:owner/name off github.com
 ---@param number integer
 ---@param opts fathom.GithubOpts|nil
 ---@param callback fun(err: string|nil, snapshot: table|nil, meta: fathom.PullMeta|nil)
 function M.pull(slug, number, opts, callback)
-  local owner, name = slug_split(slug)
+  local owner, name, host = slug_split(slug)
+  opts = opts_for(opts, host)
   if not owner then
     vim.schedule(function()
       callback(string.format("not a GitHub repository: %s", tostring(slug)))
@@ -1046,7 +1088,7 @@ mutation($review:ID!,$body:String!){
 end
 
 ---@class fathom.SubmitRequest
----@field slug string owner/name
+---@field slug string owner/name, or host:owner/name off github.com
 ---@field number integer
 ---@field plan fathom.SubmitPlan
 ---@field review_id string|nil fathom's pending review, as recorded
@@ -1164,7 +1206,8 @@ function M.submit(request, opts, callback)
   if type(request) ~= "table" then
     return fail_soon("submit needs a request")
   end
-  local owner, name = slug_split(request.slug)
+  local owner, name, host = slug_split(request.slug)
+  opts = opts_for(opts, host)
   if not owner then
     return fail_soon(string.format("not a GitHub repository: %s", tostring(request.slug)))
   end
@@ -1675,7 +1718,7 @@ function M.comment_post(subject_id, body, opts, callback)
 end
 
 ---@class fathom.IssueRequest
----@field slug string owner/name
+---@field slug string owner/name, or host:owner/name off github.com
 ---@field repository_id string|nil the repository's node id; looked up when nil
 ---@field title string
 ---@field body string
@@ -1698,7 +1741,8 @@ function M.issue_create(request, opts, callback)
   if type(request) ~= "table" then
     return fail_soon("issue_create needs a request")
   end
-  local owner, name = slug_split(request.slug)
+  local owner, name, host = slug_split(request.slug)
+  opts = opts_for(opts, host)
   if not owner then
     return fail_soon(string.format("not a GitHub repository: %s", tostring(request.slug)))
   end

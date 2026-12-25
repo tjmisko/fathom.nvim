@@ -940,4 +940,45 @@ T["comment_post"]["should give up on a post that never answers"] = function()
   expect_match(err, "timed out", true)
 end
 
+T["host"] = MiniTest.new_set()
+
+T["host"]["should ask the repository's own server when it is not github.com"] = function()
+  local function server(cmd)
+    for i, arg in ipairs(cmd) do
+      if arg == "--hostname" then
+        return cmd[i + 1]
+      end
+    end
+  end
+  github.runner_set(runner_stub(function(cmd)
+    if variable(cmd, "query"):find("createIssue", 1, true) then
+      return issue_answer()
+    end
+    return ok_json(response(pull_request()))
+  end))
+  for slug, host in pairs({ ["ghe.corp.example:owner/name"] = "ghe.corp.example", ["owner/name"] = false }) do
+    calls = {}
+    eq((await(function(cb)
+      github.pull(slug, 7, nil, cb)
+    end)), nil)
+    eq({ (variable(calls[1].cmd, "owner")), (variable(calls[1].cmd, "name")) }, { "owner", "name" })
+    await(function(cb)
+      github.issue_create({ slug = slug, repository_id = "R_HOST", title = "t", body = "b" }, nil, cb)
+    end)
+    await(function(cb)
+      github.submit({ slug = slug, number = 7, plan = { commit = "c", event = "COMMENT", body = "" } }, nil, cb)
+    end)
+    eq(#calls >= 3, true)
+    for _, call in ipairs(calls) do
+      eq(server(call.cmd) or false, host)
+    end
+  end
+end
+
+T["host"]["should name a repository for gh and the browser"] = function()
+  eq({ github.slug_gh("o/r"), github.slug_url("o/r"), github.slug_host("o/r") }, { "o/r", "https://github.com/o/r" })
+  local slug = "ghe.corp:o/r"
+  eq({ github.slug_gh(slug), github.slug_url(slug), github.slug_host(slug) }, { "ghe.corp/o/r", "https://ghe.corp/o/r", "ghe.corp" })
+end
+
 return T

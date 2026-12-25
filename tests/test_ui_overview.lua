@@ -542,4 +542,21 @@ T["view"]["should read the session's snapshot, refresh state and posts"] = funct
   eq(v, { number = 7, title = "t", commit = "abc", snapshot = s, refreshing = true, refresh_error = "e", refreshed_at = 5, posts = {}, now = 10 })
 end
 
+T["comment_post"] = MiniTest.new_set()
+
+T["comment_post"]["should post to the server the pull request is on"] = function()
+  local github = require("fathom.github")
+  local commands = {}
+  github.runner_set(function(cmd, _, on_exit)
+    table.insert(commands, table.concat(cmd, " "))
+    on_exit({ code = 1, stdout = "", stderr = "offline" })
+  end)
+  for _, slug in ipairs({ "ghe.corp.example:o/r", "o/r" }) do
+    overview.comment_submit({ repo = { slug = slug }, snapshot = { id = "PR_" .. slug }, comment_posts = {} }, "hi")
+  end
+  github.runner_set(nil)
+  expect_match(commands[1], "--hostname ghe.corp.example", true)
+  expect_no_match(commands[2], "--hostname", true)
+end
+
 return T

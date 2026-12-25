@@ -29,7 +29,9 @@ end
 ---@field root string checkout that git and gh run in
 ---@field remote string remote the PRs live on
 ---@field url string
----@field slug string owner/name
+---@field slug string owner/name, or host:owner/name off github.com: what names it in stored files and to github.lua
+---@field name string owner/name
+---@field host string|nil the GitHub server; nil for github.com
 
 ---@class FathomPrSession
 ---@field kind "pr"
@@ -268,6 +270,47 @@ function M.slug_of(url)
   return url:match("([^/:]+/[^/:]+)$")
 end
 
+---The host in a remote URL; nil for a local path.
+---@param url string
+---@return string|nil host lower case, without user or port
+---@return boolean ssh
+function M.host_of(url)
+  local scheme, authority = url:match("^(%a[%w+.-]*)://([^/]*)")
+  if not scheme then
+    scheme, authority = "ssh", url:match("^([^/:]+):")
+  end
+  if not authority or scheme == "file" then
+    return nil, false
+  end
+  local host = authority:gsub("^.*@", ""):gsub(":%d+$", ""):lower()
+  if not host:match("^%w[%w.-]*$") then
+    return nil, false
+  end
+  return host, scheme:find("ssh", 1, true) ~= nil
+end
+
+local GITHUB_HOSTS = { ["github.com"] = true, ["www.github.com"] = true, ["ssh.github.com"] = true }
+
+---The GitHub server a remote is on; nil for github.com and for a remote that
+---names no server. An ssh host may be an alias from ssh's config. In a
+---coroutine.
+---@param url string
+---@return string|nil
+local function github_host(url)
+  local host, ssh = M.host_of(url)
+  if not host or GITHUB_HOSTS[host] then
+    return nil
+  end
+  if ssh then
+    local result = system({ "ssh", "-G", host })
+    host = result.code == 0 and ("\n" .. result.stdout):match("\nhostname (%S+)") or host
+    if GITHUB_HOSTS[host] or not host:find(".", 1, true) then
+      return nil
+    end
+  end
+  return host
+end
+
 ---Where a repository's PR reviews keep their state: one pr-N dir each.
 ---@param url string
 ---@return string
@@ -294,7 +337,9 @@ local function repo_at(root)
     local result = system({ "git", "-C", root, "config", "--get", "remote." .. remote .. ".url" })
     local url = vim.trim(result.stdout or "")
     if result.code == 0 and url ~= "" then
-      return { root = root, remote = remote, url = url, slug = M.slug_of(url) or url }
+      local name = M.slug_of(url)
+      local host = name and github_host(url) or nil
+      return { root = root, remote = remote, url = url, slug = host and (host .. ":" .. name) or name or url, name = name or url, host = host }
     end
   end
   return nil
@@ -317,7 +362,7 @@ local function resolve_repo(slug)
   for _, dir in ipairs(candidates) do
     local root = dir and git_root(dir)
     local repo = root and repo_at(root)
-    if repo and repo.slug:lower() == slug:lower() then
+    if repo and repo.name:lower() == slug:lower() then
       return repo
     end
   end
@@ -665,7 +710,7 @@ end
 ---@return string|nil err
 local function fetch_list(repo)
   local result = system({
-    "gh", "pr", "list", "-R", repo.slug, "-L", "200", "--json", "number,title,headRefName,baseRefName,author",
+    "gh", "pr", "list", "-R", github.slug_gh(repo.slug), "-L", "200", "--json", "number,title,headRefName,baseRefName,author",
   }, { cwd = repo.root })
   if result.code ~= 0 then
     return nil, vim.trim(result.stderr or "")
@@ -723,7 +768,7 @@ local function preview(repo, number, buf)
     return
   end
   show({ "Loading #" .. number .. "…" })
-  vim.system({ "gh", "pr", "view", tostring(number), "-R", repo.slug }, { text = true, cwd = repo.root }, function(result)
+  vim.system({ "gh", "pr", "view", tostring(number), "-R", github.slug_gh(repo.slug) }, { text = true, cwd = repo.root }, function(result)
     vim.schedule(function()
       local text = result.code == 0 and result.stdout or (result.stderr or "")
       previews[key] = vim.split(text, "\n")

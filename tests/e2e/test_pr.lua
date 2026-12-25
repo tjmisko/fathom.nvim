@@ -2007,4 +2007,41 @@ T["finish"]["should say what a review submitted in the browser lacks, keep the d
   E.wait_for(NO_SESSION, "the review to end")
 end
 
+T["enterprise"] = MiniTest.new_set()
+
+-- The clone's remote is `url`; git still talks to the local origin.
+local function remote_set(url)
+  E.git(repo, "config", "url." .. origin .. ".insteadOf", url)
+  E.git(repo, "remote", "set-url", "origin", url)
+  vim.fn.writefile({ "#!/bin/sh", 'case "$2" in work) echo "hostname github.com" ;; *) echo "hostname $2" ;; esac' }, T_DIR .. "/bin/ssh")
+  vim.fn.setfperm(T_DIR .. "/bin/ssh", "rwxr-xr-x")
+end
+
+local function submit_one()
+  start()
+  open_review()
+  child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 1, type = "note", body = "hi" })]])
+  finish_screen()
+  child.type_keys("\\<CR>")
+  E.wait_for(NO_SESSION, "the review to end")
+end
+
+T["enterprise"]["should read from and submit to the remote's own server, and keep its reviews apart"] = function()
+  remote_set("https://ghe.corp.example/o/r.git")
+  submit_one()
+  local log = log_read("graphql.log")
+  local _, requests = log:gsub("api graphql", "")
+  local _, hosted = log:gsub("api graphql %-%-hostname ghe%.corp%.example ", "")
+  eq(hosted, requests)
+  eq(#child.lua_get([[require("fathom.core.review").review_archive_list("ghe.corp.example:o/r")]]), 1)
+  eq(child.lua_get([[require("fathom.core.review").review_archive_list("o/r")]]), {})
+end
+
+T["enterprise"]["should leave the server to gh, and the stored paths as they were, when an ssh alias is github.com"] = function()
+  remote_set("git@work:o/r.git")
+  submit_one()
+  expect_no_match(log_read("graphql.log"), "--hostname", true)
+  eq(#child.lua_get([[require("fathom.core.review").review_archive_list("o/r")]]), 1)
+end
+
 return T

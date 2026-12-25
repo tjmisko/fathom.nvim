@@ -642,7 +642,7 @@ function M.comment_submit(session, text, retry, on_settle)
   end
   post.body, post.status, post.error = text, "posting", nil
   local snapshot = session.snapshot or {}
-  github.comment_post(snapshot.id, text, nil, function(err, comment)
+  github.comment_post(snapshot.id, text, { host = session.repo and github.slug_host(session.repo.slug) }, function(err, comment)
     if err then
       post.status, post.error = "failed", one_line(err)
     else
@@ -854,7 +854,7 @@ function M.url_of(session)
   if type(snapshot.url) == "string" and snapshot.url ~= "" then
     return snapshot.url
   end
-  return string.format("https://github.com/%s/pull/%d", session.repo.slug, session.number)
+  return string.format("%s/pull/%d", github.slug_url(session.repo.slug), session.number)
 end
 
 ---@param screen fathom.OverviewScreen
