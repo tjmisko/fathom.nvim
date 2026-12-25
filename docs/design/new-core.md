@@ -63,6 +63,9 @@ JSON, a `version` field in every file, written atomically (temp file, then
 rename). A file that exists but cannot be read is an error, never "no review",
 and is not overwritten; only the cache replaces a corrupt one.
 
+A branch in a file name has everything but letters, digits, `-`, `_` and `.`
+percent-encoded; one longer than 200 bytes is cut and ends in `~` and a hash.
+
 Several Neovims may have one review open. A save holds a lock file
 (`<file>.lock`, for one read and write) and reads the file again first. When
 it changed since this Neovim last read or wrote it, the two are merged by

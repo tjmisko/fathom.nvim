@@ -34,15 +34,25 @@ function M.cache_root()
   return cache_root_override or (vim.fn.stdpath("cache") .. "/fathom")
 end
 
+-- A file name may be 255 bytes; the longest around a segment (a draft's
+-- archive while it is a temp file) adds up to 55.
+local SEGMENT_BYTES_MAX = 200
+
 ---Percent-encode everything outside [A-Za-z0-9_.-], and a leading dot, so a
----name is one safe path segment and two names never collide.
+---name is one safe path segment and two names never collide. A segment too
+---long for a file name is cut, with "~" and a hash of the name at its end.
 ---@param name string
 ---@return string
 local function segment_encode(name)
   local encoded = name:gsub("[^%w%-_.]", function(char)
     return string.format("%%%02X", char:byte())
   end)
-  return (encoded:gsub("^%.", "%%2E"))
+  encoded = encoded:gsub("^%.", "%%2E")
+  if #encoded <= SEGMENT_BYTES_MAX then
+    return encoded
+  end
+  local hash = vim.fn.sha256(name):sub(1, 16)
+  return encoded:sub(1, SEGMENT_BYTES_MAX - #hash - 1) .. "~" .. hash
 end
 
 ---Filesystem-safe form of "owner/name", e.g. "tjmisko%2Ffathom-ops".

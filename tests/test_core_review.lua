@@ -1138,4 +1138,21 @@ T["carry"]["should mark a draft outdated when it is on another commit than the r
   eq({ draft.outdated, draft.anchor.commit }, { true, "older" })
 end
 
+T["persistence"]["should save, archive and restore when the branch name is very long"] = function()
+  local long = string.rep("\195\169", 60)
+  local paths = {}
+  for _, branch in ipairs({ long .. "a...main", long .. "b...main", string.rep("x", 240) }) do
+    local r = assert(review.review_new({ repo = "o/r", branch = branch, commit = "A" }))
+    local draft = assert(review.review_draft_add(r, { body = branch, anchor = line_anchor(1) }))
+    assert(review.review_save(r))
+    eq(assert(review.review_load_local("o/r", branch)).drafts[1].body, branch)
+    assert(review.review_draft_archive(r, draft))
+    paths[storage.review_local_path("o/r", branch)] = true
+    assert(review.review_restore(assert(review.review_archive(r))))
+  end
+  eq(vim.tbl_count(paths), 3)
+  -- Names that fit stay as they were.
+  eq(storage.branch_slug(string.rep("x", 200)), string.rep("x", 200))
+end
+
 return T
