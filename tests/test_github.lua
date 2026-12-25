@@ -742,4 +742,83 @@ T["issue_create"]["should refuse bad requests without running gh"] = function()
   eq(#calls, 0)
 end
 
+T["answers"] = MiniTest.new_set()
+
+T["answers"]["should keep the items after a null one in a list"] = function()
+  local pr = pull_request({ comments = connection({ vim.NIL, { id = "IC2", body = "b", createdAt = "", author = vim.NIL } }) })
+  pr.reviewThreads.nodes = { vim.NIL, pr.reviewThreads.nodes[1] }
+  github.runner_set(runner_stub(function()
+    return ok_json(response(pr))
+  end))
+  local err, snapshot = await(function(cb)
+    github.pull("owner/name", 7, nil, cb)
+  end)
+  eq(err, nil)
+  eq(#snapshot.threads, 1)
+  eq(snapshot.timeline[1].id, "IC2")
+end
+
+T["answers"]["should give GitHub's reason when an answer has a message and no errors"] = function()
+  github.runner_set(runner_stub(function()
+    return { code = 1, stdout = vim.json.encode({ message = "Bad credentials" }), stderr = "" }
+  end))
+  eq((await(function(cb)
+    github.graphql_partial("query{}", {}, nil, cb)
+  end)), "GitHub: Bad credentials")
+  eq((await(function(cb)
+    github.pull("owner/name", 7, nil, cb)
+  end)), "gh api graphql failed: Bad credentials")
+end
+
+T["answers"]["should give stderr when an answer has neither a message nor errors"] = function()
+  github.runner_set(runner_stub(function()
+    return { code = 1, stdout = "{}", stderr = "gh: secondary rate limit (HTTP 403)\n" }
+  end))
+  eq((await(function(cb)
+    github.graphql_partial("query{}", {}, nil, cb)
+  end)), "GitHub: gh: secondary rate limit (HTTP 403)")
+end
+
+T["answers"]["should refuse text with a NUL instead of cutting it off"] = function()
+  github.runner_set(runner_stub(function()
+    error("no request expected")
+  end))
+  local err = await(function(cb)
+    github.comment_post("PR_7", "before\0after", nil, cb)
+  end)
+  expect_match(err, "NUL byte", true)
+  eq(#calls, 0)
+end
+
+local function pull_with_errors(pr, errors)
+  local answer = response(pr)
+  answer.errors = errors
+  github.runner_set(runner_stub(function()
+    return { code = 1, stdout = vim.json.encode(answer), stderr = "gh: Resource not accessible by personal access token" }
+  end))
+  return await(function(cb)
+    github.pull("owner/name", 7, nil, cb)
+  end)
+end
+
+T["answers"]["should pull what the token may read when the checks are forbidden"] = function()
+  local path = { "repository", "pullRequest", "checks", "nodes", 0, "commit", "statusCheckRollup" }
+  local err, snapshot = pull_with_errors(pull_request(), { { type = "FORBIDDEN", path = path, message = "Resource not accessible" } })
+  eq(err, nil)
+  eq(snapshot.title, "Add the thing")
+  eq(#snapshot.threads, 1)
+  eq(snapshot.checks, {})
+end
+
+T["answers"]["should fail the pull when the threads are missing or the error may pass"] = function()
+  local err, snapshot = pull_with_errors(pull_request({ reviewThreads = vim.NIL }), {
+    { type = "FORBIDDEN", path = { "repository", "pullRequest", "reviewThreads" }, message = "Resource not accessible" },
+  })
+  expect_match(err, "Resource not accessible", true)
+  eq(snapshot, nil)
+  err, snapshot = pull_with_errors(pull_request(), { { path = { "repository", "pullRequest", "reviews" }, message = "Something went wrong" } })
+  eq(type(err), "string")
+  eq(snapshot, nil)
+end
+
 return T

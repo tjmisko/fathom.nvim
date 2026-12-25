@@ -85,6 +85,7 @@ M.PAGES_MAX = 50
 
 ---@class fathom.GithubOpts
 ---@field timeout integer|nil ms per request
+---@field partial_ok (fun(data: table, errors: fathom.GraphqlError[]): boolean)|nil M.graphql: take data that came back with errors
 
 ---@class fathom.GraphqlMeta
 ---@field cost integer|nil
@@ -107,23 +108,85 @@ function M.graphql_command(query, variables)
   return cmd
 end
 
+---The items of a list in an answer; one GitHub could not read is null there
+---and left out.
 ---@param value any
 ---@return table
 local function list(value)
-  return type(value) == "table" and value or {}
+  if type(value) ~= "table" then
+    return {}
+  end
+  return vim.tbl_filter(function(item)
+    return item ~= vim.NIL
+  end, value)
 end
 
----@param errors any
----@return string|nil
-local function graphql_errors_describe(errors)
-  if type(errors) ~= "table" or #errors == 0 then
-    return nil
-  end
-  local messages = {}
+---@class fathom.GraphqlError
+---@field message string
+---@field type string|nil GitHub's error type, e.g. "NOT_FOUND"
+---@field path (string|integer)[] the field that failed; empty for the whole request
+---@field invalid boolean GitHub found a variable invalid, so nothing ran
+
+---@param response table
+---@return fathom.GraphqlError[]
+local function graphql_errors(response)
+  return vim.tbl_map(function(e)
+    if type(e) ~= "table" then
+      return { message = tostring(e), path = {}, invalid = false }
+    end
+    return {
+      message = tostring(e.message or "?"),
+      type = type(e.type) == "string" and e.type or nil,
+      path = list(e.path),
+      invalid = type(e.extensions) == "table" and type(e.extensions.problems) == "table",
+    }
+  end, list(response.errors))
+end
+
+-- Errors that say GitHub did not do what was asked. Any other (a timeout, a
+-- server error, one without a type) may come after it did.
+local ERRORS_DEFINITE = { NOT_FOUND = true, FORBIDDEN = true, UNPROCESSABLE = true, INSUFFICIENT_SCOPES = true }
+
+---@param errors fathom.GraphqlError[]
+---@return boolean false for no errors
+local function errors_definite(errors)
   for _, e in ipairs(errors) do
-    table.insert(messages, type(e) == "table" and tostring(e.message or "?") or tostring(e))
+    if not e.invalid and not ERRORS_DEFINITE[e.type] then
+      return false
+    end
   end
-  return table.concat(messages, "; ")
+  return #errors > 0
+end
+
+---What an answer says went wrong: its errors, or the message GitHub sends
+---instead of them (bad credentials, rate limits).
+---@param response table
+---@return string|nil
+local function graphql_errors_describe(response)
+  local messages = vim.tbl_map(function(e)
+    return e.message
+  end, graphql_errors(response))
+  if #messages > 0 then
+    return table.concat(messages, "; ")
+  end
+  return type(response.message) == "string" and response.message ~= "" and response.message or nil
+end
+
+-- A process argument ends at a NUL, so text after one would be lost.
+local NUL_ERROR = "the text holds a NUL byte, which cannot be sent; delete it"
+
+---@param value any
+---@return boolean
+local function has_nul(value)
+  if type(value) == "table" then
+    for _, item in pairs(value) do
+      if has_nul(item) then
+        return true
+      end
+    end
+    return false
+  end
+  return type(value) == "string" and value:find("\0", 1, true) ~= nil
 end
 
 ---Run one GraphQL request and decode what came back, whatever gh's exit
@@ -135,9 +198,15 @@ end
 ---@param opts fathom.GithubOpts|nil
 ---@param callback fun(err: string|nil, response: table|nil, result: vim.SystemCompleted)
 local function graphql_response(query, variables, opts, callback)
+  if has_nul(variables) then
+    vim.schedule(function()
+      callback(NUL_ERROR, nil, { code = 1, signal = 0, stdout = "", stderr = "" })
+    end)
+    return
+  end
   local cmd = M.graphql_command(query, variables)
   process.process_run(runner, cmd, { timeout = opts and opts.timeout }, function(result)
-    local ok, response = pcall(vim.json.decode, result.stdout, { luanil = { object = true, array = true } })
+    local ok, response = pcall(vim.json.decode, result.stdout, { luanil = { object = true } })
     if ok and type(response) == "table" then
       callback(nil, response, result)
       return
@@ -163,8 +232,11 @@ function M.graphql(query, variables, opts, callback)
       return
     end
     ---@cast response table
-    local graphql_err = graphql_errors_describe(response.errors)
-    if result.code ~= 0 then
+    local graphql_err = graphql_errors_describe(response)
+    local partial_ok = opts and opts.partial_ok
+    if partial_ok and type(response.data) == "table" and partial_ok(response.data, graphql_errors(response)) then
+      graphql_err = nil
+    elseif result.code ~= 0 then
       local process_err = process.process_error("gh api graphql", result)
       if vim.trim(result.stderr) == "" and graphql_err then
         process_err = "gh api graphql failed: " .. graphql_err
@@ -189,37 +261,34 @@ end
 ---mutations). `callback(nil, data, field_errors)` with whatever data came
 ---back and each failed field's message by alias; an error only when there is
 ---no data at all (the process failed, or GitHub refused the whole request).
----`answered` is true when GitHub's answer was read (so a refusal is
----definite); false when the process failed or its output was unreadable, and
----the request may or may not have reached GitHub.
+---`errors` holds every error of the answer (see errors_definite); it is empty
+---when no answer was read, and the request may or may not have reached GitHub.
 ---@param query string
 ---@param variables table<string, string|number|boolean>
 ---@param opts fathom.GithubOpts|nil
----@param callback fun(err: string|nil, data: table|nil, field_errors: table<string, string>|nil, answered: boolean)
+---@param callback fun(err: string|nil, data: table|nil, field_errors: table<string, string>, errors: fathom.GraphqlError[])
 function M.graphql_partial(query, variables, opts, callback)
-  graphql_response(query, variables, opts, function(err, response)
+  graphql_response(query, variables, opts, function(err, response, result)
     if err then
-      callback(err, nil, nil, false)
+      callback(err, nil, {}, {})
       return
     end
     ---@cast response table
+    local errors = graphql_errors(response)
     local field_errors = {}
-    local general = {}
-    for _, e in ipairs(list(response.errors)) do
-      local message = type(e) == "table" and tostring(e.message or "?") or tostring(e)
-      local path = type(e) == "table" and type(e.path) == "table" and e.path[1] or nil
-      if type(path) == "string" then
-        field_errors[path] = field_errors[path] and (field_errors[path] .. "; " .. message) or message
-      else
-        table.insert(general, message)
+    for _, e in ipairs(errors) do
+      local field = e.path[1]
+      if type(field) == "string" then
+        field_errors[field] = field_errors[field] and (field_errors[field] .. "; " .. e.message) or e.message
       end
     end
     if type(response.data) ~= "table" then
-      local reason = #general > 0 and table.concat(general, "; ") or graphql_errors_describe(response.errors)
-      callback("GitHub: " .. (reason or "no data in the answer"), nil, nil, true)
+      local stderr = vim.trim(result.stderr)
+      local reason = graphql_errors_describe(response) or (stderr ~= "" and stderr) or "no data in the answer"
+      callback("GitHub: " .. reason, nil, field_errors, errors)
       return
     end
-    callback(nil, response.data, field_errors, true)
+    callback(nil, response.data, field_errors, errors)
   end)
 end
 
@@ -577,6 +646,24 @@ local function connection_pages_fetch(variables, pr, connection, opts, meta, cal
   next_page()
 end
 
+---Take a pull that came back with errors when only permissions kept fields
+---back (a token that may not read checks) and none of what every review needs.
+---@param data table
+---@param errors fathom.GraphqlError[]
+---@return boolean
+local function pull_partial_ok(data, errors)
+  local pr = type(data.repository) == "table" and data.repository.pullRequest or nil
+  if type(pr) ~= "table" or not errors_definite(errors) then
+    return false
+  end
+  for _, connection in ipairs(M.PAGED_CONNECTIONS) do
+    if type(pr[connection.name]) ~= "table" then
+      return false
+    end
+  end
+  return true
+end
+
 ---@class fathom.PullMeta
 ---@field cost integer total query cost
 ---@field remaining integer|nil rate limit left after the last request
@@ -603,7 +690,8 @@ function M.pull(slug, number, opts, callback)
     return
   end
   local variables = { owner = owner, name = name, number = number }
-  M.graphql(M.PULL_QUERY, variables, opts, function(err, data, first_meta)
+  local first_opts = vim.tbl_extend("force", opts or {}, { partial_ok = pull_partial_ok })
+  M.graphql(M.PULL_QUERY, variables, first_opts, function(err, data, first_meta)
     if err then
       callback(err)
       return
@@ -1051,12 +1139,12 @@ function M.submit(request, opts, callback)
     create_sent = true
     local query, variables = M.submit_create_mutation(pr_id, plan.commit, plan.threads)
     requests = requests + 1
-    M.graphql_partial(query, variables, opts, function(err, data, field_errors, answered)
+    M.graphql_partial(query, variables, opts, function(err, data, field_errors, errors)
       -- GitHub answered and made no review (e.g. one pending review per PR):
       -- a definite refusal, so no pending review can be from this create.
       -- A process that failed may still have reached GitHub: not definite.
       if err then
-        callback("could not create the review: " .. err, nil, answered and { create_refused = true } or nil)
+        callback("could not create the review: " .. err, nil, #errors > 0 and { create_refused = true } or nil)
         return
       end
       local review_id = review_id_of(data, "addPullRequestReview")
