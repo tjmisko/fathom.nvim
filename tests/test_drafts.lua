@@ -262,4 +262,19 @@ T["review_archive_current"]["should name the finish screen's send key when a sub
   expect_match(err, "resume it (<leader>Enter on the finish screen)", true)
 end
 
+T["moved elsewhere"] = MiniTest.new_set()
+
+T["moved elsewhere"]["should refuse a comment when another Neovim moved the review to another commit"] = function()
+  local one = assert(drafts.draft_add({ path = "a.lua", line = 2, body = "one" }, PR))
+  local review = assert(drafts.review_load(PR))
+  review.commit = "ffffff1234"
+  review.drafts[1].anchor.commit = "ffffff1234"
+  assert(core_review.review_save(review))
+  local added, err = drafts.draft_add({ path = "a.lua", line = 9, body = "lines of the old commit" }, PR)
+  eq(added, nil)
+  expect_match(err, "moved to ffffff1 in another Neovim", true)
+  eq(drafts.draft_move(one.id, { path = "a.lua", side = "RIGHT", line = 9 }, PR), nil)
+  eq(#assert(drafts.review_load(PR)).drafts, 1)
+end
+
 return T

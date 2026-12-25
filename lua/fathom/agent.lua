@@ -146,6 +146,30 @@ local function lines_clean(text)
   return out
 end
 
+---The review with its drafts on the lines the files on disk have now. A PR
+---review's lines are those of the commit under review, but an agent reads the
+---checkout, where you may have edited above them. Outdated drafts and the old
+---side stay as they are.
+---@param review fathom.Review
+---@param session table|nil the open review
+---@return fathom.Review review itself when nothing moves
+function M.review_on_disk(review, session)
+  if type(session) ~= "table" or session.kind == "local" or not session.worktree then
+    return review
+  end
+  local line_map = require("fathom.line_map")
+  local copy = vim.deepcopy(review)
+  for _, draft in ipairs(copy.drafts) do
+    local anchor = draft.anchor
+    if anchor and anchor.line and anchor.side ~= "LEFT" and not draft.outdated then
+      local place = { root = session.worktree, rev = anchor.commit, path = anchor.path }
+      local first, last = line_map.on_disk(place, anchor.line, anchor.line_end or anchor.line)
+      anchor.line, anchor.line_end = first, last > first and last or nil
+    end
+  end
+  return copy
+end
+
 ---The review as markdown: the body, then the header and a numbered list of
 ---drafts. A draft's later lines are indented under its item. No line ends in
 ---whitespace. Empty when there is neither a body nor a draft.

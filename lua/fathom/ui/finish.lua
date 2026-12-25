@@ -2199,7 +2199,7 @@ local function send(screen)
   if screen.unsaved then
     review_save(screen)
   end
-  local markdown = agent.agent_export(state.review)
+  local markdown = agent.agent_export(agent.review_on_disk(state.review, screen.session))
   screen.frame_count = 0
   timer_start(screen)
   draw(screen)

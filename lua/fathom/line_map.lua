@@ -292,6 +292,28 @@ function M.shown(buf, place, first, last)
   return first, math.max(first, math.min(last, count)), place == nil or hunks ~= nil
 end
 
+---The lines of the file on disk that lines `first`..`last` of a commit's
+---file are on; as given when either cannot be read.
+---@param place fathom.LinePlace
+---@param first integer
+---@param last integer
+---@return integer first
+---@return integer last
+function M.on_disk(place, first, last)
+  local blob = blob_read(place)
+  local file = io.open(place.root .. "/" .. place.path, "rb")
+  local text = file and file:read("*a")
+  if file then
+    file:close()
+  end
+  if not blob.text or not text then
+    return first, last
+  end
+  local hunks = hunks_between(text_normalize(blob.text), text_normalize(text))
+  first, last = line_through(hunks, first, "shown"), line_through(hunks, last, "shown")
+  return first, math.max(first, last)
+end
+
 -- Tracking --------------------------------------------------------------------------
 
 ---@class fathom.LineTrack

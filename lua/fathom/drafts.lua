@@ -303,6 +303,18 @@ end
 
 -- Changing drafts -------------------------------------------------------------------
 
+---Why lines read here cannot go on the review: another Neovim moved it to a
+---commit that is not the one on screen.
+---@param review fathom.Review
+---@param target fathom.ReviewTarget
+---@return string|nil
+local function commit_moved(review, target)
+  if not target.commit or review.commit == target.commit then
+    return nil
+  end
+  return string.format("the review moved to %s in another Neovim; pause it here and open it again", review.commit:sub(1, 7))
+end
+
 ---Add a draft to a review (the current one when `target` is nil) and save
 ---it. `fields.line` nil makes a file draft; `fields.side` is "LEFT"/"RIGHT"
 ---(or "old"/"new"), RIGHT by default.
@@ -322,6 +334,10 @@ function M.draft_add(fields, target)
     end
   end
   return review_change(target, function(review)
+    local moved = commit_moved(review, target)
+    if moved then
+      return nil, moved
+    end
     require("fathom.review_local").old_side_follow(review, target)
     return core_review.review_draft_add(review, {
       type = fields.type,
@@ -382,6 +398,10 @@ end
 function M.draft_move(id, anchor, target)
   target = target or M.target_current()
   return review_change(target, function(review)
+    local moved = commit_moved(review, target)
+    if moved then
+      return nil, moved
+    end
     require("fathom.review_local").old_side_follow(review, target)
     return core_review.review_draft_move(review, id, anchor)
   end)
@@ -940,7 +960,8 @@ function M.export_markdown()
   if #review.drafts == 0 and vim.trim(review.body or "") == "" then
     return nil
   end
-  return require("fathom.agent").agent_export(review), review
+  local agent = require("fathom.agent")
+  return agent.agent_export(agent.review_on_disk(review, M.session_active())), review
 end
 
 ---Where an export goes, by export options: "clipboard", "on_export", both,

@@ -364,4 +364,27 @@ T["prompt retry"]["should put the prompt back as it was when it cannot be saved"
   vim.api.nvim_buf_delete(buf, { force = true })
 end
 
+T["review_on_disk"] = MiniTest.new_set()
+
+T["review_on_disk"]["should give the agent the lines its files have when the user edited above a comment"] = function()
+  local root = vim.fn.tempname()
+  vim.fn.mkdir(root, "p")
+  H.git(root, "init", "-q", "--initial-branch=main")
+  vim.fn.writefile({ "one", "two", "three" }, root .. "/a.lua")
+  H.git(root, "add", "-A")
+  H.git(root, "commit", "-q", "-m", "one")
+  local commit = vim.trim(H.git(root, "rev-parse", "HEAD"))
+  vim.fn.writefile({ "new", "one", "two", "three" }, root .. "/a.lua")
+  local function draft(fields)
+    return vim.tbl_extend("force", { id = "d", type = "note", body = "b", anchor = { path = "a.lua", side = "RIGHT", line = 2, line_end = 3, commit = commit } }, fields or {})
+  end
+  local review = { body = "", drafts = { draft(), draft({ outdated = true }) } }
+  local moved = agent.review_on_disk(review, { worktree = root })
+  eq({ moved.drafts[1].anchor.line, moved.drafts[1].anchor.line_end }, { 3, 4 })
+  eq(moved.drafts[2].anchor.line, 2)
+  eq(review.drafts[1].anchor.line, 2)
+  eq(agent.review_on_disk(review, { kind = "local", worktree = root }), review)
+  vim.fn.delete(root, "rf")
+end
+
 return T
