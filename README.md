@@ -157,7 +157,7 @@ A submit is at most three requests: one pending review on the review's commit ca
 - Drafts other than notes start with their type, e.g. `**[ISSUE]**`.
 - When your checkout has commits the pull request lacks, the header says `N unpushed`. The drafts are carried to the PR head and sent there; any on lines that exist only in your unpushed commits go into the body, and the list marks them. Push first and the note disappears.
 
-**A submit happens at most once.** "Submitting" is written to the review file before the first request. If a submit is interrupted, the next Enter asks GitHub what arrived and sends only the rest; meanwhile the drafts are frozen, though the body and decision can still change (say, from approve to comment after GitHub refuses an approval of your own pull request). fathom only creates on GitHub: a pending review it did not start is reported and left for you, and nothing already there is edited or deleted.
+**A submit happens at most once.** "Submitting" is written to the review file before the first request. If a submit is interrupted, the next `<leader>Enter` asks GitHub what arrived and sends only the rest; meanwhile the drafts are frozen, though the body and decision can still change (say, from approve to comment after GitHub refuses an approval of your own pull request). fathom only creates on GitHub: a pending review it did not start is reported and left for you, and nothing already there is edited or deleted.
 
 ## Local reviews
 

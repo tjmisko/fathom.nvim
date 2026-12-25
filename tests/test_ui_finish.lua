@@ -602,7 +602,7 @@ T["render"]["should turn the send line into statuses while sending and a retry a
   finish.state_send_settle(state, "github", "gh: offline")
   line = finish.render_header(state, INFO, finish.WIDTH).lines[7]
   expect_match(line, "Retry: comment on GitHub", true)
-  expect_match(line, "gh: offline", true)
+  expect_match(finish.render_header(state, INFO, finish.WIDTH).lines[8], "gh: offline", true)
 end
 
 T["render"]["should list the body first, then each draft's full text under its heading"] = function()
@@ -926,7 +926,10 @@ local function edit(state, change, opts)
   local lines = vim.deepcopy(opts.from or list.lines)
   change(lines)
   local archived = {}
-  local blocks, removed = finish_list.edit_read(opts.from or list.lines, lines, list.headings, opts.inserting == true)
+  local blocks, removed = finish_list.edit_read(opts.from or list.lines, lines, list.headings, {
+    inserting = opts.inserting == true,
+    texts = vim.tbl_map(function(taken) return taken.draft.body end, state.taken),
+  })
   if not blocks then
     return { refused = true }
   end
@@ -1052,6 +1055,124 @@ T["edit"]["should not delete a draft while an issue is made from it"] = function
   finish.state_issue_begin(state, "d1")
   expect_match(edit(state, function(lines) table.remove(lines, 3) end).err, "an issue is being created", true)
   eq(draft_ids(state), { "d1" })
+end
+
+T["edit"]["should bring a comment's own text along when its heading is pasted between another's heading and text"] = function()
+  local state = state_with({ drafts = 2, body = "Body." })
+  local result = edit(state, function(lines) table.remove(lines, 3) end)
+  -- p right after dd: the cursor is on the next heading (ddp).
+  result = edit(state, function(lines) table.insert(lines, 4, result.list.headings.d1) end, { list = result.list, from = result.lines })
+  eq(vim.tbl_map(function(d) return d.id .. " " .. d.body end, state.review.drafts), { "d2 Draft 2", "d1 Draft 1" })
+  eq(state.review.body, "Body.")
+end
+
+T["edit"]["should leave the body whole when a heading is pasted above it"] = function()
+  local state = state_with({ drafts = 2, body = "Body." })
+  local result = edit(state, function(lines) table.remove(lines, 3) end)
+  edit(state, function(lines) table.insert(lines, 1, result.list.headings.d1) end, { list = result.list, from = result.lines })
+  eq(state.review.body, "Body.")
+  eq(vim.tbl_map(function(d) return d.id .. " " .. d.body end, state.review.drafts), { "d1 Draft 1", "d2 Draft 2" })
+end
+
+T["edit"]["should take an earlier state as it is when undo removes a pasted heading"] = function()
+  local headings = { d1 = finish_list.heading("d1", "one"), d2 = finish_list.heading("d2", "two") }
+  local lines = { headings.d1, "body", headings.d2, "beta" }
+  local blocks, removed = finish_list.edit_read(lines, { "body", headings.d2, "beta" }, headings, { history = true })
+  eq(removed, { "d1" })
+  eq(blocks, { body = { "body" }, drafts = { { id = "d2", lines = { "beta" } } } })
+end
+
+T["edit"]["should refuse to move a heading away from its text"] = function()
+  local state = state_with({ drafts = 2 })
+  eq(edit(state, function(lines) table.insert(lines, table.remove(lines, 3)) end).refused, true)
+  eq(edit(state, function(lines) table.sort(lines) end).refused, true)
+end
+
+T["edit"]["should move a whole comment with its text"] = function()
+  local state = state_with({ drafts = 2 })
+  local result = edit(state, function(lines)
+    for _ = 1, 4 do table.insert(lines, table.remove(lines, 3)) end
+  end)
+  eq(result.ok, true)
+  eq(vim.tbl_map(function(d) return d.id .. " " .. d.body end, state.review.drafts), { "d2 Draft 2", "d1 Draft 1" })
+end
+
+T["edit"]["should allow a lone separator character in a comment"] = function()
+  local state = state_with({ drafts = 1 })
+  state.review.drafts[1].body = "x" .. finish_list.SEPARATOR .. "y"
+  eq(edit(state, function(lines) lines[1] = "Summary" end).ok, true)
+  eq(state.review.body, "Summary")
+end
+
+T["edit"]["should keep the first line's indentation"] = function()
+  local state = state_with({ drafts = 1 })
+  state.review.drafts[1].body = "    code()\n    more()"
+  edit(state, function(lines) table.insert(lines, 7, "    last()") end)
+  eq(state.review.drafts[1].body, "    code()\n    more()\n    last()")
+end
+
+T["edit"]["should keep the whole text, not its last letter, when a comment is backspaced away"] = function()
+  local state = state_with({ drafts = 1 })
+  state.text_before.d1 = "Draft 1"
+  edit(state, function(lines) lines[5] = "D" end, { inserting = true })
+  eq(state.review.drafts[1].body, "D")
+  edit(state, function(lines) lines[5] = "" end, { inserting = true })
+  eq(state.review.drafts[1].body, "Draft 1")
+  expect_match(finish.state_blocker(state), "no text", true)
+end
+
+T["edit"]["should not send a comment's deleted text as an issue or into the body"] = function()
+  local state = state_with({ drafts = 1 })
+  edit(state, function(lines) lines[5] = "" end)
+  expect_match(select(2, finish.state_issue_begin(state, "d1")), "no text", true)
+  expect_match(select(2, finish.state_draft_body_move(state, "d1")), "no text", true)
+  eq(state.review.body, "")
+end
+
+T["edit"]["should freeze a comment while an issue is made from it"] = function()
+  local state = state_with({ drafts = 2 })
+  finish.state_issue_begin(state, "d1")
+  expect_match(edit(state, function(lines) lines[5] = "Draft 1 and more" end).err, "an issue is being created", true)
+  expect_match(select(2, finish.state_draft_body_move(state, "d1")), "an issue is being created", true)
+  eq(edit(state, function(lines) lines[9] = "Changed" end).ok, true)
+end
+
+T["edit"]["should delete none of several comments when one cannot be archived"] = function()
+  local state = state_with({ drafts = 2 })
+  local list = list_of(state)
+  local blocks, removed = finish_list.edit_read(list.lines, { "" }, list.headings, {})
+  local calls = 0
+  local ok = finish.state_edit_apply(state, blocks, removed, function()
+    calls = calls + 1
+    if calls == 2 then return nil, "disk full" end
+    return vim.fn.tempname()
+  end)
+  eq(ok, nil)
+  eq(draft_ids(state), { "d1", "d2" })
+end
+
+T["unpushed"]["should use what the check found while sending once the send failed"] = function()
+  local state = unpushed_state({ drafts = 1 })
+  local found = state.unpushed
+  state.unpushed = nil
+  assert(finish.state_send_begin(state))
+  eq(finish.state_unpushed_set(state, found), false)
+  eq(state.unpushed, nil)
+  finish.state_send_settle(state, "github", "offline")
+  eq(state.unpushed, found)
+end
+
+T["render"]["should show the whole reason of a failure, wrapped"] = function()
+  local state = state_with({ drafts = 1 })
+  assert(finish.state_send_begin(state))
+  local reason = "you already have a pending review on #18 (2 comments) that fathom did not start; GitHub allows one, so submit or discard it on GitHub, then retry"
+  finish.state_send_settle(state, "github", reason)
+  local lines = finish.render_header(state, INFO, finish.WIDTH).lines
+  local text = vim.trim(table.concat(vim.list_slice(lines, 8), " "):gsub("%s+", " "))
+  eq(text, "✗ " .. reason)
+  for _, line in ipairs(lines) do
+    eq(vim.fn.strdisplaywidth(line) <= finish.WIDTH, true)
+  end
 end
 
 return T

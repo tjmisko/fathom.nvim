@@ -235,7 +235,8 @@ function M.agent_prompt_write(target, markdown)
     if name == "" then
       return nil, "the prompt buffer has no file"
     end
-    local lines = M.prompt_lines(vim.api.nvim_buf_get_lines(buf, 0, -1, false), markdown)
+    local lines_before = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    local lines = M.prompt_lines(lines_before, markdown)
     local was_modifiable = vim.bo[buf].modifiable
     vim.bo[buf].modifiable = true
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
@@ -244,7 +245,11 @@ function M.agent_prompt_write(target, markdown)
       vim.cmd("silent write!")
     end)
     if not ok then
-      return nil, "could not save the prompt: " .. tostring(err)
+      -- As it was, or a retry would add the review a second time.
+      vim.bo[buf].modifiable = true
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines_before)
+      vim.bo[buf].modifiable = was_modifiable
+      return nil, "could not save the prompt: " .. (tostring(err):match("E%d+:[^\n]*") or tostring(err))
     end
     return true
   end

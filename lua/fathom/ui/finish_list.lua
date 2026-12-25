@@ -38,13 +38,25 @@ function M.heading_id(line)
   return id, #id + 2 * #M.SEPARATOR
 end
 
+---A text without the blank lines around it. The first line keeps its
+---indentation, which means something in code.
+---@param text string
+---@return string
+function M.text_trim(text)
+  local trimmed = text:gsub("%s+$", "")
+  while trimmed:match("^[ \t]*\n") do
+    trimmed = trimmed:gsub("^[ \t]*\n", "", 1)
+  end
+  return trimmed
+end
+
 ---A text as the lines under a heading: a blank line on both sides, so it is
 ---a paragraph of its own to Vim (cip, dap).
 ---@param text string
 ---@return string[]
 function M.text_lines(text)
   local lines = { "" }
-  vim.list_extend(lines, vim.split(vim.trim(text), "\n", { plain = true }))
+  vim.list_extend(lines, vim.split(M.text_trim(text), "\n", { plain = true }))
   table.insert(lines, "")
   return lines
 end
@@ -52,7 +64,7 @@ end
 ---@param lines string[]
 ---@return string
 function M.lines_text(lines)
-  return vim.trim(table.concat(lines, "\n"))
+  return M.text_trim(table.concat(lines, "\n"))
 end
 
 ---The buffer's lines. Every part keeps at least one line to write on.
@@ -72,6 +84,14 @@ function M.compose(blocks, headings)
   return lines
 end
 
+---Is a heading, or its id, inside the line? A lone separator is only a
+---character somebody's text happens to have.
+---@param line string
+---@return boolean
+local function heading_inside(line)
+  return line:find(M.SEPARATOR .. "[%w_%-]+" .. M.SEPARATOR) ~= nil
+end
+
 ---Split the buffer's lines at the headings. nil when a heading was changed,
 ---moved into another line, copied, or is not known.
 ---@param lines string[]
@@ -82,7 +102,7 @@ function M.parse(lines, headings)
   local part = blocks.body
   local seen = {}
   for _, line in ipairs(lines) do
-    if line:find(M.SEPARATOR, 1, true) then
+    if heading_inside(line) then
       local id = M.heading_id(line)
       if not id or seen[id] or headings[id] ~= line then
         return nil
@@ -145,39 +165,116 @@ local function leftovers_drop(lines_old, lines_new, removed)
   return kept
 end
 
+---How many separators are in lines that are not headings: a piece of a
+---heading that was cut up leaves one.
+---@param lines string[]
+---@return integer
+local function separators_loose(lines)
+  local count = 0
+  for _, line in ipairs(lines) do
+    if not heading_inside(line) then
+      local _, found = line:gsub(M.SEPARATOR, "")
+      count = count + found
+    end
+  end
+  return count
+end
+
+---Were comments put in another order with their text left behind (:m on a
+---heading, :sort)? Moving whole comments is fine.
+---@param before fathom.ListBlocks
+---@param after fathom.ListBlocks
+---@return boolean
+local function text_left_behind(before, after)
+  local texts, place = {}, {}
+  for index, draft in ipairs(before.drafts) do
+    texts[draft.id], place[draft.id] = M.lines_text(draft.lines), index
+  end
+  local reordered, changed = false, M.lines_text(before.body) ~= M.lines_text(after.body)
+  local last = 0
+  for _, draft in ipairs(after.drafts) do
+    local index = place[draft.id]
+    if index then
+      reordered = reordered or index < last
+      last = math.max(last, index)
+      changed = changed or texts[draft.id] ~= M.lines_text(draft.lines)
+    end
+  end
+  if reordered and changed then
+    return true
+  end
+  -- :sort keeps the headings in order but gathers the text elsewhere.
+  local emptied = 0
+  for _, draft in ipairs(after.drafts) do
+    if texts[draft.id] and texts[draft.id] ~= "" and M.lines_text(draft.lines) == "" then
+      emptied = emptied + 1
+    end
+  end
+  return emptied > 1 and changed and #M.lines_text(after.body) > #M.lines_text(before.body)
+end
+
+---@class fathom.ListEditOpts
+---@field inserting boolean|nil the edit was made in insert mode
+---@field history boolean|nil the lines are an earlier state, back by undo or redo: they are taken as they are
+---@field texts table<string, string>|nil the text of each draft taken out of the list, by id
+
 ---Read an edit of the buffer. A heading is gone on purpose only when whole
 ---lines were deleted in normal or visual mode; replaced or emptied (cc) it
----counts as damaged.
+---counts as damaged. A heading pasted back brings its own text along, and the
+---lines it landed on stay with the comment above.
 ---@param lines_old string[] the lines before the edit
 ---@param lines_new string[]
 ---@param headings table<string, string> of every draft shown so far, removed ones too
----@param inserting boolean the edit was made in insert mode
+---@param opts fathom.ListEditOpts|nil
 ---@return fathom.ListBlocks|nil blocks nil when the edit damages a heading
 ---@return string[]|nil removed ids of the drafts whose heading was deleted
-function M.edit_read(lines_old, lines_new, headings, inserting)
+function M.edit_read(lines_old, lines_new, headings, opts)
+  opts = opts or {}
   local blocks = M.parse(lines_new, headings)
-  if not blocks then
+  local before = M.parse(lines_old, headings)
+  if not blocks or not before then
     return nil
   end
-  local present = {}
+  local present, shown = {}, {}
   for _, draft in ipairs(blocks.drafts) do
     present[draft.id] = true
   end
   local removed, removed_set = {}, {}
-  for _, line in ipairs(lines_old) do
-    local id = M.heading_id(line)
-    if id and not present[id] then
-      table.insert(removed, id)
-      removed_set[id] = true
+  for _, draft in ipairs(before.drafts) do
+    shown[draft.id] = true
+    if not present[draft.id] then
+      table.insert(removed, draft.id)
+      removed_set[draft.id] = true
     end
   end
-  if #removed == 0 then
+  if opts.history then
     return blocks, removed
   end
-  if inserting or #lines_new >= #lines_old then
+  if separators_loose(lines_new) > separators_loose(lines_old) and #removed > 0 then
     return nil
   end
-  return M.parse(leftovers_drop(lines_old, lines_new, removed_set), headings), removed
+  if #removed > 0 then
+    if opts.inserting or #lines_new >= #lines_old then
+      return nil
+    end
+    blocks = M.parse(leftovers_drop(lines_old, lines_new, removed_set), headings)
+    if not blocks then
+      return nil
+    end
+  end
+  if text_left_behind(before, blocks) then
+    return nil
+  end
+  local above = blocks.body
+  for _, draft in ipairs(blocks.drafts) do
+    local text = not shown[draft.id] and opts.texts and opts.texts[draft.id] or nil
+    if text and M.lines_text(draft.lines) ~= M.text_trim(text) then
+      vim.list_extend(above, draft.lines)
+      draft.lines = M.text_lines(text)
+    end
+    above = draft.lines
+  end
+  return blocks, removed
 end
 
 ---Make `buf` hold `lines`, replacing only the lines that differ, so the

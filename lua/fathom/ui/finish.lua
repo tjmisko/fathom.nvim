@@ -76,7 +76,9 @@ M.DESTINATIONS = {
 ---@field send table<string, boolean> destinations switched on
 ---@field cursor integer what the cursor is in: 0 is the review body; 1.. the drafts
 ---@field empty table<string, boolean> drafts whose text is deleted in the list, by id; the review keeps their last text
----@field taken table<string, { draft: fathom.Draft, archived: string|nil }> drafts taken out here, by id, for undo
+---@field taken table<string, { draft: fathom.Draft, archived: string|nil, moved: boolean|nil }> drafts taken out here, by id, for undo; `moved` when their text is in the body
+---@field text_before table<string, string> each draft's text when insert mode was entered: what an emptied one keeps
+---@field unpushed_late fathom.FinishUnpushed|false|nil what the unpushed check found while sending
 ---@field sending fathom.FinishSending[]|nil while sending, and after a success
 ---@field failed { verbs: string[], errors: string[] }|nil after a failed send
 ---@field prompt_written boolean the export is in the prompt; quit after the round
@@ -132,6 +134,7 @@ function M.state_new(opts)
     cursor = 0,
     empty = {},
     taken = {},
+    text_before = {},
     sending = nil,
     failed = nil,
     prompt_written = false,
@@ -262,7 +265,19 @@ function M.state_outdated_count(state)
   return count
 end
 
----Why Enter cannot send now; nil when it can.
+local NO_TEXT = "A comment has no text: write it, or dd its heading"
+local ISSUE_POSTING = "an issue is being created from it"
+
+---Is an issue being made from the draft right now?
+---@param state fathom.FinishState
+---@param id string
+---@return boolean
+local function draft_posting(state, id)
+  local issue = state.issues[id]
+  return issue ~= nil and issue.status == "posting"
+end
+
+---Why <leader>Enter cannot send now; nil when it can.
 ---@param state fathom.FinishState
 ---@return string|nil
 function M.state_blocker(state)
@@ -281,7 +296,7 @@ function M.state_blocker(state)
     return "Creating an issue; wait for GitHub to answer"
   end
   if next(state.empty) then
-    return "A comment has no text: write it, or dd its heading"
+    return NO_TEXT
   end
   local outdated = M.state_outdated_count(state)
   if state.send.github and outdated > 0 then
@@ -325,12 +340,14 @@ function M.state_sentence(state)
 end
 
 ---Record what the unpushed-commit check found; nil or a count of 0 clears it.
----Ignored while sending, so a send's statuses keep the words they started with.
+---Kept for after the send while sending, so a send's statuses keep the words
+---they started with.
 ---@param state fathom.FinishState
 ---@param unpushed fathom.FinishUnpushed|nil
 ---@return boolean changed
 function M.state_unpushed_set(state, unpushed)
   if state.sending then
+    state.unpushed_late = unpushed or false
     return false
   end
   if type(unpushed) ~= "table" or type(unpushed.count) ~= "number" or unpushed.count < 1 or type(unpushed.plan) ~= "table" then
@@ -486,6 +503,10 @@ function M.state_send_settle(state, id, err)
   end
   state.sending = nil
   state.failed = { verbs = verbs, errors = errors }
+  if state.unpushed_late ~= nil then
+    M.state_unpushed_set(state, state.unpushed_late or nil)
+    state.unpushed_late = nil
+  end
   return "failed"
 end
 
@@ -549,13 +570,19 @@ function M.state_draft_body_move(state, id)
   if not draft then
     return nil, "no draft " .. tostring(id)
   end
+  if draft_posting(state, id) then
+    return nil, ISSUE_POSTING
+  end
+  if state.empty[id] then
+    return nil, NO_TEXT
+  end
   local refused = state.refused ~= nil and state.refused[id] ~= nil
   local entry, err = core_review.review_draft_to_body(state.review, id, { refused = refused })
   if not entry then
     return nil, err
   end
   state_draft_forget(state, id)
-  state.taken[id] = { draft = draft }
+  state.taken[id] = { draft = draft, moved = true }
   return draft
 end
 
@@ -574,9 +601,8 @@ function M.state_draft_delete_blocker(state, id)
   if state.review.submission then
     return "the review is being submitted; drafts are frozen"
   end
-  local issue = state.issues[id]
-  if issue and issue.status == "posting" then
-    return "an issue is being created from it"
+  if draft_posting(state, id) then
+    return ISSUE_POSTING
   end
   return nil
 end
@@ -648,7 +674,7 @@ end
 ---@param state fathom.FinishState
 ---@return fathom.ListBlocks
 function M.state_blocks(state)
-  local body = vim.split(vim.trim(state.review.body or ""), "\n", { plain = true })
+  local body = vim.split(finish_list.text_trim(state.review.body or ""), "\n", { plain = true })
   local blocks = { body = body, drafts = {} }
   if #state.review.drafts > 0 then
     table.insert(body, "")
@@ -675,6 +701,12 @@ function M.state_edit_blocker(state, blocks, removed)
       return blocked
     end
   end
+  for _, block in ipairs(blocks.drafts) do
+    local draft = draft_posting(state, block.id) and core_review.review_draft_find(state.review, block.id)
+    if draft and finish_list.lines_text(block.lines) ~= finish_list.text_trim(draft.body) then
+      return ISSUE_POSTING
+    end
+  end
   local submission = state.review.submission
   if not submission then
     return nil
@@ -684,7 +716,7 @@ function M.state_edit_blocker(state, blocks, removed)
   end
   for index, block in ipairs(blocks.drafts) do
     local draft, at = core_review.review_draft_find(state.review, block.id)
-    if not draft or at ~= index or finish_list.lines_text(block.lines) ~= vim.trim(draft.body) then
+    if not draft or at ~= index or finish_list.lines_text(block.lines) ~= finish_list.text_trim(draft.body) then
       return "the review is being submitted; drafts are frozen"
     end
   end
@@ -698,26 +730,41 @@ end
 ---@param blocks fathom.ListBlocks
 ---@param removed string[]
 ---@param archive fun(draft: fathom.Draft): string|nil, string|nil put a draft in the archive before it is deleted; its path, or nil and why not
+---@param moved table<string, boolean>|nil removed drafts whose text is in the body, so not deleted (redo of <leader>b)
 ---@return boolean|nil ok
----@return string|nil err nothing was changed, but for drafts deleted before the one that failed
-function M.state_edit_apply(state, blocks, removed, archive)
+---@return string|nil err nothing was changed
+function M.state_edit_apply(state, blocks, removed, archive, moved)
   local blocked = M.state_edit_blocker(state, blocks, removed)
   if blocked then
     return nil, blocked
   end
   local review = state.review
+  -- All in the archive before any is deleted.
+  local taken_now = {}
   for _, id in ipairs(removed) do
     local draft = core_review.review_draft_find(review, id)
     ---@cast draft fathom.Draft
-    local archived, archive_err = archive(draft)
-    if not archived then
-      return nil, "could not archive the draft: " .. tostring(archive_err)
+    if moved and moved[id] then
+      taken_now[id] = { draft = draft, moved = true }
+    else
+      local archived, archive_err = archive(draft)
+      if not archived then
+        for _, taken in pairs(taken_now) do
+          if taken.archived then
+            vim.fn.delete(taken.archived)
+          end
+        end
+        return nil, "could not archive the draft: " .. tostring(archive_err)
+      end
+      taken_now[id] = { draft = draft, archived = archived }
     end
+  end
+  for id, taken in pairs(taken_now) do
     M.state_draft_delete(state, id)
-    state.taken[id] = { draft = draft, archived = archived }
+    state.taken[id] = taken
   end
   local body = finish_list.lines_text(blocks.body)
-  if body ~= vim.trim(review.body or "") then
+  if body ~= finish_list.text_trim(review.body or "") then
     core_review.review_body_set(review, body)
   end
   local place = {}
@@ -731,15 +778,15 @@ function M.state_edit_apply(state, blocks, removed, archive)
       if taken.archived then
         vim.fn.delete(taken.archived)
       end
-      if finish_list.lines_text(block.lines) == "" then
-        -- The heading alone was pasted back (dd, p): its text comes along.
-        block.lines = finish_list.text_lines(taken.draft.body)
-      end
     end
     local draft = core_review.review_draft_find(review, id)
     local text = finish_list.lines_text(block.lines)
+    if draft and text == "" and not state.empty[id] then
+      -- Backspaced away letter by letter: the whole text stays, not the last letter.
+      core_review.review_draft_edit(review, id, { body = state.text_before[id] })
+    end
     state.empty[id] = text == "" or nil
-    if draft and text ~= "" and text ~= vim.trim(draft.body) then
+    if draft and text ~= "" and text ~= finish_list.text_trim(draft.body) then
       core_review.review_draft_edit(review, id, { body = text })
     end
   end
@@ -788,6 +835,9 @@ function M.state_issue_begin(state, id)
   local issue = state.issues[id]
   if issue and issue.status == "posting" then
     return nil, "already creating an issue from this draft"
+  end
+  if state.empty[id] then
+    return nil, NO_TEXT
   end
   state.issues[id] = { status = "posting" }
   return draft
@@ -986,7 +1036,8 @@ end
 ---@param state fathom.FinishState
 ---@param canvas fathom.Canvas
 ---@param frame_count integer
-local function status_line(state, canvas, frame_count)
+---@param width integer cells a line may take; reasons wrap, for nothing else shows them
+local function status_line(state, canvas, frame_count, width)
   local pad = { frame.spaces(PAD), nil }
   if state.sending then
     local chunks = { pad }
@@ -1019,12 +1070,18 @@ local function status_line(state, canvas, frame_count)
       table.insert(chunks, { "  <leader>b", "FathomKey" })
       table.insert(chunks, { " moves " .. draft_describe(refused) .. " to the body", "FathomAction" })
     end
-    table.insert(chunks, { "  ✗ " .. reason, "FathomMuted" })
-    return canvas.line(chunks)
+    canvas.line(chunks)
+    for index, text in ipairs(frame.text_wrap(reason, width - 2)) do
+      canvas.line({ pad, { index == 1 and "✗ " or "  ", "FathomError" }, { text, "FathomMuted" } })
+    end
+    return
   end
   local blocked = M.state_blocker(state)
   if blocked then
-    return canvas.line({ pad, { blocked, "FathomWarn" } })
+    for _, text in ipairs(frame.text_wrap(blocked, width)) do
+      canvas.line({ pad, { text, "FathomWarn" } })
+    end
+    return
   end
   return canvas.line({ pad, { "<leader>⏎", "FathomKey" }, { "  " .. M.state_sentence(state), "FathomAction" } })
 end
@@ -1134,7 +1191,7 @@ function M.render_header(state, info, width, frame_count)
   end
   canvas.line()
 
-  status_line(state, canvas, frame_count or 0)
+  status_line(state, canvas, frame_count or 0, inner)
   return canvas
 end
 
@@ -1293,6 +1350,9 @@ end
 ---@field lines string[] the list's text as last read into the review
 ---@field headings table<string, string> heading lines by draft id, of drafts taken out too
 ---@field unsaved boolean edits typed since the review was last written
+---@field save_failed boolean the last write did not work, so :q must not drop the edits
+---@field history table<integer, { lines: string[], moved: table<string, boolean> }> the list at each undo state
+---@field after_insert fun()[] what waits for insert mode to end
 ---@field persistable boolean
 ---@field prompt fathom.PromptTarget|nil
 ---@field timer uv.uv_timer_t|nil
@@ -1349,8 +1409,12 @@ local function session_name(session)
   return "#" .. tostring(session.number)
 end
 
+-- Set below: the list follows a review that a save merged with the disk's.
+local list_rebuild
+
 ---The review with its body, decision, submission record and drafts, saved
----so a pause keeps them.
+---so a pause keeps them. Saving takes in what was written elsewhere since
+---(another Neovim, a comment added in the diff), which the list then shows.
 ---@param screen fathom.FinishScreen
 ---@return boolean|nil ok
 ---@return string|nil err
@@ -1358,24 +1422,54 @@ local function review_save(screen)
   if not screen.persistable then
     return nil, "the review cannot be saved (no owner/name repo or commit)"
   end
-  local ok, err = core_review.review_save(screen.state.review)
+  local ok, err, merged = core_review.review_save(screen.state.review)
+  screen.save_failed = not ok
+  if frame.frame_is_open(screen.frame) then
+    -- A modified buffer makes :q and :wq refuse.
+    vim.bo[screen.frame.list_buf].modified = not ok
+  end
   if not ok then
     notify("Could not save the review: " .. tostring(err), vim.log.levels.WARN)
     return nil, err
   end
   screen.unsaved = false
+  if merged then
+    list_rebuild(screen)
+  end
   return true
 end
 
 ---@param screen fathom.FinishScreen
+---@return boolean|nil ok
 local function review_archive(screen)
   if not screen.persistable then
-    return
+    return true
   end
   local ok, err = core_review.review_archive(screen.state.review)
   if not ok then
     notify("Could not archive the review: " .. tostring(err), vim.log.levels.WARN)
+    return nil
   end
+  -- Closing the screen must not write the live file again.
+  screen.unsaved = false
+  return true
+end
+
+---Is a send or an issue on its way to GitHub?
+---@param screen fathom.FinishScreen
+---@return boolean
+local function screen_busy(screen)
+  return screen.state.sending ~= nil or M.state_issue_busy(screen.state)
+end
+
+---Is this still the review that is open?
+---@param session table
+---@return boolean
+local function session_open(session)
+  if session.kind == "local" then
+    return require("fathom.review_local").session == session
+  end
+  return require("fathom.pr").session == session
 end
 
 ---@param screen fathom.FinishScreen
@@ -1487,6 +1581,18 @@ local function cursor_read(screen)
   end
 end
 
+---Remember the list at the current undo state, to know it again after u and
+---<C-r>.
+---@param screen fathom.FinishScreen
+local function history_record(screen)
+  local moved = {}
+  for id, taken in pairs(screen.state.taken) do
+    moved[id] = taken.moved
+  end
+  local seq = vim.fn.undotree(screen.frame.list_buf).seq_cur
+  screen.history[seq] = { lines = screen.lines, moved = moved }
+end
+
 ---Write the list's text. `undoable` joins it to the edit it completes;
 ---otherwise the undo history starts over, for changes undo must not cross.
 ---@param screen fathom.FinishScreen
@@ -1505,10 +1611,27 @@ local function list_write(screen, lines, undoable)
     vim.api.nvim_buf_set_lines(buf, 0, 1, false, { (vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1]) })
     finish_list.buf_write(buf, lines)
     vim.bo[buf].undolevels = levels
+    screen.history = {}
   end
   vim.bo[buf].modifiable = modifiable
-  vim.bo[buf].modified = false
+  vim.bo[buf].modified = screen.save_failed
   screen.lines = lines
+  history_record(screen)
+end
+
+---Write the list anew from the review.
+---@param screen fathom.FinishScreen
+list_rebuild = function(screen)
+  if not frame.frame_is_open(screen.frame) then
+    return
+  end
+  for _, draft in ipairs(screen.state.review.drafts) do
+    screen.headings[draft.id] = finish_list.heading(draft.id, M.draft_label(screen.state, draft))
+  end
+  screen.state.empty, screen.state.taken = {}, {}
+  list_write(screen, finish_list.compose(M.state_blocks(screen.state), screen.headings), false)
+  cursor_read(screen)
+  draw(screen)
 end
 
 ---@param screen fathom.FinishScreen
@@ -1528,7 +1651,7 @@ local function list_draft_remove(screen, id, undoable, body)
     return draft.id ~= id
   end, blocks.drafts)
   if body then
-    blocks.body = vim.split(vim.trim(body), "\n", { plain = true })
+    blocks.body = vim.split(finish_list.text_trim(body), "\n", { plain = true })
     if #blocks.drafts > 0 then
       table.insert(blocks.body, "")
     end
@@ -1549,35 +1672,65 @@ local function draft_archive(screen, draft)
   return core_review.review_draft_archive(screen.state.review, draft)
 end
 
+---Keep the cursor off a heading in insert mode, so typing never lands on
+---one: past it in the direction it came from.
+---@param screen fathom.FinishScreen
+---@param row_from integer|nil the row the cursor was on
+local function cursor_off_heading(screen, row_from)
+  local lines = screen.lines
+  local row = vim.api.nvim_win_get_cursor(0)[1]
+  if not lines[row] or not finish_list.heading_id(lines[row]) then
+    return
+  end
+  local target = finish_list.text_row(lines, row)
+  if row_from and row_from > row and row > 1 then
+    target = row - 1
+  end
+  pcall(vim.api.nvim_win_set_cursor, 0, { target, 0 })
+end
+
 ---Read an edit of the list into the review. One that damages a heading, or
 ---changes frozen drafts, is undone.
 ---@param screen fathom.FinishScreen
+---@return boolean changed the text was not as last read
 local function list_sync(screen)
   local buf = screen.frame.list_buf
   local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-  vim.bo[buf].modified = false
+  vim.bo[buf].modified = screen.save_failed
   if vim.deep_equal(lines, screen.lines) then
-    return
+    return false
   end
+  local state = screen.state
   local inserting = vim.api.nvim_get_mode().mode:match("^[iR]") ~= nil
-  local blocks, removed = finish_list.edit_read(screen.lines, lines, screen.headings, inserting)
-  local ok, err = nil, "A heading stays as it is; dd on it deletes the comment"
+  local earlier = screen.history[vim.fn.undotree(buf).seq_cur]
+  local history = earlier ~= nil and vim.deep_equal(earlier.lines, lines)
+  local texts = {}
+  for id, taken in pairs(state.taken) do
+    texts[id] = taken.draft.body
+  end
+  local blocks, removed = finish_list.edit_read(screen.lines, lines, screen.headings, {
+    inserting = inserting,
+    history = history,
+    texts = texts,
+  })
+  local moved = history and earlier.moved or {}
+  local ok, err = nil, "A heading stays as it is: dd on it deletes the comment"
   if blocks then
-    ok, err = M.state_edit_apply(screen.state, blocks, removed or {}, function(draft)
+    ok, err = M.state_edit_apply(state, blocks, removed or {}, function(draft)
       return draft_archive(screen, draft)
-    end)
+    end, moved)
   end
   -- What follows belongs to the edit, so one u takes both back. Refused
   -- right after an undo, where nothing needs joining.
   pcall(vim.cmd, "undojoin")
   if not blocks or not ok then
     list_write(screen, screen.lines, true)
-    if inserting and finish_list.heading_id(vim.api.nvim_get_current_line()) then
-      vim.cmd("stopinsert")
+    if inserting then
+      cursor_off_heading(screen)
     end
     notify(tostring(err), vim.log.levels.WARN)
     draw(screen)
-    return
+    return true
   end
   list_write(screen, finish_list.compose(blocks, screen.headings), true)
   cursor_read(screen)
@@ -1585,11 +1738,15 @@ local function list_sync(screen)
   if not inserting then
     review_save(screen)
   end
-  if #(removed or {}) > 0 then
-    local one = #removed == 1
-    notify(string.format("Deleted %s; u or :Fathom restore brings %s back", one and "the comment" or (#removed .. " comments"), one and "it" or "them"))
+  local deleted = #vim.tbl_filter(function(id)
+    return not moved[id]
+  end, removed or {})
+  if deleted > 0 then
+    local one = deleted == 1
+    notify(string.format("Deleted %s; u or :Fathom restore brings %s back", one and "the comment" or (deleted .. " comments"), one and "it" or "them"))
   end
   draw(screen)
+  return true
 end
 
 ---@param screen fathom.FinishScreen
@@ -1605,6 +1762,11 @@ end
 ---@param session table
 ---@param message string
 local function session_end(session, message)
+  if not session_open(session) then
+    -- Another review may be open by now: leave it and its marks alone.
+    notify(message)
+    return
+  end
   require("fathom.reviewed").clear()
   pcall(function()
     require("fathom.ui.signs").clear_all()
@@ -1639,16 +1801,49 @@ local function session_pause(session)
   require("fathom.pr").close_session()
 end
 
+---Run `fn` when closing windows cannot catch someone typing: at once on the
+---finish screen, else in normal mode with no float focused.
+---@param fn fun()
+local function when_idle(fn)
+  local floating = vim.api.nvim_win_get_config(0).relative ~= ""
+  if vim.api.nvim_get_mode().mode == "n" and not floating then
+    fn()
+    return
+  end
+  vim.defer_fn(function()
+    when_idle(fn)
+  end, 200)
+end
+
+---End the round after a send, or after <leader>x.
 ---@param screen fathom.FinishScreen
 ---@param message string
 local function round_end(screen, message)
   local quit = screen.state.prompt_written
-  review_archive(screen)
   close(screen)
   session_end(screen.session, message)
   if quit then
     agent.agent_session_end()
   end
+end
+
+---A send finished with the screen closed: the review ends, but Neovim does
+---not, for someone may be editing in it.
+---@param screen fathom.FinishScreen
+---@param message string
+local function round_end_away(screen, message)
+  local session = screen.session
+  if screen.state.prompt_written then
+    message = message .. ". Quit Neovim (:qa) to hand the prompt back to the agent"
+  end
+  if not session_open(session) then
+    session_end(session, message)
+    return
+  end
+  when_idle(function()
+    session.quit_after = nil
+    session_end(session, message)
+  end)
 end
 
 ---@param screen fathom.FinishScreen
@@ -1666,6 +1861,13 @@ local function settle(screen, id, err)
   end
   draw(screen)
   if result == "failed" then
+    if not frame.frame_is_open(screen.frame) then
+      local failed = screen.state.failed or { verbs = {}, errors = {} }
+      notify(
+        string.format("Could not %s (%s): %s. The review is kept; finish it again to retry", table.concat(failed.verbs, " or "), session_name(screen.session), table.concat(failed.errors, "; ")),
+        vim.log.levels.ERROR
+      )
+    end
     return
   end
   local done = {}
@@ -1677,7 +1879,13 @@ local function settle(screen, id, err)
     message = message .. " (#" .. screen.session.number .. ")"
   end
   vim.defer_fn(function()
-    round_end(screen, message)
+    review_archive(screen)
+    screen.state.sending = nil
+    if frame.frame_is_open(screen.frame) then
+      round_end(screen, message)
+    else
+      round_end_away(screen, message)
+    end
   end, M.CLOSE_DELAY_MS)
 end
 
@@ -1793,6 +2001,22 @@ local function github_send(screen, callback)
   end)
 end
 
+---Turn the spinners while something is on its way.
+---@param screen fathom.FinishScreen
+local function timer_start(screen)
+  if screen.timer then
+    return
+  end
+  screen.timer = vim.uv.new_timer()
+  screen.timer:start(80, 80, vim.schedule_wrap(function()
+    if not screen_busy(screen) then
+      return
+    end
+    screen.frame_count = screen.frame_count + 1
+    draw(screen)
+  end))
+end
+
 ---@param screen fathom.FinishScreen
 local function send(screen)
   local state = screen.state
@@ -1811,14 +2035,7 @@ local function send(screen)
   end
   local markdown = agent.agent_export(state.review)
   screen.frame_count = 0
-  screen.timer = vim.uv.new_timer()
-  screen.timer:start(80, 80, vim.schedule_wrap(function()
-    if not state.sending then
-      return
-    end
-    screen.frame_count = screen.frame_count + 1
-    draw(screen)
-  end))
+  timer_start(screen)
   draw(screen)
   -- Copy first entries: the loop below may settle and end the round.
   local ids = vim.tbl_map(function(entry)
@@ -1889,12 +2106,12 @@ end
 ---@param screen fathom.FinishScreen
 local function issue_create(screen)
   local state, session = screen.state, screen.session
-  local draft = draft_under_cursor(screen)
-  if not draft then
-    return
-  end
   if not screen_is_pr(screen) then
     notify("Issues are made from a pull request review", vim.log.levels.WARN)
+    return
+  end
+  local draft = draft_under_cursor(screen)
+  if not draft then
     return
   end
   local begun, err = M.state_issue_begin(state, draft.id)
@@ -1908,16 +2125,7 @@ local function issue_create(screen)
     old_commit = old_revision(screen)
   end
   local url = type(snapshot.url) == "string" and snapshot.url ~= "" and snapshot.url or nil
-  if not screen.timer then
-    screen.timer = vim.uv.new_timer()
-    screen.timer:start(80, 80, vim.schedule_wrap(function()
-      if not M.state_issue_busy(state) then
-        return
-      end
-      screen.frame_count = screen.frame_count + 1
-      draw(screen)
-    end))
-  end
+  timer_start(screen)
   draw(screen)
   local id = draft.id
   local pr_ref = (session.repo.remote or "origin") .. "/pr/" .. session.number
@@ -1936,19 +2144,38 @@ local function issue_create(screen)
       title = issue.title,
       body = issue.body,
     }, nil, function(create_err, created)
-      local left = M.state_issue_settle(state, id, create_err, created)
-      if left then
-        if frame.frame_is_open(screen.frame) then
-          -- The issue exists now: undo must not bring the draft back.
-          list_draft_remove(screen, id, false)
+      local function land()
+        local left = M.state_issue_settle(state, id, create_err, created)
+        if left then
+          if frame.frame_is_open(screen.frame) then
+            -- The issue exists now: undo must not bring the draft back.
+            list_draft_remove(screen, id, false)
+          end
+          -- Nor may a yanked heading.
+          screen.headings[id] = nil
+          review_save(screen)
         end
-        review_save(screen)
-        notify(string.format("Created issue #%d from the draft on %s", created.number, draft_describe(left)))
+        if not screen_busy(screen) then
+          timer_stop(screen)
+        end
+        draw(screen)
       end
-      if not M.state_issue_busy(state) and not state.sending then
-        timer_stop(screen)
+      if created and not create_err then
+        notify(string.format("Created issue #%d from the draft on %s", created.number, draft_describe(draft)))
+      elseif not frame.frame_is_open(screen.frame) then
+        notify("Could not create the issue; the comment is kept: " .. tostring(create_err), vim.log.levels.ERROR)
       end
-      draw(screen)
+      -- Taking the comment away under someone's insert mode would put the
+      -- rest of their typing into the next one.
+      local under_cursor = frame.frame_is_open(screen.frame)
+        and vim.api.nvim_get_current_win() == screen.frame.list_win
+        and vim.api.nvim_get_mode().mode:match("^[iR]")
+        and (state.review.drafts[state.cursor] or {}).id == id
+      if under_cursor then
+        table.insert(screen.after_insert, land)
+        return
+      end
+      land()
     end)
   end)
 end
@@ -2061,12 +2288,15 @@ local function archive(screen)
   end
   local count = #state.review.drafts
   local message = string.format("Archived %d draft%s of %s", count, count == 1 and "" or "s", session_name(screen.session))
+  if not review_archive(screen) then
+    return
+  end
   round_end(screen, message)
 end
 
 ---The screen's keys, by section, for the maps and for <leader>?.
 ---@param screen fathom.FinishScreen
----@return { title: string, keys: { key: string, desc: string, fn: fun()|nil }[] }[] keys without `fn` are Vim's own
+---@return { title: string, keys: { key: string, desc: string, fn: fun()|nil, hidden: boolean|nil }[] }[] keys without `fn` are Vim's own
 local function key_sections(screen)
   local state = screen.state
   local is_pr = screen_is_pr(screen)
@@ -2093,6 +2323,16 @@ local function key_sections(screen)
           draw(screen)
         end,
       })
+    else
+      -- Mapped all the same: unmapped, the key after <leader> would edit the text.
+      table.insert(send_to, {
+        key = "<leader>" .. destination.key,
+        desc = destination.label .. " is not offered here",
+        hidden = true,
+        fn = function()
+          notify(destination.id == "github" and "A local review has no pull request to send to" or "Not opened from an agent's prompt", vim.log.levels.WARN)
+        end,
+      })
     end
   end
   local comment = {
@@ -2108,11 +2348,9 @@ local function key_sections(screen)
       draft_to_body(screen)
     end },
   }
-  if is_pr then
-    table.insert(comment, { key = "<leader>i", desc = "Make it a GitHub issue", fn = function()
-      issue_create(screen)
-    end })
-  end
+  table.insert(comment, { key = "<leader>i", desc = "Make it a GitHub issue", hidden = not is_pr, fn = function()
+    issue_create(screen)
+  end })
   return {
     { title = "Review", keys = vim.list_extend(vim.list_extend(decide, send_to), {
       { key = "<leader><CR>", desc = "Send", fn = function()
@@ -2139,6 +2377,9 @@ local function help_lines(sections)
   local help = require("fathom.ui.help")
   local width = 0
   for _, section in ipairs(sections) do
+    section.keys = vim.tbl_filter(function(entry)
+      return not entry.hidden
+    end, section.keys)
     for _, entry in ipairs(section.keys) do
       width = math.max(width, #entry.key)
     end
@@ -2156,7 +2397,12 @@ local function keys_setup(screen)
   local buf = screen.frame.list_buf
   local sections = key_sections(screen)
   local function map(lhs, fn, desc)
-    vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true, desc = desc })
+    vim.keymap.set({ "n", "x" }, lhs, function()
+      if vim.api.nvim_get_mode().mode ~= "n" then
+        vim.cmd.normal({ "\27", bang = true }) -- out of visual mode first
+      end
+      fn()
+    end, { buffer = buf, nowait = true, desc = desc })
   end
   for _, section in ipairs(sections) do
     for _, entry in ipairs(section.keys) do
@@ -2190,6 +2436,15 @@ function M.fold_text()
   return chunks
 end
 
+---@param screen fathom.FinishScreen
+local function after_insert_run(screen)
+  local waiting = screen.after_insert
+  screen.after_insert = {}
+  for _, fn in ipairs(waiting) do
+    fn()
+  end
+end
+
 ---Make the list a normal buffer to write in, read into the review as it changes.
 ---@param screen fathom.FinishScreen
 local function list_setup(screen)
@@ -2204,6 +2459,7 @@ local function list_setup(screen)
   list_write(screen, finish_list.compose(M.state_blocks(screen.state), screen.headings), false)
 
   local wo = vim.wo[win]
+  wo.winfixbuf = true -- :b and :e other would leave the box around another buffer
   wo.wrap, wo.linebreak, wo.breakindent = true, true, true
   wo.list, wo.colorcolumn = false, ""
   wo.fillchars = "eob: ,fold: "
@@ -2219,10 +2475,23 @@ local function list_setup(screen)
   on({ "TextChanged", "TextChangedI", "TextChangedP" }, function()
     list_sync(screen)
   end)
-  on({ "CursorMoved", "CursorMovedI" }, function()
+  local row_last = 1
+  on({ "CursorMoved", "CursorMovedI" }, function(event)
+    if event.event == "CursorMovedI" then
+      -- Before TextChangedI: an edit that reached a heading is undone first.
+      -- An edit that ends on one (backspace) goes on under it, not above.
+      local changed = list_sync(screen)
+      cursor_off_heading(screen, not changed and row_last or nil)
+    end
+    row_last = vim.api.nvim_win_get_cursor(0)[1]
     cursor_read(screen)
   end)
   on("InsertEnter", function()
+    for _, draft in ipairs(screen.state.review.drafts) do
+      if not screen.state.empty[draft.id] then
+        screen.state.text_before[draft.id] = draft.body
+      end
+    end
     -- i, a or A on a heading writes in the comment's text.
     local row = vim.api.nvim_win_get_cursor(0)[1]
     if finish_list.heading_id(vim.api.nvim_get_current_line()) then
@@ -2230,10 +2499,30 @@ local function list_setup(screen)
       vim.api.nvim_win_set_cursor(0, { finish_list.text_row(screen.lines, row), 0 })
     end
   end)
-  on("InsertLeave", function()
-    if screen.unsaved then
+  -- ModeChanged, not InsertLeave: <C-c> skips that one.
+  vim.api.nvim_create_autocmd("ModeChanged", {
+    group = screen.frame.augroup,
+    pattern = "*:n",
+    callback = function()
+      if vim.api.nvim_get_current_buf() ~= buf then
+        return
+      end
+      after_insert_run(screen)
+      if screen.unsaved then
+        review_save(screen)
+      end
+    end,
+  })
+  -- Back from the diff, where comments may have been added.
+  on("WinEnter", function()
+    local path = core_review.review_path(screen.state.review)
+    if not screen.state.sending and path and vim.uv.fs_stat(path) then
       review_save(screen)
     end
+  end)
+  -- :e, which would leave the buffer empty.
+  on("BufReadCmd", function()
+    list_rebuild(screen)
   end)
   on("BufWriteCmd", function()
     list_sync(screen)
@@ -2324,12 +2613,65 @@ local function header_info(session, review)
   }
 end
 
+---Show a screen in a box of its own: a new one, or one that was closed while
+---it was sending or making an issue, whose answers it still gets.
+---@param screen fathom.FinishScreen
+local function screen_show(screen)
+  local footer = {
+    { " :q", "FathomKey" }, { " back   ", "FathomMuted" },
+    { "<leader>?", "FathomKey" }, { " all keys ", "FathomMuted" },
+  }
+  screen.frame = frame.frame_open({
+    title = "Finish review",
+    width = M.WIDTH,
+    list_height_min = M.LIST_HEIGHT_MIN,
+    footer = footer,
+    on_resize = function()
+      draw(screen)
+    end,
+    on_close = function()
+      timer_stop(screen)
+      if current == screen then
+        current = nil
+      end
+      after_insert_run(screen)
+      if screen.unsaved then
+        review_save(screen)
+      end
+      -- Drafts may have changed here (deleted, moved to the body, made issues).
+      vim.schedule(function()
+        pcall(function()
+          require("fathom.ui.signs").refresh()
+        end)
+      end)
+    end,
+  })
+  vim.bo[screen.frame.list_buf].filetype = "fathom_finish"
+  current = screen
+  list_setup(screen)
+  keys_setup(screen)
+  if screen_busy(screen) then
+    vim.bo[screen.frame.list_buf].modifiable = screen.state.sending == nil
+    timer_start(screen)
+  end
+  draw(screen)
+end
+
 ---Open the finish screen for a review session: a PR's, or a local one
 ---(GitHub hidden). The drafts come from the review file only.
 ---@param session table
 function M.open(session)
   if current and frame.frame_is_open(current.frame) then
     vim.api.nvim_set_current_win(current.frame.list_win)
+    return
+  end
+  local before = session.finish_screen
+  if before and screen_busy(before) then
+    -- One review, one send: the running one, not a second screen beside it.
+    if not before.state.sending then
+      review_save(before)
+    end
+    screen_show(before)
     return
   end
   local drafts = require("fathom.drafts")
@@ -2357,44 +2699,16 @@ function M.open(session)
     lines = {},
     headings = {},
     unsaved = false,
+    save_failed = false,
+    history = {},
+    after_insert = {},
     persistable = true,
     prompt = prompt,
     frame_count = 0,
     code_cache = {},
   }
-  local footer = {
-    { " :q", "FathomKey" }, { " back   ", "FathomMuted" },
-    { "<leader>?", "FathomKey" }, { " all keys ", "FathomMuted" },
-  }
-  screen.frame = frame.frame_open({
-    title = "Finish review",
-    width = M.WIDTH,
-    list_height_min = M.LIST_HEIGHT_MIN,
-    footer = footer,
-    on_resize = function()
-      draw(screen)
-    end,
-    on_close = function()
-      timer_stop(screen)
-      if current == screen then
-        current = nil
-      end
-      if screen.unsaved then
-        review_save(screen)
-      end
-      -- Drafts may have changed here (deleted, moved to the body, made issues).
-      vim.schedule(function()
-        pcall(function()
-          require("fathom.ui.signs").refresh()
-        end)
-      end)
-    end,
-  })
-  vim.bo[screen.frame.list_buf].filetype = "fathom_finish"
-  current = screen
-  list_setup(screen)
-  keys_setup(screen)
-  draw(screen)
+  session.finish_screen = screen
+  screen_show(screen)
   unpushed_detect(screen)
 end
 
