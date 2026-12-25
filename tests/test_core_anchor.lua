@@ -466,4 +466,17 @@ T["anchor_carry"]["should refuse a range whose end is before its start"] = funct
   eq(anchor.anchor_carry(DIFF_MODIFY, line_anchor("a.lua", 5, 2), "B"), nil)
 end
 
+T["diff_parse"]["should read a quoted path when a backslash comes before digits"] = function()
+  local files = anchor.diff_parse(table.concat({
+    [[diff --git "a/back\\101 caf\303\251\t\"q\".txt" "b/back\\101 caf\303\251\t\"q\".txt"]],
+    [[--- "a/back\\101 caf\303\251\t\"q\".txt"]],
+    [[+++ "b/back\\101 caf\303\251\t\"q\".txt"]],
+    "@@ -1 +1 @@",
+    "-x",
+    "+y",
+  }, "\n"))
+  eq(files[1].new_path, 'back\\101 caf\195\169\t"q".txt')
+  eq(files[1].old_path, files[1].new_path)
+end
+
 return T

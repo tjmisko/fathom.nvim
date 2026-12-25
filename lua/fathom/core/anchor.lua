@@ -68,13 +68,23 @@ local function path_unquote(text)
     return text
   end
   local inner = text:sub(2, -2)
-  local unquoted = inner:gsub("\\(%d%d%d)", function(octal)
-    return string.char(tonumber(octal, 8))
-  end)
-  unquoted = unquoted:gsub("\\(.)", function(char)
-    return C_ESCAPES[char] or char
-  end)
-  return unquoted
+  -- One escape after the other: \\101 is a backslash and "101", not "A".
+  local out, at = {}, 1
+  while at <= #inner do
+    local octal = inner:match("^\\([0-3][0-7][0-7])", at)
+    local char = not octal and inner:match("^\\(.)", at)
+    if octal then
+      table.insert(out, string.char(tonumber(octal, 8)))
+      at = at + 4
+    elseif char then
+      table.insert(out, C_ESCAPES[char] or char)
+      at = at + 2
+    else
+      table.insert(out, inner:sub(at, at))
+      at = at + 1
+    end
+  end
+  return table.concat(out)
 end
 
 ---Path from a "--- a/x" or "+++ b/x" line; nil for /dev/null.
