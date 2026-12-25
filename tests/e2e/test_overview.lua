@@ -410,4 +410,109 @@ T["issue"]["should keep the draft when GitHub refuses the issue, with the reason
   eq(child.lua_get([[require("fathom.drafts").count()]]), 0)
 end
 
+T["unposted"] = MiniTest.new_set()
+
+local COMPOSING = [[vim.bo.filetype == "markdown" and vim.api.nvim_win_get_config(0).relative ~= ""]]
+
+local function log_lines(name)
+  local count = 0
+  for _ in log_read(name):gmatch("addComment%(") do
+    count = count + 1
+  end
+  return count
+end
+
+T["unposted"]["should post once when :w|w writes the comment twice"] = function()
+  start()
+  open_review()
+  overview_open()
+  child.type_keys("c")
+  E.wait_for(COMPOSING, "the compose float")
+  child.type_keys("once", "<Esc>", ":w|w<CR>")
+  E.wait_for(IN_OVERVIEW, "back in the overview")
+  overview_wait("once", "the comment")
+  E.wait_for(string.format("not (%s):find('posting', 1, true)", OVERVIEW_TEXT), "the comment to settle")
+  vim.uv.sleep(200)
+  eq(log_lines("comment.log"), 1)
+end
+
+T["unposted"]["should say a comment failed when the overview is closed, and have it in the next Neovim"] = function()
+  touch("comment.fail")
+  touch("comment.hang")
+  start()
+  open_review()
+  overview_open()
+  compose("Do not lose me.")
+  child.type_keys("q")
+  remove("comment.hang")
+  E.wait_for([[table.concat(_G.notes, "\n"):find("The comment on #7 was not posted: ", 1, true) ~= nil]], "the notice")
+  expect_match(child.lua_get([[table.concat(_G.notes, "\n")]]), "c in the overview (<leader>vo) tries again", true)
+
+  start()
+  open_review()
+  overview_open()
+  overview_wait("Do not lose me.", "the comment kept")
+  expect_match(overview_text(), "HTTP 502", true)
+  remove("comment.fail")
+  child.type_keys("c")
+  E.wait_for(COMPOSING, "the compose float")
+  child.type_keys("<Esc>", ":wq<CR>")
+  E.wait_for(string.format("not (%s):find('not posted', 1, true) and not (%s):find('posting', 1, true)", OVERVIEW_TEXT, OVERVIEW_TEXT), "the retry to post")
+
+  -- Posted now: nothing left to bring back.
+  start()
+  open_review()
+  overview_open()
+  expect_no_match(overview_text(), "not posted", true)
+end
+
+T["unposted"]["should have a comment that was still being posted when Neovim quit, and not call it posted"] = function()
+  touch("comment.hang")
+  start()
+  open_review()
+  overview_open()
+  compose("In flight.")
+  overview_wait("posting", "the comment being posted")
+  start()
+  open_review()
+  overview_open()
+  overview_wait("In flight.", "the comment kept")
+  expect_match(overview_text(), "not posted: Neovim closed before GitHub answered", true)
+end
+
+T["unposted"]["should take a failed comment for posted when the next pull shows GitHub has it"] = function()
+  touch("comment.fail")
+  start()
+  open_review()
+  overview_open()
+  -- gh fails, but the comment arrived: the pull after the failure has it.
+  local answer = vim.json.decode(table.concat(vim.fn.readfile(T_DIR .. "/graphql.json"), "\n"))
+  local comments = answer.data.repository.pullRequest.comments.nodes
+  table.insert(comments, { id = "IC_LATE", body = "Arrived.", createdAt = os.date("!%Y-%m-%dT%H:%M:%SZ"), author = { login = "me" } })
+  vim.fn.writefile({ vim.json.encode(answer) }, T_DIR .. "/graphql.json")
+  compose("Arrived.")
+  E.wait_for([[(function()
+    local post = require("fathom.pr").session.comment_posts[1]
+    return post ~= nil and post.status == "posted"
+  end)()]], "the comment settled as posted")
+  local text = overview_text()
+  expect_no_match(text, "not posted", true)
+  local _, times = text:gsub("Arrived%.", "")
+  eq(times, 1)
+end
+
+T["unposted"]["should open the float again when it was left open behind the overview"] = function()
+  start()
+  open_review()
+  overview_open()
+  child.type_keys("c")
+  E.wait_for(COMPOSING, "the compose float")
+  child.type_keys("first", "<Esc>")
+  child.lua([[vim.api.nvim_set_current_win(require("fathom.ui.overview")._current().frame.list_win)]])
+  child.type_keys("c")
+  E.wait_for(COMPOSING, "a second compose float")
+  child.type_keys("second", "<Esc>", ":wq<CR>")
+  overview_wait("second", "the comment")
+end
+
 return T

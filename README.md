@@ -74,7 +74,7 @@ The review is the tab with the two diff panes and the file panel. `:q` or `:wq` 
 | Key | Does |
 |-----|------|
 | `]]` / `[[` | Next / previous entry |
-| `c` | Write a PR comment. It posts immediately, shows as "posting" until GitHub answers, and on failure keeps your text for `c` to reopen |
+| `c` | Write a PR comment. It posts immediately, shows as "posting" until GitHub answers, and on failure keeps your text for `c` to reopen, also after the review closed or Neovim quit |
 | `R` | Pull from GitHub again |
 | `gx` | Open the pull request in the browser |
 | `q` | Close |

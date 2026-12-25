@@ -105,7 +105,7 @@ come the description and every comment, review and push, oldest first.
     `]]` `[[`     Next, previous entry
     `c`         Write a PR comment. It posts at once and shows as
               "posting" until GitHub answers; a failure keeps the text
-              for `c` to reopen
+              for `c` to reopen, also after Neovim quit
     `R`         Pull from GitHub again
     `gx`        Open the pull request in the browser
     `q`         Close

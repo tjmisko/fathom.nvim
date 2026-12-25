@@ -66,6 +66,7 @@ rename).
 |---|---|
 | Reviews | `~/.local/share/nvim/fathom/<repo>/pr-<n>.json`, `…/local-<branch>.json` |
 | Archived (`<leader>x` on the finish screen; `dd` there, `<leader>vd` or `:Fathom delete` for one draft) | `…/<repo>/archive/` (`:Fathom restore`) |
+| PR comments not posted yet | beside the review: `…/pr-<n>.comments.json` |
 | Reviewed-file marks | beside the review: `…/pr-<n>.reviewed.json`, `…/local-<branch>.reviewed.json` |
 | Cache | `~/.cache/fathom/<repo>/pr-<n>.json` |
 | Worktrees | wherever `pr.worktree_cmd` puts them; kept after a review |
@@ -186,6 +187,11 @@ How it is done (step 4):
 Post at once. They show in the conversation immediately with "posting", then
 settle; a failure keeps the text, and `c` reopens it.
 
+- A PR comment is kept in `pr-<n>.comments.json` beside the review from
+  before the request until GitHub has it, so one that failed, or was still
+  being posted when Neovim quit, is there on the next open. A failure starts
+  a pull; a comment of yours with the same text in it counts as posted, so a
+  request that timed out after GitHub took it is not sent twice.
 - A PR comment that posts is also written into the cached snapshot's
   timeline, so it shows after the review is closed and before the next pull.
   A pull replaces the snapshot whole, as always.
