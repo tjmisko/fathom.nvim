@@ -542,4 +542,32 @@ T["view"]["should read the session's snapshot, refresh state and posts"] = funct
   eq(v, { number = 7, title = "t", commit = "abc", snapshot = s, refreshing = true, refresh_error = "e", refreshed_at = 5, posts = {}, now = 10 })
 end
 
+T["hostile markdown"] = MiniTest.new_set()
+
+T["hostile markdown"]["should render a heading with a long run of spaces in it at once"] = function()
+  local started = vim.uv.hrtime()
+  local canvas = md("# a" .. string.rep(" ", 20000) .. "b\n# " .. string.rep(" #", 10000) .. "x")
+  eq(#canvas.lines, 3)
+  -- It took minutes; this is no more than "not that".
+  eq((vim.uv.hrtime() - started) / 1e9 < 5, true)
+end
+
+T["hostile markdown"]["should drop a heading's closing marks and keep a # that belongs to the text"] = function()
+  eq(md("## Summary ##  \n### About C#\n# #").lines, { "  Summary", "", "  About C#", "", "  " })
+end
+
+T["hostile markdown"]["should close a fence only with the marks that opened it"] = function()
+  eq(md("```\n~~~\n```\n- after").lines, { "  ▎ ~~~", "  • after" })
+  eq(md("````md\n```lua\nx\n```\n````\n- after").lines, { "  ▎ ```lua", "  ▎ x", "  ▎ ```", "  • after" })
+  eq(md("~~~\n~~~ not the end\n~~~~\n- after").lines, { "  ▎ ~~~ not the end", "  • after" })
+end
+
+T["hostile markdown"]["should not open a fence with code in a line that starts with three backticks"] = function()
+  eq(md("```x``` is code\n\n- after").lines, { "  ```x``` is code", "", "  • after" })
+end
+
+T["hostile markdown"]["should leave out NUL bytes"] = function()
+  eq(md("a\0b").lines, { "  ab" })
+end
+
 return T

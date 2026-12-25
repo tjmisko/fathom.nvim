@@ -204,6 +204,24 @@ end
 
 -- Markdown --------------------------------------------------------------------------
 
+---A heading's text without the #s that may close it. In steps, each in one
+---pass: other people write these lines, and one pattern for all of it takes
+---minutes on a long run of spaces.
+---@param text string
+---@return string
+local function heading_trim(text)
+  text = vim.trim(text)
+  local closing = text:reverse():match("^#+")
+  if not closing then
+    return text
+  end
+  local rest = text:sub(1, #text - #closing)
+  if rest == "" then
+    return ""
+  end
+  return rest:sub(-1) == " " and vim.trim(rest) or text
+end
+
 ---Append markdown to a canvas, lightly: headings lose their #s and turn
 ---bold, bullets become dots, fenced code is indented behind a bar and never
 ---wrapped, quotes get a bar; paragraphs are joined and wrapped at `width`.
@@ -260,17 +278,27 @@ function M.markdown_render(canvas, text, indent, width)
     end
   end
 
-  local in_fence = false
-  for _, raw in ipairs(vim.split((text or ""):gsub("\r\n", "\n"), "\n", { plain = true })) do
+  ---@type string|nil the backticks or tildes that opened the fence we are in
+  local fence_open = nil
+  local source = (text or ""):gsub("\r\n", "\n"):gsub("%z", "")
+  for _, raw in ipairs(vim.split(source, "\n", { plain = true })) do
     local line = raw:gsub("\t", "  ")
-    local level, heading = line:match("^%s*(#+)%s+(.-)%s*#*%s*$")
+    local level, heading = line:match("^%s*(#+)%s+(.*)$")
     local bullet_space, bullet = line:match("^(%s*)[-*+]%s+(.*)$")
     local number_space, number, numbered = line:match("^(%s*)(%d+)[.)]%s+(.*)$")
     local quote = line:match("^%s*>%s?(.*)$")
-    if line:match("^%s*```") or line:match("^%s*~~~") then
+    local fence, fence_info = line:match("^%s*(```+)(.*)$")
+    if not fence then
+      fence, fence_info = line:match("^%s*(~~~+)(.*)$")
+    elseif fence_info:find("`", 1, true) then
+      fence = nil -- code in a line, not a fence
+    end
+    if fence and not fence_open then
       flush()
-      in_fence = not in_fence
-    elseif in_fence then
+      fence_open = fence
+    elseif fence and fence:sub(1, 1) == fence_open:sub(1, 1) and #fence >= #fence_open and vim.trim(fence_info) == "" then
+      fence_open = nil
+    elseif fence_open then
       canvas.line({ { lead, nil }, { "▎ ", "FathomFaint" }, { frame.text_truncate(line, width - 2), "FathomCode" } })
       emitted, last_blank = true, false
     elseif vim.trim(line) == "" then
@@ -279,6 +307,7 @@ function M.markdown_render(canvas, text, indent, width)
     elseif heading and #level <= 6 then
       flush()
       blank()
+      heading = heading_trim(heading)
       canvas.line({ { lead, nil }, { frame.text_truncate(heading, width), level == "#" and "FathomTitle" or "FathomHeading" } })
       emitted, last_blank = true, false
     elseif bullet then

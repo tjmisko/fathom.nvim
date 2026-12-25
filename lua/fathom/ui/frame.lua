@@ -204,7 +204,8 @@ end
 ---@param text string
 ---@return integer
 function M.text_width(text)
-  return vim.fn.strdisplaywidth(text)
+  -- Vim functions take a string with a NUL in it as a blob, and fail.
+  return vim.fn.strdisplaywidth((text:gsub("%z", "")))
 end
 
 ---@param n integer
@@ -231,13 +232,37 @@ function M.text_truncate(text, width)
   return out .. "…"
 end
 
+---A word in pieces of at most `width` cells (a wider character is a piece of
+---its own); most words are one piece.
+---@param word string
+---@param width integer
+---@return string[]
+local function word_split(word, width)
+  if M.text_width(word) <= width then
+    return { word }
+  end
+  local pieces, chars, used = {}, {}, 0
+  for _, char in ipairs(vim.fn.split(word, "\\zs")) do
+    local char_width = M.text_width(char)
+    if used + char_width > width and #chars > 0 then
+      table.insert(pieces, table.concat(chars))
+      chars, used = {}, 0
+    end
+    table.insert(chars, char)
+    used = used + char_width
+  end
+  table.insert(pieces, table.concat(chars))
+  return pieces
+end
+
 ---Wrap `text` to `width` cells. Paragraph breaks (blank lines) are kept as
----empty lines; single newlines join.
+---empty lines; single newlines join. A word too long for a line is broken.
 ---@param text string
 ---@param width integer
 ---@return string[]
 function M.text_wrap(text, width)
   local out = {}
+  text = text:gsub("%z", "")
   local paragraphs = vim.split(text, "\n%s*\n")
   for index, paragraph in ipairs(paragraphs) do
     if index > 1 then
@@ -245,13 +270,15 @@ function M.text_wrap(text, width)
     end
     local current = ""
     for word in paragraph:gmatch("%S+") do
-      if current == "" then
-        current = word
-      elseif M.text_width(current .. " " .. word) <= width then
-        current = current .. " " .. word
-      else
-        table.insert(out, current)
-        current = word
+      for index, piece in ipairs(word_split(word, width)) do
+        if current == "" then
+          current = piece
+        elseif index == 1 and M.text_width(current .. " " .. piece) <= width then
+          current = current .. " " .. piece
+        else
+          table.insert(out, current)
+          current = piece
+        end
       end
     end
     if current ~= "" then
