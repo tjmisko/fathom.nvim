@@ -89,10 +89,7 @@ function M.render(item, width, opts)
     table.insert(head, { frame.spaces(gap), nil })
     table.insert(head, { right, "FathomMuted" })
     local first = canvas.line(head)
-    local wrapped = frame.text_wrap(entry.body, text_width)
-    for _, text in ipairs(wrapped) do
-      canvas.line({ pad, { text, resolved and "FathomMuted" or nil } })
-    end
+    signs.body_render(canvas, entry.body, PAD, text_width, resolved)
     table.insert(canvas.entries, { first = first, last = #canvas.lines - 1, entry = entry })
   end
   return canvas

@@ -411,6 +411,69 @@ function M.when_text(iso, now)
   return overview.ago(now - at)
 end
 
+---What a comment or draft says, on a canvas: its markdown, as the overview
+---shows it. The text of a resolved thread is dimmed.
+---@param canvas fathom.Canvas
+---@param body string
+---@param indent integer
+---@param width integer
+---@param dimmed boolean
+function M.body_render(canvas, body, indent, width, dimmed)
+  local row_first, span_first, snippet_first = #canvas.lines, #canvas.spans + 1, #canvas.snippets + 1
+  require("fathom.ui.overview").markdown_render(canvas, body, indent, width)
+  while #canvas.lines > row_first and vim.trim(canvas.lines[#canvas.lines]) == "" do
+    table.remove(canvas.lines)
+  end
+  if not dimmed then
+    return
+  end
+  for index = #canvas.spans, span_first, -1 do
+    table.remove(canvas.spans, index)
+  end
+  for index = #canvas.snippets, snippet_first, -1 do
+    table.remove(canvas.snippets, index)
+  end
+  for row = row_first, #canvas.lines - 1 do
+    local length = #canvas.lines[row + 1]
+    if length > indent then
+      table.insert(canvas.spans, { row, indent, length, "FathomMuted" })
+    end
+  end
+end
+
+---A canvas's lines as virtual lines, each after `lead`.
+---@param canvas fathom.Canvas
+---@param lead { [1]: string, [2]: string }
+---@param group_default string
+---@return table[]
+local function canvas_chunks(canvas, lead, group_default)
+  local out = {}
+  for _ = 1, #canvas.lines do
+    table.insert(out, { lead })
+  end
+  local cols = {}
+  -- Spans come in the order the text was written, so they never overlap.
+  for _, span in ipairs(canvas.spans) do
+    local row = span[1] + 1
+    local text = canvas.lines[row]
+    if text and span[3] > span[2] then
+      local col = cols[row] or 0
+      if span[2] > col then
+        table.insert(out[row], { text:sub(col + 1, span[2]), group_default })
+      end
+      table.insert(out[row], { text:sub(span[2] + 1, span[3]), span[4] })
+      cols[row] = span[3]
+    end
+  end
+  for row, text in ipairs(canvas.lines) do
+    local col = cols[row] or 0
+    if col < #text or col == 0 then
+      table.insert(out[row], { text:sub(col + 1), group_default })
+    end
+  end
+  return out
+end
+
 ---Virtual lines for a thread under its last line (ui.virtual_text): each
 ---comment's author and time, then its text, comments apart by a dashed rule.
 ---@param item fathom.ThreadItem
@@ -440,13 +503,12 @@ function M.item_virt_lines(item, width, now, viewer, draft_label)
       table.insert(head, { "  " .. right, "FathomMuted" })
     end
     table.insert(lines, head)
-    local wrapped = frame.text_wrap(entry.body, text_width)
-    if #wrapped == 0 then
-      wrapped = { "" }
+    local canvas = frame.canvas_new()
+    M.body_render(canvas, entry.body, 0, text_width, item.state == "resolved")
+    if #canvas.lines == 0 then
+      canvas.line()
     end
-    for _, text in ipairs(wrapped) do
-      table.insert(lines, { bar, { text, body_hl } })
-    end
+    vim.list_extend(lines, canvas_chunks(canvas, bar, body_hl))
   end
   return lines
 end
