@@ -167,7 +167,7 @@ T["should report GitHub refusing a comment on a node that does not exist"] = fun
     github.comment_post("PR_doesnotexist", "never posted", { timeout = TIMEOUT_MS }, cb)
   end)
   eq(type(err), "string")
-  expect_match(err, "gh api graphql")
+  expect_match(err, "Could not resolve to a node")
 end
 
 T["should create an issue from a draft with a permalink, looking up the repository, then close it"] = function()
