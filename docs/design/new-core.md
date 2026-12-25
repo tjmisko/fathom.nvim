@@ -86,7 +86,10 @@ rename).
 - **First open, no cache:** wait up to about 300ms for gh to name the base
   and head branches. If it has not answered, fetch only the PR head
   (`refs/pull/<n>/head`) and the remote's default branch, never every branch;
-  if gh later names a different base, fetch it and reopen against it.
+  if gh later names a different base, fetch it and reopen against it. A
+  reopen you did not ask for waits until the review's tab is current, in
+  Normal mode, with no float open and no key typed for a second; old-side
+  drafts are carried to the new base.
 - **`fathom prefetch <pr>`** (headless, `nvim -l`): fetch, worktree, cache.
   For agent hooks later; not wired to any hook in v1.
 

@@ -687,4 +687,125 @@ T["opening"]["should not start a local review on a codediff tab that was open be
   eq(child.lua_get([[require("fathom.review_local").session.tab]]) ~= tab, true)
 end
 
+T["reopening"] = MiniTest.new_set()
+
+---Have the open review learn that PR 7 merges into develop, a second late.
+local function base_change()
+  E.git(origin, "branch", "develop", "main")
+  pr_write(7, { baseRefName = "develop" })
+  flag("slow")
+  child.cmd("Fathom pull")
+end
+
+local BASE_IS_DEVELOP = [[require("fathom.pr").session.base == "origin/develop"]]
+
+T["reopening"]["should wait to reopen the diff until the comment being typed is saved"] = function()
+  start()
+  open_review()
+  E.wait_for([[require("fathom.pr").session.snapshot ~= nil]], "the pull")
+  base_change()
+  child.type_keys("1G", "\\va")
+  E.wait_for(E.IN_POPUP, "the comment popup")
+  child.type_keys("a thought")
+  wait_note("#7 merges into develop")
+  vim.uv.sleep(1600)
+  eq(child.lua_get(E.IN_POPUP), true)
+  eq(child.lua_get(BASE_IS_DEVELOP), false)
+  child.type_keys(" and more")
+  child.type_keys("<C-s>")
+  E.wait_for(BASE_IS_DEVELOP .. " and " .. REOPENED, "the reopened diff", 15000)
+  E.wait_ready("a.txt")
+  eq(child.lua_get(E.DRAFTS .. "[1].body"), "a thought and more")
+  eq(shown(), { "two", "x", "y" })
+  eq(#child.api.nvim_list_tabpages(), 2)
+end
+
+T["reopening"]["should wait while you are in another tab or in Insert mode"] = function()
+  start()
+  open_review()
+  E.wait_for([[require("fathom.pr").session.snapshot ~= nil]], "the pull")
+  base_change()
+  child.type_keys("Go", "typing")
+  wait_note("#7 merges into develop")
+  vim.uv.sleep(1600)
+  eq(child.lua_get(BASE_IS_DEVELOP), false)
+  eq(child.fn.mode(), "i")
+  child.type_keys("<Esc>", ":w<CR>")
+  child.cmd("tabfirst")
+  vim.uv.sleep(1600)
+  eq(child.lua_get(BASE_IS_DEVELOP), false)
+  eq(child.fn.tabpagenr(), 1)
+  child.cmd("tablast")
+  E.wait_for(BASE_IS_DEVELOP .. " and " .. REOPENED, "the reopened diff", 15000)
+  E.wait_ready("a.txt")
+  eq(shown(), { "two", "x", "y", "typing" })
+end
+
+T["reopening"]["should carry old-side drafts to the base GitHub names"] = function()
+  -- develop has a line on top of what main has.
+  E.git(seed, "checkout", "-q", "-b", "develop", "main")
+  commit_in(seed, { "zero", "one", "x", "y" })
+  E.git(seed, "push", "-q", origin, "develop")
+  pr_push(7, "develop", { "zero", "two", "x", "y" }, "feature")
+  E.git(repo, "fetch", "-q", "origin")
+  E.git(agent, "reset", "-q", "--hard", "origin/feature")
+  pr_write(7)
+  start()
+  open_review()
+  E.wait_for([[require("fathom.pr").session.snapshot ~= nil]], "the pull")
+  child.lua([[require("fathom.drafts").draft_add({ path = "a.txt", line = 3, side = "LEFT", type = "note", body = "on y" })]])
+  pr_write(7, { baseRefName = "develop" })
+  child.cmd("Fathom pull")
+  E.wait_for(BASE_IS_DEVELOP .. " and " .. REOPENED, "the reopened diff", 15000)
+  eq(child.lua_get(E.DRAFTS .. "[1].anchor.line"), 4)
+end
+
+T["reopening"]["should refuse :Fathom view reset and forward over an open comment"] = function()
+  start()
+  open_review()
+  child.type_keys("1G", "\\va")
+  E.wait_for(E.IN_POPUP, "the comment popup")
+  child.type_keys("a thought")
+  child.cmd("Fathom view reset")
+  child.cmd("Fathom forward")
+  expect_match(notes(), "Close the window over the diff first, then :Fathom view reset", true)
+  expect_match(notes(), "Close the window over the diff first, then :Fathom forward", true)
+  child.type_keys("<C-s>")
+  E.wait_for(E.BACK_IN_DIFF, "the diff")
+  eq(child.lua_get(E.DRAFTS .. "[1].body"), "a thought")
+end
+
+T["reopening"]["should leave no diff behind when the review is closed while it reopens"] = function()
+  start()
+  open_review()
+  -- The review's tab closes as soon as the new one is there.
+  child.lua([[
+    local session = require("fathom.pr").session
+    require("fathom.pr").reset_view()
+    vim.schedule(function()
+      vim.cmd(vim.api.nvim_tabpage_get_number(session.tab) .. "tabclose")
+    end)
+  ]])
+  E.wait_for(NO_SESSION, "the review to end")
+  E.wait_for([[#vim.tbl_filter(function(tab)
+    return require("codediff.ui.lifecycle").get_session(tab) ~= nil
+  end, vim.api.nvim_list_tabpages()) == 0 and #vim.api.nvim_list_tabpages() == 1]], "the reopened diff to close", 5000)
+  vim.uv.sleep(500)
+  eq(#child.api.nvim_list_tabpages(), 1)
+  eq(child.lua_get(ENTER_MAP), "")
+  expect_no_match(notes(), "Invalid tabpage", true)
+  open_review()
+end
+
+T["reopening"]["should show the new head's text after forward"] = function()
+  start()
+  open_review()
+  pr_advance({ ["a.txt"] = { "TWO", "inserted", "x", "y" } })
+  child.cmd("Fathom forward")
+  wait_note("Moved #7 to")
+  E.wait_for(REOPENED, "the reopened diff", 15000)
+  E.wait_ready("a.txt")
+  eq(shown(), { "TWO", "inserted", "x", "y" })
+end
+
 return T

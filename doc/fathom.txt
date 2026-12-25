@@ -459,7 +459,7 @@ pr.first_open_wait_ms ~
     How long the first open of a pull request, with no cache, waits for
     GitHub to name its base and head. Past it, only the PR head and the
     default branch are fetched, and the diff reopens if GitHub later names
-    another base. Default 300.
+    another base, once you are in it and not typing. Default 300.
 
                                                         *fathom-config-branch*
 branch.base ~

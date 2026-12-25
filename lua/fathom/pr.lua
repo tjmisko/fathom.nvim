@@ -21,6 +21,10 @@ M.PULL_TIMEOUT_MS = 60000
 -- A first open (no cache) waits this long for gh to name base and head,
 -- unless pr.first_open_wait_ms says otherwise.
 M.FIRST_OPEN_WAIT_MS = 300
+-- A diff that has to be reopened without your asking waits until no key was
+-- typed for this long, and looks this often.
+M.REOPEN_IDLE_MS = 1000
+M.REOPEN_POLL_MS = 100
 
 local function notify(msg, level)
   vim.notify(msg, level or vim.log.levels.INFO, { title = "fathom.nvim" })
@@ -65,6 +69,8 @@ end
 ---@field refreshed_at integer|nil when a pull last landed in this session
 ---@field comment_posts table[]|nil PR comments posted from the overview this session (ui/overview.lua)
 ---@field merged_said boolean|nil the user knows the PR is merged
+---@field base_next { ref: string, name: string, oid: string|nil }|nil another base GitHub named, to reopen the diff against (reopen_when_idle)
+---@field reopen_waiting boolean|nil a reopen waits until you are back in the diff
 ---@field view_reopening boolean|nil reset_view is opening the review's new tab; it is current but not yet `tab`
 
 ---@type FathomPrSession|nil
@@ -1906,26 +1912,115 @@ function M._refresh_apply(session, refresh)
   if snapshot.base == "" or base == session.base then
     return
   end
-  notify(string.format("#%d merges into %s; showing the diff against it", session.number, snapshot.base))
-  session.base = base
-  session.base_shown, session.base_pr = nil, nil
+  if session.base_next and session.base_next.ref == base then
+    return
+  end
+  local base_next = { ref = base, name = snapshot.base, oid = snapshot.base_oid }
+  session.base_next = base_next
   local refspec = string.format("+refs/heads/%s:refs/remotes/%s/%s", snapshot.base, repo.remote, snapshot.base)
   git.fetch(repo.root, repo.remote, { refspec }, { timeout = M.FETCH_TIMEOUT_MS }, function(err)
-    if M.session ~= session then
+    if M.session ~= session or session.base_next ~= base_next then
       return
     end
     if err then
+      -- The next pull tries again.
+      session.base_next = nil
       notify("Could not fetch " .. snapshot.base .. ": " .. err, vim.log.levels.WARN)
       return
     end
-    pr_base.find(session.worktree, base, session.pr_oid, snapshot.base_oid, function(commit)
-      if M.session ~= session then
-        return
-      end
-      session.base_shown, session.base_pr = commit, commit
-      M.reset_view()
-    end)
+    notify(string.format("#%d merges into %s; the diff reopens against it once you are in it and not typing", session.number, snapshot.base))
+    M._reopen_when_idle(session)
   end)
+end
+
+---Compare the review with the base GitHub named (session.base_next): carry its
+---old-side drafts there and show the diff. In a coroutine.
+---@param session FathomPrSession
+local function base_next_apply(session)
+  local base_next = session.base_next
+  local commit = await(pr_base.find, session.worktree, base_next.ref, session.pr_oid, base_next.oid)
+  if M.session ~= session or session.base_next ~= base_next then
+    return
+  end
+  local shown = session.base_shown
+  session.base_next = nil
+  session.base = base_next.ref
+  session.base_shown, session.base_pr = commit, commit
+  local message = M._review_carry_to_head(session.repo.slug, session.number, session.worktree, session.pr_oid, commit, shown)
+  if message then
+    notify(message, vim.log.levels.WARN)
+  end
+end
+
+---Whether `win` is a float of fathom's: a comment being written, the finish
+---screen, the overview, a thread, the key list.
+---@param win integer
+---@return boolean
+local function win_is_fathom_float(win)
+  if vim.api.nvim_win_get_config(win).relative == "" then
+    return false
+  end
+  local buf = vim.api.nvim_win_get_buf(win)
+  return vim.bo[buf].filetype:match("^fathom") ~= nil or vim.api.nvim_buf_get_name(buf):match("^fathom://") ~= nil
+end
+
+---Whether the review's tab has a float of fathom's open, or the cursor is in
+---any float. Closing the tab would close it, with what is written in it.
+---@param session FathomPrSession
+---@return boolean
+local function review_float_open(session)
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(session.tab)) do
+    if win_is_fathom_float(win) then
+      return true
+    end
+  end
+  return vim.api.nvim_win_get_config(0).relative ~= ""
+end
+
+---Whether the review's tab can be replaced without getting in your way: it is
+---current, in Normal mode with nothing pending, and has no float open.
+---@param session FathomPrSession
+---@return boolean
+local function review_idle(session)
+  local mode = vim.api.nvim_get_mode()
+  return vim.api.nvim_get_current_tabpage() == session.tab
+    and mode.mode == "n"
+    and not mode.blocking
+    and vim.fn.getcmdwintype() == ""
+    and vim.fn.reg_recording() == ""
+    and not session.forward_running
+    and not session.view_reopening
+    and not review_float_open(session)
+end
+
+---Reopen the review's diff, which you did not ask for just now, as soon as it
+---does not take the cursor, a comment or a half-typed command from you. Waits
+---as long as that takes, or until the review closes.
+---@param session FathomPrSession
+function M._reopen_when_idle(session)
+  if session.reopen_waiting then
+    return
+  end
+  session.reopen_waiting = true
+  local reopen_keys_ns = vim.api.nvim_create_namespace("")
+  local key_last = vim.uv.now()
+  vim.on_key(function()
+    key_last = vim.uv.now()
+  end, reopen_keys_ns)
+  local function poll()
+    if M.session ~= session then
+      vim.on_key(nil, reopen_keys_ns)
+      return
+    end
+    if vim.uv.now() - key_last < M.REOPEN_IDLE_MS or not review_idle(session) then
+      vim.defer_fn(poll, M.REOPEN_POLL_MS)
+      return
+    end
+    vim.on_key(nil, reopen_keys_ns)
+    session.reopen_waiting = nil
+    M.reset_view()
+  end
+  poll()
 end
 
 ---Read the PR from GitHub again in the background (R in the overview) and
@@ -2312,6 +2407,14 @@ function M.forward(arg)
   if session.forward_running then
     return
   end
+  if session.view_reopening then
+    notify("The review is reopening; move it once the diff shows", vim.log.levels.WARN)
+    return
+  end
+  if review_float_open(session) then
+    notify("Close the window over the diff first, then :Fathom forward", vim.log.levels.WARN)
+    return
+  end
   local force = arg == "force"
   session.forward_running = true
   local function done()
@@ -2433,6 +2536,13 @@ function M.forward(arg)
     end
     -- Again: you may have typed while git answered.
     forward_unsaved_check(worktree)
+    if M.session ~= session then
+      done()
+      return
+    end
+    if review_float_open(session) then
+      fail("A window opened over the diff while the review was being moved; close it, then :Fathom forward again")
+    end
     if not_ancestor then
       must({ "git", "-C", worktree, "reset", "--keep", "--quiet", new })
     else
@@ -2462,7 +2572,15 @@ function M.forward(arg)
       #result.carried == 1 and "" or "s",
       outdated > 0 and string.format(", %d outdated (fix on the finish screen before GitHub)", outdated) or ""
     ))
-    M.reset_view()
+    vim.cmd("silent! checktime")
+    if M.session ~= session then
+      return
+    end
+    if review_idle(session) then
+      M.reset_view()
+      return
+    end
+    M._reopen_when_idle(session)
   end, function(msg)
     done()
     notify(msg, vim.log.levels.ERROR)
@@ -2651,6 +2769,23 @@ function M._review_tab_release(tab)
   pcall(lifecycle.cleanup, tab)
 end
 
+---Close a review tab that lost its review while it opened: its diff would be
+---codediff's alone.
+---@param tab integer|nil
+local function review_tab_discard(tab)
+  if not tab or not vim.api.nvim_tabpage_is_valid(tab) then
+    return
+  end
+  if #vim.api.nvim_list_tabpages() == 1 then
+    vim.cmd("tabnew")
+  end
+  vim.cmd(vim.api.nvim_tabpage_get_number(tab) .. "tabclose")
+  local diff_tab = require("fathom.diff_tab")
+  if diff_tab.current() == tab then
+    diff_tab.session_detach()
+  end
+end
+
 ---:Fathom view reset: put back the two diff panes and the file panel, in a
 ---fresh tab that replaces the review tab. Comments, reviewed marks and edits
 ---are kept; other windows in the review tab (fugitive, help) close with it.
@@ -2663,15 +2798,29 @@ function M.reset_view()
   if resetting then
     return
   end
+  if review_float_open(session) then
+    notify("Close the window over the diff first, then :Fathom view reset", vim.log.levels.WARN)
+    return
+  end
   resetting = true
   session.view_reopening = true
   spawn(function()
     local old_tab = session.tab
-    local ok, tab = pcall(open_review_tab, session.worktree, session.head, session.base_shown or session.base)
+    local ok, tab = pcall(function()
+      if session.base_next then
+        base_next_apply(session)
+      end
+      return open_review_tab(session.worktree, session.head, session.base_shown or session.base)
+    end)
     resetting = false
     session.view_reopening = nil
     if not ok then
       error(tab, 0)
+    end
+    if M.session ~= session or not vim.api.nvim_tabpage_is_valid(old_tab) then
+      -- The review was closed meanwhile.
+      review_tab_discard(tab)
+      return
     end
     if not tab then
       fail("The review of #" .. session.number .. " did not reopen")
@@ -2680,7 +2829,13 @@ function M.reset_view()
     session.windows = nil
     M.review_windows(session)
     -- noautocmd: the review's TabClosed handlers would end the session.
-    vim.cmd("noautocmd " .. vim.api.nvim_tabpage_get_number(old_tab) .. "tabclose")
+    local closed, close_err = pcall(vim.cmd, "noautocmd " .. vim.api.nvim_tabpage_get_number(old_tab) .. "tabclose")
+    if not closed then
+      -- A window in it has changes Vim will not drop ('nohidden', a scratch buffer).
+      vim.api.nvim_set_current_tabpage(tab)
+      notify("The old review tab is still open: " .. tostring(close_err):gsub("^.-(E%d+)", "%1"), vim.log.levels.WARN)
+      return
+    end
     -- codediff missed TabClosed too: let go of the old tab's diff.
     M._review_tab_release(old_tab)
     vim.api.nvim_set_current_tabpage(tab)
