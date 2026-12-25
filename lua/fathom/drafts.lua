@@ -399,7 +399,9 @@ function M.drafts_relocate(moves, target)
     local count = 0
     for id, lines in pairs(moves) do
       local draft = core_review.review_draft_find(review, id)
-      if draft and draft.anchor and draft.anchor.line then
+      -- An outdated one is on lines nobody checked: moving with the file does not
+      -- fix it, and review_draft_move would call it fixed.
+      if draft and draft.anchor and draft.anchor.line and not draft.outdated then
         local anchor = vim.deepcopy(draft.anchor)
         anchor.line = lines.line
         anchor.line_end = (lines.line_end and lines.line_end > lines.line) and lines.line_end or nil

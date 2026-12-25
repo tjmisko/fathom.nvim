@@ -1129,9 +1129,7 @@ T["archive"]["should restore an old-side draft as outdated when the base moved"]
   eq({ live.drafts[1].outdated, live.drafts[2].outdated }, { true, nil })
 end
 
-T["review_carry"] = T["review_carry"] or MiniTest.new_set()
-
-T["review_carry"]["should mark a draft outdated when it is on another commit than the review"] = function()
+T["carry"]["should mark a draft outdated when it is on another commit than the review"] = function()
   local r = pr_review()
   local draft = assert(review.review_draft_add(r, { body = "x", anchor = line_anchor(5) }))
   draft.anchor.commit = "older"
