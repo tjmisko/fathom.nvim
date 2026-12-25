@@ -1430,13 +1430,14 @@ local function review_save(screen)
   end
   if not ok then
     notify("Could not save the review: " .. tostring(err), vim.log.levels.WARN)
-    return nil, err
+  else
+    screen.unsaved = false
   end
-  screen.unsaved = false
+  -- Also after a refusal: the review may have taken in the disk's changes.
   if merged then
     list_rebuild(screen)
   end
-  return true
+  return ok and true or nil, err
 end
 
 ---@param screen fathom.FinishScreen
@@ -1445,9 +1446,12 @@ local function review_archive(screen)
   if not screen.persistable then
     return true
   end
-  local ok, err = core_review.review_archive(screen.state.review)
+  local ok, err, merged = core_review.review_archive(screen.state.review)
   if not ok then
     notify("Could not archive the review: " .. tostring(err), vim.log.levels.WARN)
+    if merged then
+      list_rebuild(screen)
+    end
     return nil
   end
   -- Closing the screen must not write the live file again.

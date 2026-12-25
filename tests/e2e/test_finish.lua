@@ -165,6 +165,41 @@ T["should not open another buffer in the box"] = function()
   eq(child.bo.filetype, "fathom_finish")
 end
 
+-- Another writer of the same review file (the diff, another Neovim).
+local function add_elsewhere(body)
+  child.lua([[
+    local cr = require("fathom.core.review")
+    local r = cr.review_load_pr("o/r", 7)
+    assert(cr.review_draft_add(r, { type = "note", anchor = { path = "f3.lua", side = "RIGHT", line = 1 }, body = ... }))
+    assert(cr.review_save(r))
+  ]], { body })
+end
+
+T["should keep a comment written elsewhere while the screen is open, and show it"] = function()
+  add_elsewhere("gamma")
+  keys("5G", "A", "!", "<Esc>")
+  eq(saved(), "the body | f1.lua=alpha text! | f2.lua=beta text | f3.lua=gamma")
+  expect_match(child.lua_get(E.FINISH_TEXT), "gamma", true)
+  keys("G", "k", "A", "?", "<Esc>")
+  expect_match(saved(), "f3.lua=gamma?", true)
+end
+
+T["should show a comment added in the diff on coming back to the screen"] = function()
+  keys("<C-w>w")
+  add_elsewhere("gamma")
+  child.lua(OPEN)
+  expect_match(child.lua_get(E.FINISH_TEXT), "gamma", true)
+end
+
+T["should keep a comment written while an issue is made with the screen closed"] = function()
+  keys("5G", "\\i")
+  E.wait_for("#_G.answers == 1", "the issue request")
+  keys(":q<CR>")
+  add_elsewhere("gamma")
+  child.lua([[_G.answers[1](nil, { number = 55, url = "u" })]])
+  eq(saved(), "the body | f2.lua=beta text | f3.lua=gamma")
+end
+
 T["leaving"] = MiniTest.new_set()
 
 T["leaving"]["should come back to the running send, and send once"] = function()
