@@ -1060,6 +1060,7 @@ end
 ---@field create_refused boolean|nil GitHub definitely refused the create (errors_definite): no review was made, so the "create sent" mark can be cleared
 ---@field refused table<string, string>|nil drafts GitHub definitely refused, by draft id (plan key), with its reason
 
+---@field in_flight boolean|nil another submit of this PR is running; this one did nothing, so leave the record as it is
 ---@field submitted { review_id: string, lacks: string }|nil the review is already submitted, and lacks part of the plan; nothing more can be added to it
 
 ---@class fathom.SubmitResult
@@ -1123,11 +1124,34 @@ local function review_id_of(data, field)
   return type(review) == "table" and type(review.id) == "string" and review.id ~= "" and review.id or nil
 end
 
+-- How long gh may take for each request that writes. GitHub gives up on a
+-- query after about 10 seconds, so by then the outcome is settled there.
+M.WRITE_TIMEOUT_MS = 30000
+
+---@type table<string, boolean> PRs being submitted from this Neovim
+local submits_running = {}
+
+---@param slug string
+---@param number integer
+---@return string
+local function submit_key(slug, number)
+  return string.format("%s#%d", slug:lower(), number)
+end
+
+---Is a submit of this PR running in this Neovim?
+---@param slug string
+---@param number integer
+---@return boolean
+function M.submit_running(slug, number)
+  return submits_running[submit_key(slug, number)] == true
+end
+
 ---Submit a review (see the section comment). `callback(nil, result)` once it
 ---is submitted, or was already; an error naming what failed otherwise, with
 ---a `failure` saying what GitHub definitely refused when it did. A failure
 ---after the pending review exists leaves it on GitHub, recorded through
----`on_review_id`; calling again with that id resumes it.
+---`on_review_id`; calling again with that id resumes it. One submit runs per
+---PR. A request that gives no answer in time is one whose outcome is unknown.
 ---@param request fathom.SubmitRequest
 ---@param opts fathom.GithubOpts|nil
 ---@param callback fun(err: string|nil, result: fathom.SubmitResult|nil, failure: fathom.SubmitFailure|nil)
@@ -1156,6 +1180,23 @@ function M.submit(request, opts, callback)
     return fail_soon("unknown review event: " .. tostring(plan.event))
   end
   plan.threads, plan.files, plan.replies = plan.threads or {}, plan.files or {}, plan.replies or {}
+  if has_nul(plan) then
+    return fail_soon(NUL_ERROR)
+  end
+  if M.submit_running(request.slug, number) then
+    vim.schedule(function()
+      callback(string.format("a submit of #%d is already running; wait for it to finish", number), nil, { in_flight = true })
+    end)
+    return
+  end
+  local key = submit_key(request.slug, number)
+  submits_running[key] = true
+  local answer = callback
+  callback = function(...)
+    submits_running[key] = nil
+    answer(...)
+  end
+  opts = vim.tbl_extend("keep", opts or {}, { timeout = M.WRITE_TIMEOUT_MS })
 
   local meta = { cost = 0, requests = 0 }
   local recorded = request.review_id

@@ -1007,4 +1007,62 @@ T["create outcome"]["should keep the mark when a pending review blocks a create 
   eq(failure, nil)
 end
 
+T["one at a time"] = MiniTest.new_set()
+
+T["one at a time"]["should refuse a second submit of the PR while one is running, and allow it after"] = function()
+  local held = {}
+  github.runner_set(function(cmd, opts, on_exit)
+    return runner(cmd, opts, function(result)
+      table.insert(held, function()
+        on_exit(result)
+      end)
+    end)
+  end)
+  local first
+  github.submit({ slug = "o/r", number = 18, plan = plan_new() }, nil, function(err)
+    first = err or "sent"
+  end)
+  eq(github.submit_running("O/R", 18), true)
+  eq(github.submit_running("o/r", 19), false)
+  local err, _, failure = submit(plan_new())
+  expect_match(err, "a submit of #18 is already running", true)
+  eq(failure, { in_flight = true })
+  eq(#fake.requests, 1)
+  vim.wait(1000, function()
+    local go = table.remove(held, 1)
+    if go then
+      go()
+    end
+    return first ~= nil
+  end, 5)
+  eq(first, "sent")
+  eq(github.submit_running("o/r", 18), false)
+  eq(#fake.reviews, 1)
+end
+
+T["one at a time"]["should give up on a create that never answers, keep it as sent, and adopt it on the next try"] = function()
+  local saved = github.WRITE_TIMEOUT_MS
+  github.WRITE_TIMEOUT_MS = 30
+  github.runner_set(function(cmd, opts, on_exit)
+    local hang = command_parse(cmd):find("addPullRequestReview(input", 1, true)
+    return runner(cmd, opts, hang and function() end or on_exit)
+  end)
+  local err, _, failure = submit(plan_new())
+  github.WRITE_TIMEOUT_MS = saved
+  github.runner_set(runner)
+  expect_match(err, "timed out", true)
+  eq(failure, nil)
+  eq(github.submit_running("o/r", 18), false)
+  eq((submit(plan_new())), nil)
+  eq(#fake.reviews, 1)
+end
+
+T["one at a time"]["should refuse a draft with a NUL before anything is sent"] = function()
+  local plan = plan_new()
+  plan.threads[1].body = "before\0after"
+  expect_match(submit(plan), "NUL byte", true)
+  eq(#fake.requests, 0)
+  eq(record.create_sent, nil)
+end
+
 return T
