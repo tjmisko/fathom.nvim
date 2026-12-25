@@ -74,7 +74,7 @@ The review is the tab with the two diff panes and the file panel. `:q` or `:wq` 
 | Key | Does |
 |-----|------|
 | `]]` / `[[` | Next / previous entry |
-| `c` | Write a PR comment. It posts immediately, shows as "posting" until GitHub answers, and on failure keeps your text for `c` to reopen |
+| `c` | Write a PR comment. It posts immediately, shows as "posting" until GitHub answers, and on failure keeps your text for `c` to reopen, also after the review closed or Neovim quit |
 | `R` | Pull from GitHub again |
 | `gx` | Open the pull request in the browser |
 | `q` | Close |
@@ -82,6 +82,8 @@ The review is the tab with the two diff panes and the file panel. `:q` or `:wq` 
 ### Threads in the diff
 
 Signs in the sign column mark your drafts and GitHub's review threads, one color each for a draft, an open thread, a resolved thread and an outdated one. They also show in local reviews and on ordinary file buffers. Set `ui.virtual_text = true` to see the text under each line instead, with the other pane padded to keep the two aligned.
+
+The new side is the real file, so you can fix a line while you read. A comment still belongs to the commit under review: after an edit it goes on that commit's line for the code the cursor is on, and the signs stay on their code. A line that exists only in your edit has no line there, so fathom refuses the comment and says why; comment on a line of the commit, or on the file (`<leader>vF`). When the pull request has moved past the commit you read, its threads are drawn on the matching lines of your version.
 
 `]n` and `[n` go to the next and previous draft or thread, crossing into other files. `<leader>vt` opens the thread under the cursor in a float below the line (above it near the bottom of the window), its state in the title and your draft marked "draft, sent with the review".
 
@@ -174,11 +176,11 @@ A local review works like a pull request review on the same machinery: drafts in
 
 A branch you have checked out is compared from where it left its base to the working tree, uncommitted edits included. Any other branch is compared commit to commit, without touching your checkout. The base is `branch.base`, else `origin/HEAD`, `main` or `master`.
 
-Reopen a local review after its branch moved and the drafts are carried to the new commit; any that cannot be carried come back outdated. In a working-tree review, notes on a file you edit and write move with their lines.
+Reopen a local review after its branch moved and the drafts are carried to the new commit; any that cannot be carried come back outdated. In a working-tree review, drafts on a file you edit and write move with their lines, in the diff and outside it.
 
 ## Notes on any file
 
-No diff needed. `:Fathom note` on a line of any file in the repository opens the comment float; `:'<,'>Fathom note` takes the selected lines. The note shows on the buffer as you read, and in the working tree's review (`:Fathom open`) beside its other drafts. `:Fathom edit`, `:Fathom delete` and `:Fathom list` work in any buffer, and a note keeps to its line when you edit and write the file.
+No diff needed. `:Fathom note` on a line of any file in the repository opens the comment float; `:'<,'>Fathom note` takes the selected lines. The note shows on the buffer as you read, and in the working tree's review (`:Fathom open`) beside its other drafts. `:Fathom edit`, `:Fathom delete` and `:Fathom list` work in any buffer, and a note keeps to its line when you edit and write the file. A line you have not written yet cannot take a note: `:w` first.
 
 ## Keys
 
@@ -209,7 +211,7 @@ codediff's own view keys work too, such as `]c`/`[c` between hunks and `<leader>
 
 Closing the review tab some other way, with `:tabclose` for example, skips the finish screen: the drafts stay, and the next open resumes them.
 
-The comment float is a markdown buffer: `:w` keeps the text, `<C-s>` or `:wq` saves the comment, `q` or `Esc` in Normal mode cancels, and `<Tab>`/`<S-Tab>` step through the types.
+The comment float is a markdown buffer: `:w` saves the comment and leaves the float open, `<C-s>` or `:wq` saves and closes it, and `<Tab>`/`<S-Tab>` step through the types. `q` or `Esc` in Normal mode and `:q!` close it without saving. Text you had not saved is kept until Neovim quits: it is back the next time you comment on the same lines, and `u` takes it out again. If the comment cannot be saved, the float stays open with your text and says why.
 
 A reviewed mark holds for the exact contents of both sides of the diff. Change either side and the mark lapses.
 

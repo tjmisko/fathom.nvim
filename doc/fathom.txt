@@ -112,7 +112,7 @@ come the description and every comment, review and push, oldest first.
     `]]` `[[`     Next, previous entry
     `c`         Write a PR comment. It posts at once and shows as
               "posting" until GitHub answers; a failure keeps the text
-              for `c` to reopen
+              for `c` to reopen, also after Neovim quit
     `R`         Pull from GitHub again
     `gx`        Open the pull request in the browser
     `q`         Close
@@ -124,6 +124,13 @@ open thread, a resolved thread and an outdated one. With `ui.virtual_text`
 on, the text shows under the line instead and the other pane is padded to
 stay aligned. `]n` and `[n` go to the next and previous draft or thread,
 across files.
+
+The new side is the real file and can be edited. A comment belongs to the
+commit under review: after an edit it goes on that commit's line for the
+code the cursor is on, and signs stay on their code. A line that exists only
+in your edit cannot take a comment; fathom says so. Comment on a line of the
+commit, or on the file (`<leader>vF`). When the pull request has moved past
+the commit you read, its threads show on the matching lines of your version.
 
 `<leader>vt` opens the thread under the cursor in a float below the line
 (above it near the bottom of the window): the thread's state in the title,
@@ -416,11 +423,15 @@ you may still map them.
 THE COMMENT FLOAT                                       *fathom-keymaps-popup*
 
 The comment float is a `markdown` buffer, so your markdown |FileType|
-autocommands run in it. `:w` keeps the text; `:wq` saves the comment.
+autocommands run in it. `:w` saves the comment; `:wq` saves it and closes
+the float. If it cannot be saved, the float stays open and says why.
+
+Text left unsaved with `q`, <Esc> or `:q!` is kept until Neovim quits: it is
+back the next time you comment on the same lines, and |u| takes it out.
 
     Option                  Default     Does ~
-    `popup_submit`            `<C-s>`       Save the comment         (i, n)
-    `popup_cancel`            `q` <Esc>     Cancel, in Normal mode   (n)
+    `popup_submit`            `<C-s>`       Save and close           (i, n)
+    `popup_cancel`            `q` <Esc>     Close, in Normal mode    (n)
     `popup_cycle_type`        `<Tab>`       Next type                (i, n)
     `popup_cycle_type_prev`   `<S-Tab>`     Previous type            (i, n)
 

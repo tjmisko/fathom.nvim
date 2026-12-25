@@ -1559,9 +1559,9 @@ local function old_revision(screen)
   return screen.merge_base or nil
 end
 
----The code a draft is anchored to: the working tree for the new side (or a
----local review's commit), the old side's revision for the old side. Local
----only; cached per draft.
+---The code a draft is anchored to: the review's commit for the new side (a
+---working-tree review's file on disk), the old side's revision for the old
+---side. Local only; cached per draft.
 ---@param screen fathom.FinishScreen
 ---@param draft fathom.Draft
 ---@return { lines: string[], lang: string|nil }
@@ -1575,7 +1575,7 @@ local function code_read(screen, draft)
     return screen.code_cache[key]
   end
   local lines = nil
-  local new_commit = not screen_is_pr(screen) and screen.state.review.commit or nil
+  local new_commit = screen.state.review.commit
   if anchor.side == "LEFT" then
     local revision = old_revision(screen)
     local out = revision and git_out(screen, { "show", revision .. ":" .. anchor.path })
@@ -2387,7 +2387,7 @@ local function draft_open(screen)
         vim.api.nvim_set_current_win(win)
       end
     end
-    pcall(vim.api.nvim_win_set_cursor, 0, { anchor.line or 1, 0 })
+    require("fathom.drafts").cursor_to_draft(draft)
   end, 100)
 end
 

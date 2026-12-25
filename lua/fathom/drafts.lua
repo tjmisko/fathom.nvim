@@ -391,13 +391,15 @@ end
 ---edit (notes on a written file). Only a working-tree review moves this way.
 ---@param moves table<string, { line: integer, line_end: integer|nil }> by draft id
 ---@param target fathom.ReviewTarget|nil
+---Outdated drafts stay: only the user says which lines they are about now.
 ---@return integer moved
+---@return string|nil err
 function M.drafts_relocate(moves, target)
   target = target or M.target_current()
   if not target or target.commit ~= require("fathom.review_local").WORKTREE or next(moves) == nil then
     return 0
   end
-  local moved = review_change(target, function(review)
+  local moved, err = review_change(target, function(review)
     if review.commit ~= target.commit then
       return 0
     end
@@ -406,7 +408,7 @@ function M.drafts_relocate(moves, target)
       local draft = core_review.review_draft_find(review, id)
       -- An outdated one is on lines nobody checked: moving with the file does not
       -- fix it, and review_draft_move would call it fixed.
-      if draft and draft.anchor and draft.anchor.line and not draft.outdated then
+      if draft and draft.anchor and draft.anchor.line and not draft.outdated and draft.anchor.commit == review.commit then
         local anchor = vim.deepcopy(draft.anchor)
         anchor.line = lines.line
         anchor.line_end = (lines.line_end and lines.line_end > lines.line) and lines.line_end or nil
@@ -417,7 +419,7 @@ function M.drafts_relocate(moves, target)
     end
     return count
   end)
-  return moved or 0
+  return moved or 0, err
 end
 
 ---How many drafts the current review has.
@@ -425,6 +427,81 @@ end
 function M.count()
   local review = M.review_current()
   return review and #review.drafts or 0
+end
+
+-- Buffer lines and stored lines (line_map.lua) ----------------------------------------------
+
+---The lines of `buf` as an anchor on the review's commit, or why they are
+---not lines of it: a line that exists only in an edit cannot take a comment,
+---because the comment would be about another line there.
+---@param path string
+---@param side string|nil "old"/"new" or "LEFT"/"RIGHT"
+---@param first integer buffer line
+---@param last integer|nil
+---@param target fathom.ReviewTarget
+---@param buf integer|nil the buffer showing `path`; the current one when nil
+---@return table|nil anchor
+---@return string|nil message for the user
+function M.anchor_at_lines(path, side, first, last, target, buf)
+  local line_map = require("fathom.line_map")
+  buf = buf or vim.api.nvim_get_current_buf()
+  last = last or first
+  if last < first then
+    first, last = last, first
+  end
+  local root = line_map.root_current()
+  local place = root and line_map.place_of(buf, root, path, M.side_of(side), target.commit) or nil
+  local stored_first, stored_last = line_map.stored(buf, place, first, last)
+  if stored_first then
+    return M.anchor_of(path, side, stored_first, stored_last --[[@as integer]])
+  end
+  local lines = last > first and string.format("Lines %d-%d", first, last) or "Line " .. first
+  local config = require("fathom.config")
+  local file_key = config.keys(config.get().keymaps.add_file_comment)[1]
+  file_key = file_key and " (" .. file_key .. ")" or ""
+  if place.rev == line_map.WORKTREE then
+    if stored_last == "edited" then
+      return nil, lines .. " changed since the file was written: :w it, then comment"
+    end
+    return nil, "Could not read " .. path .. " to find the line in it"
+  end
+  local commit = place.rev:sub(1, 7)
+  if stored_last == "edited" then
+    return nil, string.format("%s: edited here, not in %s, the commit under review. Comment on a line of that commit, or on the file%s", lines, commit, file_key)
+  end
+  if stored_last == "missing" then
+    return nil, string.format("%s is not in %s, the commit under review, so its lines cannot take comments; the file can%s", path, commit, file_key)
+  end
+  return nil, string.format("Could not read %s at %s to find the line in it", path, commit)
+end
+
+---The review with its drafts on `path`'s `side` anchored on the lines of
+---the current buffer they are on now, for looking drafts up by buffer line.
+---Find a draft of it again by id before changing it.
+---@param review fathom.Review|nil
+---@param path string
+---@param side string|nil
+---@return fathom.Review|nil
+local function review_as_shown(review, path, side)
+  if not review then
+    return nil
+  end
+  local line_map = require("fathom.line_map")
+  local buf = vim.api.nvim_get_current_buf()
+  local root = line_map.root_current()
+  local side_wanted = M.side_of(side)
+  local drafts_shown = {}
+  for _, draft in ipairs(review.drafts) do
+    local anchor = draft.anchor
+    if root and anchor and anchor.path == path and anchor.line and (anchor.side or "RIGHT") == side_wanted then
+      local place = line_map.place_of(buf, root, path, side_wanted, anchor.commit)
+      local first, last = line_map.draft_shown(buf, place, draft)
+      anchor = vim.tbl_extend("force", {}, anchor, { line = first, line_end = last })
+      draft = vim.tbl_extend("force", {}, draft, { anchor = anchor })
+    end
+    table.insert(drafts_shown, draft)
+  end
+  return vim.tbl_extend("force", {}, review, { drafts = drafts_shown })
 end
 
 -- Comment entry at the cursor ---------------------------------------------------------
@@ -438,6 +515,7 @@ local SAY = {
   range_taken = "A draft is on these lines already: edit it instead",
   no_draft = "No draft on this line",
   deleted = "Comment deleted; :Fathom restore brings it back",
+  frozen = "A submit of this review has not finished, so its drafts cannot change; finish it on the finish screen first",
 }
 
 ---Draw the signs again once the change has landed: in the review's panes
@@ -448,6 +526,18 @@ local function signs_redraw()
       require("fathom.ui.signs").refresh()
     end)
   end)
+end
+
+---Say so when the review's drafts cannot change now, before the user writes
+---text that could not be saved.
+---@param review fathom.Review|nil
+---@return boolean frozen
+function M.frozen_say(review)
+  if not review or not review.submission then
+    return false
+  end
+  notify(SAY.frozen, vim.log.levels.WARN)
+  return true
 end
 
 ---The target a comment at the cursor goes to, and its review; nil after
@@ -465,42 +555,92 @@ local function entry_review()
     notify("Could not read the review: " .. read_err, vim.log.levels.ERROR)
     return nil
   end
+  if M.frozen_say(review) then
+    return nil
+  end
   return target, review
 end
 
----Open the compose float; what is written there goes to `save`, which
----returns the stored draft or why it could not be stored.
+---Open the compose float; each write there goes to `save`, which returns the
+---stored draft or why it could not be stored (the float then stays open).
+---@param spot string what the comment is on; unsaved text comes back there
 ---@param type_initial string|nil
 ---@param text_initial string|nil
 ---@param save fun(comment_type: string, text: string): fathom.Draft|nil, string|nil
 ---@param saved_message fun(comment_type: string): string
----@param on_saved fun()|nil
-local function compose_then_save(type_initial, text_initial, save, saved_message, on_saved)
-  require("fathom.ui.compose").open(type_initial, text_initial, function(comment_type, text)
-    if not comment_type or not text then
+---@param on_saved fun()|nil once the float closed, when something was saved
+local function compose_then_save(spot, type_initial, text_initial, save, saved_message, on_saved)
+  require("fathom.ui.compose").open(type_initial, text_initial, function(comment_type)
+    if not comment_type then
       return
     end
-    local draft, save_err = save(comment_type, text)
-    if not draft then
-      notify("Could not save the draft: " .. tostring(save_err), vim.log.levels.WARN)
-      return
-    end
-    signs_redraw()
     notify(saved_message(comment_type))
     if on_saved then
       on_saved()
     end
-  end)
+  end, {
+    spot = spot,
+    save = function(comment_type, text)
+      local draft, save_err = save(comment_type, text)
+      if not draft then
+        return nil, "Could not save the draft: " .. tostring(save_err)
+      end
+      signs_redraw()
+      return true
+    end,
+  })
 end
 
----Compose a new draft at `anchor_fields`.
+---@param target fathom.ReviewTarget
+---@param ... any what tells the spot from the review's others
+---@return string
+local function spot_of(target, ...)
+  local parts = { target.kind, target.repo, tostring(target.pr or target.key) }
+  for _, part in ipairs({ ... }) do
+    table.insert(parts, tostring(part))
+  end
+  return table.concat(parts, "\0")
+end
+
+---The anchor for a comment being written on lines `first`..`last`. A
+---commit's lines stay what they are; the working tree's may move while the
+---float is open (:wqa writes the file first), so they are followed.
+---@param anchor table as it is now
+---@param target fathom.ReviewTarget
+---@param first integer buffer line
+---@param last integer
+---@return fun(): table
+local function anchor_follow(anchor, target, first, last)
+  if target.commit ~= require("fathom.review_local").WORKTREE or anchor.side ~= "RIGHT" then
+    return function()
+      return anchor
+    end
+  end
+  local buf = vim.api.nvim_get_current_buf()
+  local lines_now = require("fathom.line_map").follow(buf, first, last)
+  return function()
+    local first_now, last_now = lines_now()
+    return first_now and M.anchor_at_lines(anchor.path, anchor.side, first_now, last_now, target, buf) or anchor
+  end
+end
+
+---Compose a new draft. The first write adds it, later ones change it.
 ---@param type_initial string|nil
----@param anchor_fields { path: string, line: integer|nil, line_end: integer|nil, side: string|nil }
+---@param anchor table
+---@param anchor_now fun(): table the anchor when it is saved
 ---@param target fathom.ReviewTarget
 ---@param noun string "comment" or "file comment"
-local function compose_new(type_initial, anchor_fields, target, noun)
-  compose_then_save(type_initial, nil, function(comment_type, text)
-    return M.draft_add(vim.tbl_extend("force", anchor_fields, { type = comment_type, body = text }), target)
+local function compose_new(type_initial, anchor, anchor_now, target, noun)
+  local id = nil
+  local spot = spot_of(target, anchor.path, anchor.side or "", anchor.line or "", anchor.line_end or "")
+  compose_then_save(spot, type_initial, nil, function(comment_type, text)
+    if id then
+      return M.draft_edit(id, { type = comment_type, body = text }, target)
+    end
+    local fields = vim.tbl_extend("force", {}, anchor_now(), { type = comment_type, body = text })
+    local draft, err = M.draft_add(fields, target)
+    id = draft and draft.id
+    return draft, err
   end, function(comment_type)
     return "Added " .. comment_type .. " " .. noun
   end)
@@ -512,7 +652,7 @@ end
 ---@param on_saved fun()|nil
 ---@param saved_text string|nil the message once saved
 function M.draft_edit_open(draft, target, on_saved, saved_text)
-  compose_then_save(draft.type, draft.body, function(comment_type, text)
+  compose_then_save(spot_of(target, "draft", draft.id, draft.created), draft.type, draft.body, function(comment_type, text)
     return M.draft_edit(draft.id, { type = comment_type, body = text }, target)
   end, function()
     return saved_text or "Draft updated"
@@ -532,11 +672,16 @@ function M.add_at_cursor(type_initial)
   if not target then
     return
   end
-  if M.draft_at_line(review, path, side, line) then
+  if M.draft_at_line(review_as_shown(review, path, side), path, side, line) then
     notify(SAY.line_taken, vim.log.levels.WARN)
     return
   end
-  compose_new(type_initial, { path = path, line = line, side = side }, target, "comment")
+  local anchor, refusal = M.anchor_at_lines(path, side, line, line, target)
+  if not anchor then
+    notify(tostring(refusal), vim.log.levels.WARN)
+    return
+  end
+  compose_new(type_initial, anchor, anchor_follow(anchor, target, line, line), target, "comment")
 end
 
 ---Comment on the whole file the cursor is in; with a file draft there
@@ -557,7 +702,10 @@ function M.file_comment(type_initial)
     M.draft_edit_open(draft_existing, target, nil, "File draft updated")
     return
   end
-  compose_new(type_initial, { path = path }, target, "file comment")
+  local anchor = M.anchor_of(path)
+  compose_new(type_initial, anchor, function()
+    return anchor
+  end, target, "file comment")
 end
 
 ---Comment on lines `line_first`..`line_last` of the cursor's file; without
@@ -582,11 +730,16 @@ function M.add_for_range(type_initial, line_first, line_last)
   if not target then
     return
   end
-  if M.draft_overlapping(review, path, side, line_first, line_last) then
+  if M.draft_overlapping(review_as_shown(review, path, side), path, side, line_first, line_last) then
     notify(SAY.range_taken, vim.log.levels.WARN)
     return
   end
-  compose_new(type_initial, { path = path, line = line_first, line_end = line_last, side = side }, target, "comment")
+  local anchor, refusal = M.anchor_at_lines(path, side, line_first, line_last, target)
+  if not anchor then
+    notify(tostring(refusal), vim.log.levels.WARN)
+    return
+  end
+  compose_new(type_initial, anchor, anchor_follow(anchor, target, line_first, line_last), target, "comment")
 end
 
 ---The draft the cursor is on, with its target; nil when there is none.
@@ -601,7 +754,12 @@ function M.draft_under_cursor()
   if not target then
     return nil
   end
-  return M.draft_at_cursor(M.review_load(target), path, side, line), target
+  local review = M.review_load(target)
+  local shown = M.draft_at_cursor(review_as_shown(review, path, side), path, side, line)
+  if not review or not shown then
+    return nil, target
+  end
+  return core_review.review_draft_find(review, shown.id), target
 end
 
 ---The draft at the cursor for an edit or delete, nil after saying why not.
@@ -616,6 +774,9 @@ local function draft_for_change()
   local draft, target = M.draft_under_cursor()
   if not draft or not target then
     notify(SAY.no_draft, vim.log.levels.WARN)
+    return nil
+  end
+  if M.frozen_say(M.review_load(target)) then
     return nil
   end
   return draft, target
@@ -660,7 +821,7 @@ local function draft_line_step(delta)
   end
   local side_wanted = M.side_of(side)
   local line_best = nil
-  for _, draft in ipairs(M.drafts_sorted(M.review_current())) do
+  for _, draft in ipairs(M.drafts_sorted(review_as_shown(M.review_current(), path, side))) do
     local anchor = draft.anchor
     local on_side = anchor.path == path and anchor.line and (anchor.side or "RIGHT") == side_wanted
     if on_side and (anchor.line - line) * delta > 0 then
@@ -686,6 +847,18 @@ function M.goto_prev()
   draft_line_step(-1)
 end
 
+---Put the cursor on a draft's line in the current window.
+---@param draft fathom.Draft
+function M.cursor_to_draft(draft)
+  local anchor = draft.anchor
+  if not anchor.line then
+    pcall(vim.api.nvim_win_set_cursor, 0, { 1, 0 })
+    return
+  end
+  local shown = review_as_shown({ drafts = { draft } }, anchor.path, anchor.side)
+  pcall(vim.api.nvim_win_set_cursor, 0, { shown.drafts[1].anchor.line, 0 })
+end
+
 ---Show a draft: through the review's file panel when one is open, else by
 ---editing its file; then the cursor goes to its line, in the pane of its side.
 ---@param draft fathom.Draft
@@ -705,7 +878,7 @@ function M.draft_show(draft)
     end
     vim.cmd.edit(vim.fn.fnameescape(root .. "/" .. anchor.path))
     vim.defer_fn(function()
-      pcall(vim.api.nvim_win_set_cursor, 0, { anchor.line or 1, 0 })
+      M.cursor_to_draft(draft)
     end, 100)
     return
   end
@@ -729,7 +902,7 @@ function M.draft_show(draft)
     if win and vim.api.nvim_win_is_valid(win) then
       vim.api.nvim_set_current_win(win)
     end
-    pcall(vim.api.nvim_win_set_cursor, 0, { anchor.line or 1, 0 })
+    M.cursor_to_draft(draft)
   end, 100)
 end
 
@@ -874,7 +1047,7 @@ function M.review_archive_current()
     return nil
   end
   if review.submission and review.submission.state == "submitting" then
-    return nil, "A submit to GitHub was interrupted: resume it (Enter) or finish it on GitHub before archiving"
+    return nil, "A submit to GitHub was interrupted: resume it (<leader>Enter on the finish screen) or finish it on GitHub before archiving"
   end
   return core_review.review_archive(review)
 end

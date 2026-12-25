@@ -96,6 +96,7 @@ over; waiting for a lock ends after a second with an error, nothing written.
 |---|---|
 | Reviews | `~/.local/share/nvim/fathom/<repo>/pr-<n>.json`, `…/local-<branch>.json` |
 | Archived (`<leader>x` on the finish screen; `dd` there, `<leader>vd` or `:Fathom delete` for one draft) | `…/<repo>/archive/` (`:Fathom restore`) |
+| PR comments not posted yet | beside the review: `…/pr-<n>.comments.json` |
 | Reviewed-file marks | beside the review: `…/pr-<n>.reviewed.json`, `…/local-<branch>.reviewed.json` |
 | Cache | `~/.cache/fathom/<repo>/pr-<n>.json` |
 | Worktrees | wherever `pr.worktree_cmd` puts them; kept after a review |
@@ -260,6 +261,11 @@ Post at once. They show in the conversation immediately with "posting", then
 settle; a failure keeps the text, and `c` reopens it. When the answer was
 lost, posting the same text again first looks for it among the newest ones.
 
+- A PR comment is kept in `pr-<n>.comments.json` beside the review from
+  before the request until GitHub has it, so one that failed, or was still
+  being posted when Neovim quit, is there on the next open. A failure starts
+  a pull; a comment of yours with the same text in it counts as posted, so a
+  request that timed out after GitHub took it is not sent twice.
 - A PR comment that posts is also written into the cached snapshot's
   timeline, so it shows after the review is closed and before the next pull.
   A pull replaces the snapshot whole, as always.
@@ -407,6 +413,19 @@ Review buffers are the real files and always editable: fixing a line while
 reading is part of reviewing (the work is mostly an agent's, so fixing it on
 the spot beats asking its author). There is no read-only mode.
 
+Because they are editable, the line the cursor is on is not always a line of
+the version drafts are anchored to (the review's commit, or the file on disk
+in a working-tree review). `line_map.lua` diffs the two, and adding, looking
+up, moving, navigating and drawing all go through it. A line that exists only
+in the buffer cannot take a line comment: fathom refuses and says why, rather
+than putting the comment on another line. GitHub's threads are drawn the same
+way, from the PR head their lines are of; when that commit is not here they
+show on the file.
+
+Typed text is not lost. A write in the comment float saves the draft at once,
+one that fails leaves the float open, and text left unsaved comes back when
+the float opens on the same spot (until Neovim quits).
+
 fathom never shadows a native key in a review buffer: no default is a
 Normal or Visual mode command in Vim's `:help index`, a prefix of one, or one
 of Neovim's default mappings (`]q`, `]b`, `]<Space>`, `gcc`, `grn`, ...); a
@@ -469,6 +488,7 @@ lua/fathom/
   agent.lua        prompt-file detection and export
   pr_branch.lua    the refs and local branches of a PR
   drafts.lua       the review in progress: which review file, comment entry
+  line_map.lua     buffer lines to the lines of the stored version, and back
   review_local.lua local reviews: what is reviewed, pinning, carrying
   repo.lua         sync repository queries: root, paths, branches, commits
   diff_tab.lua     the codediff tab of a review: panes, panel, cursor position
