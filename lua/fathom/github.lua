@@ -1523,6 +1523,8 @@ end
 --
 -- Posted at once, one request each (an issue needs the repository's id; one
 -- more request when the caller does not have it). Creating only (rule 3).
+-- When the answer to a post is lost it may be on GitHub all the same, so
+-- posting the same text there again first looks for it.
 
 M.COMMENT_MUTATION = [[
 mutation($subject:ID!,$body:String!){
@@ -1535,6 +1537,79 @@ mutation($repo:ID!,$title:String!,$body:String!){
   createIssue(input:{repositoryId:$repo, title:$title, body:$body}){ issue{ id number url } }
 }
 ]]
+
+M.COMMENTS_RECENT_QUERY = [[
+query($id:ID!){ node(id:$id){
+  ... on PullRequest{ comments(last:50){ nodes{ id body createdAt author{login} url viewerDidAuthor } } }
+  ... on Issue{ comments(last:50){ nodes{ id body createdAt author{login} url viewerDidAuthor } } } } }
+]]
+
+M.ISSUES_RECENT_QUERY = [[
+query($id:ID!){ node(id:$id){ ... on Repository{
+  issues(first:50, orderBy:{field:CREATED_AT, direction:DESC}){ nodes{ id number url title body createdAt viewerDidAuthor } } } } }
+]]
+
+---@type table<string, integer> when a post whose outcome is unknown was first sent, by what it says and where
+local posts_unknown = {}
+
+---@class fathom.Post
+---@field subject string node id of what it is posted on
+---@field title string|nil an issue's title
+---@field body string
+---@field mutation string
+---@field variables table<string, string>
+---@field node_of fun(data: table): table|nil the node GitHub made
+---@field recent { query: string, connection: string } where the newest ones are listed
+
+---Send a post at most once. `callback(nil, node)`; `callback(nil, nil)` when
+---GitHub answered without saying what it made; an error otherwise.
+---@param post fathom.Post
+---@param opts fathom.GithubOpts|nil
+---@param callback fun(err: string|nil, node: table|nil)
+local function post_send(post, opts, callback)
+  opts = vim.tbl_extend("keep", opts or {}, { timeout = M.WRITE_TIMEOUT_MS })
+  local key = vim.json.encode({ post.subject, post.title or "", post.body })
+  local function send()
+    local sent_at = posts_unknown[key] or os.time()
+    M.graphql_partial(post.mutation, post.variables, opts, function(err, data, _, errors)
+      local node = data and post.node_of(data)
+      local settled = node ~= nil or errors_definite(errors)
+      posts_unknown[key] = not settled and sent_at or nil
+      if node or (not err and #errors == 0) then
+        callback(nil, node)
+        return
+      end
+      callback(err or ("GitHub: " .. table.concat(vim.tbl_map(function(e)
+        return e.message
+      end, errors), "; ")))
+    end)
+  end
+  if not posts_unknown[key] then
+    send()
+    return
+  end
+  M.graphql(post.recent.query, { id = post.subject }, opts, function(err, data)
+    local connection = not err and type(data.node) == "table" and data.node[post.recent.connection] or nil
+    if type(connection) ~= "table" then
+      callback("the last try may have posted, and looking for it failed: " .. (err or "no answer"))
+      return
+    end
+    local since = os.date("!%Y-%m-%dT%H:%M:%SZ", posts_unknown[key] - CLOCK_SLACK_S)
+    for _, node in ipairs(list(connection.nodes)) do
+      if
+        node.viewerDidAuthor == true
+        and text(node.createdAt) >= since
+        and body_normalize(node.body) == body_normalize(post.body)
+        and (post.title == nil or vim.trim(text(node.title)) == vim.trim(post.title))
+      then
+        posts_unknown[key] = nil
+        callback(nil, node)
+        return
+      end
+    end
+    send()
+  end)
+end
 
 M.REPOSITORY_ID_QUERY = [[
 query($owner:String!,$name:String!){ repository(owner:$owner,name:$name){ id } }
@@ -1573,15 +1648,23 @@ function M.comment_post(subject_id, body, opts, callback)
     end)
     return
   end
-  M.graphql(M.COMMENT_MUTATION, { subject = subject_id, body = body }, opts, function(err, data)
+  post_send({
+    subject = subject_id,
+    body = body,
+    mutation = M.COMMENT_MUTATION,
+    variables = { subject = subject_id, body = body },
+    recent = { query = M.COMMENTS_RECENT_QUERY, connection = "comments" },
+    node_of = function(data)
+      local payload = type(data.addComment) == "table" and data.addComment or {}
+      local edge = type(payload.commentEdge) == "table" and payload.commentEdge or {}
+      return type(edge.node) == "table" and nonempty(edge.node.id) and edge.node or nil
+    end,
+  }, opts, function(err, node)
     if err then
       callback(err)
       return
     end
-    local payload = type(data.addComment) == "table" and data.addComment or {}
-    local edge = type(payload.commentEdge) == "table" and payload.commentEdge or {}
-    local node = type(edge.node) == "table" and edge.node or nil
-    if not node or not nonempty(node.id) then
+    if not node then
       callback("GitHub did not return the comment")
       return
     end
@@ -1627,20 +1710,27 @@ function M.issue_create(request, opts, callback)
   end
 
   local function create(repository_id)
-    local variables = { repo = repository_id, title = request.title, body = request.body }
-    M.graphql(M.ISSUE_MUTATION, variables, opts, function(err, data)
+    post_send({
+      subject = repository_id,
+      title = request.title,
+      body = request.body,
+      mutation = M.ISSUE_MUTATION,
+      variables = { repo = repository_id, title = request.title, body = request.body },
+      recent = { query = M.ISSUES_RECENT_QUERY, connection = "issues" },
+      node_of = function(data)
+        local payload = type(data.createIssue) == "table" and data.createIssue or {}
+        return type(payload.issue) == "table" and tonumber(payload.issue.number) and payload.issue or nil
+      end,
+    }, opts, function(err, issue)
       if err then
         callback(err)
         return
       end
-      local payload = type(data.createIssue) == "table" and data.createIssue or {}
-      local issue = type(payload.issue) == "table" and payload.issue or nil
-      local number = issue and tonumber(issue.number)
-      if not issue or not number then
+      if not issue then
         callback("GitHub did not return the issue")
         return
       end
-      callback(nil, { id = text(issue.id), number = number, url = text(issue.url) })
+      callback(nil, { id = text(issue.id), number = tonumber(issue.number), url = text(issue.url) })
     end)
   end
 

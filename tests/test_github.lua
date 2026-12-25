@@ -631,7 +631,7 @@ end
 
 T["comment_post"]["should report GitHub's refusal and an answer without the comment"] = function()
   github.runner_set(runner_stub(function()
-    return ok_json({ data = { addComment = vim.NIL }, errors = { { message = "Could not resolve to a node" } } })
+    return ok_json({ data = { addComment = vim.NIL }, errors = { { type = "NOT_FOUND", path = { "addComment" }, message = "Could not resolve to a node" } } })
   end))
   local err = await(function(cb)
     github.comment_post("PR_7", "hi", nil, cb)
@@ -717,7 +717,7 @@ T["issue_create"]["should fail when the repository is not found or GitHub refuse
     return ok_json({ data = { createIssue = { issue = { id = "I_1" } } } })
   end))
   err = await(function(cb)
-    github.issue_create({ slug = "o/r", repository_id = "R_1", title = "t", body = "" }, nil, cb)
+    github.issue_create({ slug = "o/r", repository_id = "R_1", title = "t2", body = "" }, nil, cb)
   end)
   eq(err, "GitHub did not return the issue")
 end
@@ -819,6 +819,125 @@ T["answers"]["should fail the pull when the threads are missing or the error may
   err, snapshot = pull_with_errors(pull_request(), { { path = { "repository", "pullRequest", "reviews" }, message = "Something went wrong" } })
   eq(type(err), "string")
   eq(snapshot, nil)
+end
+
+T["comment_post"]["should take a comment that came back with an id as posted, errors or not"] = function()
+  github.runner_set(runner_stub(function()
+    local node = { id = "IC_1", body = "hi", createdAt = "2026-12-10T00:00:00Z", author = vim.NIL }
+    return {
+      code = 1,
+      stdout = vim.json.encode({
+        data = { addComment = { commentEdge = { node = node } } },
+        errors = { { path = { "addComment", "commentEdge", "node", "author" }, message = "Something went wrong" } },
+      }),
+      stderr = "gh: Something went wrong",
+    }
+  end))
+  local err, comment = await(function(cb)
+    github.comment_post("PR_8", "hi", nil, cb)
+  end)
+  eq(err, nil)
+  eq(comment.id, "IC_1")
+end
+
+-- A GitHub that keeps what is posted and loses the first answer; `posts`
+-- false makes the first one never arrive.
+local function losing_runner(posts, node, recent)
+  local lost = false
+  return runner_stub(function(cmd)
+    local query = variable(cmd, "query")
+    if not query:find("mutation", 1, true) then
+      return ok_json({ data = { node = recent(lost and posts and { node } or {}) } })
+    end
+    if not lost then
+      lost = true
+      return { code = 1, stdout = "", stderr = "connection reset" }
+    end
+    return ok_json({ data = {
+      addComment = { commentEdge = { node = node } },
+      createIssue = { issue = node },
+    } })
+  end)
+end
+
+local function queries()
+  return vim.tbl_map(function(call)
+    return variable(call.cmd, "query"):find("mutation", 1, true) and "post" or "look"
+  end, calls)
+end
+
+T["comment_post"]["should look for a comment whose answer was lost before posting it again"] = function()
+  local now = os.date("!%Y-%m-%dT%H:%M:%SZ")
+  local node = { id = "IC_9", body = "lost one", createdAt = now, viewerDidAuthor = true }
+  for index, posts in ipairs({ true, false }) do
+    calls = {}
+    github.runner_set(losing_runner(posts, node, function(nodes)
+      return { comments = { nodes = nodes } }
+    end))
+    local function post()
+      return await(function(cb)
+        github.comment_post("PR_" .. index, "lost one", nil, cb)
+      end)
+    end
+    expect_match(post(), "connection reset", true)
+    local err, comment = post()
+    eq(err, nil)
+    eq(comment.id, "IC_9")
+    eq(queries(), posts and { "post", "look" } or { "post", "look", "post" })
+  end
+end
+
+T["comment_post"]["should not take an older comment with the same text for the lost one"] = function()
+  local node = { id = "IC_OLD", body = "LGTM", createdAt = "2020-01-01T00:00:00Z", viewerDidAuthor = true }
+  github.runner_set(losing_runner(true, node, function(nodes)
+    return { comments = { nodes = nodes } }
+  end))
+  for _ = 1, 2 do
+    await(function(cb)
+      github.comment_post("PR_OLD", "LGTM", nil, cb)
+    end)
+  end
+  eq(queries(), { "post", "look", "post" })
+end
+
+T["comment_post"]["should post again at once when GitHub refused the first"] = function()
+  github.runner_set(runner_stub(function()
+    return ok_json({ data = { addComment = vim.NIL }, errors = { { type = "FORBIDDEN", path = { "addComment" }, message = "locked" } } })
+  end))
+  for _ = 1, 2 do
+    expect_match(await(function(cb)
+      github.comment_post("PR_LOCKED", "hi", nil, cb)
+    end), "locked", true)
+  end
+  eq(queries(), { "post", "post" })
+end
+
+T["issue_create"]["should look for an issue whose answer was lost before creating it again"] = function()
+  local node = { id = "I_9", number = 9, url = "u", title = "t", body = "b", viewerDidAuthor = true, createdAt = os.date("!%Y-%m-%dT%H:%M:%SZ") }
+  github.runner_set(losing_runner(true, node, function(nodes)
+    return { issues = { nodes = nodes } }
+  end))
+  local function make()
+    return await(function(cb)
+      github.issue_create({ slug = "o/r", repository_id = "R_LOST", title = "t", body = "b" }, nil, cb)
+    end)
+  end
+  expect_match(make(), "connection reset", true)
+  local err, issue = make()
+  eq(err, nil)
+  eq(issue, { id = "I_9", number = 9, url = "u" })
+  eq(queries(), { "post", "look" })
+end
+
+T["comment_post"]["should give up on a post that never answers"] = function()
+  local saved = github.WRITE_TIMEOUT_MS
+  github.WRITE_TIMEOUT_MS = 30
+  github.runner_set(runner_stub(function() end))
+  local err = await(function(cb)
+    github.comment_post("PR_HANG", "hi", nil, cb)
+  end)
+  github.WRITE_TIMEOUT_MS = saved
+  expect_match(err, "timed out", true)
 end
 
 return T

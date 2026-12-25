@@ -27,6 +27,8 @@ case "$1 $2" in
         echo "$*" >> "$dir/issue.log"
         if [ -f "$dir/issue.fail" ]; then echo "gh: HTTP 410: Issues are disabled" >&2; exit 1; fi
         echo '{"data":{"createIssue":{"issue":{"id":"I_1","number":42,"url":"https://github.com/o/r/issues/42"}}}}' ;;
+      *"issues(first:50"*) echo '{"data":{"node":{"issues":{"nodes":[]}}}}' ;;
+      *"comments(last:50"*) echo '{"data":{"node":{"comments":{"nodes":[]}}}}' ;;
       *) cat "$dir/graphql.json" ;;
     esac ;;
   "pr view") echo "title: Feature" ;;
