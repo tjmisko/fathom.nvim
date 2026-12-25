@@ -2,7 +2,8 @@
 -- cache. Every file carries a `version`; every write goes to a temp file in
 -- the same directory and is renamed into place, so a crash never leaves half
 -- a file. A file this build cannot read (corrupt, or written by a newer
--- fathom) is reported, never overwritten.
+-- fathom) is reported, never overwritten; only the cache, which the next pull
+-- fills again, asks for a corrupt one to be replaced.
 --
 -- lock_with keeps two Neovims from changing one file at once: a lock file
 -- beside it, held for one read and write. A lock whose owner crashed is taken
@@ -148,9 +149,12 @@ end
 ---@return string|nil content
 ---@return string|nil err nil with nil content means the file is missing
 local function file_read(path)
-  local fd = vim.uv.fs_open(path, "r", 438)
+  local fd, open_err, open_code = vim.uv.fs_open(path, "r", 438)
   if not fd then
-    return nil, nil
+    if open_code == "ENOENT" then
+      return nil, nil
+    end
+    return nil, string.format("could not open %s: %s", path, tostring(open_err))
   end
   local stat = vim.uv.fs_fstat(fd)
   local content = stat and vim.uv.fs_read(fd, stat.size, 0)
@@ -192,21 +196,28 @@ local temp_counter = 0
 
 ---Write `data` as JSON with `version` set, atomically: a temp file in the same
 ---directory, flushed, then renamed over the target. Refuses to replace a file
----written by a newer version.
+---it cannot read: written by a newer version, corrupt, or not opening.
 ---@param path string
 ---@param data table
 ---@param version integer
+---@param opts { corrupt_replace: boolean|nil }|nil corrupt_replace: for a file that can be fetched again
 ---@return boolean|nil ok
 ---@return string|nil err
-function M.json_write(path, data, version)
+function M.json_write(path, data, version, opts)
   if type(data) ~= "table" then
     return nil, "data must be a table"
   end
-  local existing = file_read(path)
+  local existing, existing_err = file_read(path)
+  if existing_err then
+    return nil, existing_err
+  end
   if existing then
     local ok, decoded = pcall(vim.json.decode, existing)
     if ok and type(decoded) == "table" and type(decoded.version) == "number" and decoded.version > version then
       return nil, string.format("%s was written by a newer fathom (version %d); not overwriting", path, decoded.version)
+    end
+    if not (ok and type(decoded) == "table") and not (opts and opts.corrupt_replace) then
+      return nil, "corrupt file: " .. path .. "; not overwriting"
     end
   end
 

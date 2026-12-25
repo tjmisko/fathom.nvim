@@ -60,7 +60,8 @@ Cache        one per PR, replaced whole on each pull
 ### Storage
 
 JSON, a `version` field in every file, written atomically (temp file, then
-rename).
+rename). A file that exists but cannot be read is an error, never "no review",
+and is not overwritten; only the cache replaces a corrupt one.
 
 Several Neovims may have one review open. A save holds a lock file
 (`<file>.lock`, for one read and write) and reads the file again first. When

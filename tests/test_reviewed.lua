@@ -170,4 +170,82 @@ T["unreviewed_neighbor"]["should give nil when there are no files or all of them
   eq(reviewed.unreviewed_neighbor(3, nil, -1, marked_at({ 1, 2, 3 })), nil)
 end
 
+-- Marks on a real repository, with a table standing in for codediff's panel.
+local repo, data_root, notified
+local notify_real, target_real, panel_real
+
+local function git(...)
+  return vim.trim(helpers.git(repo, ...))
+end
+
+local function file_write(name, lines)
+  vim.fn.writefile(lines, repo .. "/" .. name)
+end
+
+---A panel comparing `revision` with the disk, listing `names`.
+local function panel(revision, names)
+  local files = vim.tbl_map(function(name)
+    return { path = name }
+  end, names)
+  return { data = { git_root = repo, base_revision = revision, target_revision = "WORKING", status_result = { unstaged = files } } }
+end
+
+local function is_reviewed(explorer, name)
+  -- The keys are worked out once per tick; let the last tick's go.
+  vim.wait(20, function() return false end, 5)
+  return reviewed.file_is_reviewed(explorer, { path = name, group = "unstaged" })
+end
+
+local function mark(explorer, name)
+  vim.wait(20, function() return false end, 5)
+  reviewed.mark_toggle(explorer, { file = { path = name, group = "unstaged" }, stay = true, mark_only = true })
+end
+
+T["marks on disk"] = MiniTest.new_set({
+  hooks = {
+    pre_case = function()
+      data_root = vim.fn.tempname()
+      storage.roots_set(data_root .. "/data", data_root .. "/cache")
+      repo = vim.fn.tempname()
+      vim.fn.mkdir(repo, "p")
+      git("init", "-q", "--initial-branch=main")
+      notified = {}
+      notify_real = vim.notify
+      vim.notify = function(message)
+        table.insert(notified, message)
+      end
+      local drafts = require("fathom.drafts")
+      target_real = drafts.target_current
+      drafts.target_current = function()
+        return { kind = "local", repo = "o/r", key = "main", commit = "WORKTREE" }
+      end
+      panel_real = package.loaded["fathom.ui.panel"]
+      package.loaded["fathom.ui.panel"] = { redraw = function() end }
+      reviewed.reset()
+    end,
+    post_case = function()
+      vim.notify = notify_real
+      require("fathom.drafts").target_current = target_real
+      package.loaded["fathom.ui.panel"] = panel_real
+      storage.roots_set(nil, nil)
+      vim.fn.delete(data_root, "rf")
+      vim.fn.delete(repo, "rf")
+      reviewed.reset()
+    end,
+  },
+})
+
+T["marks on disk"]["should say so and keep the file when the marks file is corrupt"] = function()
+  file_write("a.lua", { "one" })
+  git("add", ".")
+  git("commit", "-q", "-m", "one")
+  file_write("a.lua", { "two" })
+  local path = reviewed.marks_path()
+  vim.fn.mkdir(vim.fs.dirname(path), "p")
+  vim.fn.writefile({ "{oops" }, path)
+  mark(panel("HEAD", { "a.lua" }), "a.lua")
+  helpers.expect_match(notified[1], "Could not save the reviewed marks: corrupt file")
+  eq(vim.fn.readfile(path), { "{oops" })
+end
+
 return T

@@ -192,10 +192,10 @@ T["json"]["should refuse to overwrite a file from a newer version"] = function()
   eq(file_read_raw(path), '{"version":9,"a":1}')
 end
 
-T["json"]["should overwrite a corrupt file when written explicitly"] = function()
+T["json"]["should overwrite a corrupt file when asked to"] = function()
   local path = root .. "/bad.json"
   file_write_raw(path, "garbage")
-  eq(storage.json_write(path, { a = 1 }, 1), true)
+  eq(storage.json_write(path, { a = 1 }, 1, { corrupt_replace = true }), true)
   eq(storage.json_read(path, 1).a, 1)
 end
 
@@ -236,6 +236,40 @@ T["files"]["should delete a file and succeed when it is already gone"] = functio
   eq(storage.file_delete(path), true)
   eq(storage.file_exists(path), false)
   eq(storage.file_delete(path), true)
+end
+
+T["unreadable"] = MiniTest.new_set()
+
+---A file that is there and cannot be opened.
+local function file_blocked(path, content)
+  file_write_raw(path, content)
+  assert(vim.uv.fs_chmod(path, 0))
+  if io.open(path, "rb") then
+    MiniTest.skip("this user can read any file")
+  end
+end
+
+T["unreadable"]["should give an error, not a missing file, when the file cannot be opened"] = function()
+  local path = root .. "/locked.json"
+  file_blocked(path, '{"version":1,"a":1}')
+  local data, err = storage.json_read(path, 1)
+  eq(data, nil)
+  expect_match(err, "could not open")
+end
+
+T["unreadable"]["should keep a file when it cannot be opened or is corrupt"] = function()
+  local locked, corrupt = root .. "/locked.json", root .. "/bad.json"
+  file_blocked(locked, '{"version":1,"a":1}')
+  file_write_raw(corrupt, "garbage")
+  local ok, err = storage.json_write(locked, { a = 2 }, 1)
+  eq(ok, nil)
+  expect_match(err, "could not open")
+  assert(vim.uv.fs_chmod(locked, 384))
+  eq(file_read_raw(locked), '{"version":1,"a":1}')
+  ok, err = storage.json_write(corrupt, { a = 2 }, 1)
+  eq(ok, nil)
+  expect_match(err, "corrupt")
+  eq(file_read_raw(corrupt), "garbage")
 end
 
 return T

@@ -258,7 +258,10 @@ local function marks_save(explorer, marks)
   end
   local path_saved = marks_held and marks_held.path or M.marks_path()
   if path_saved then
-    core_storage.json_write(path_saved, { marks = next(marks) and marks or vim.empty_dict() }, M.VERSION)
+    local ok, err = core_storage.json_write(path_saved, { marks = next(marks) and marks or vim.empty_dict() }, M.VERSION)
+    if not ok then
+      say("Could not save the reviewed marks: " .. tostring(err), vim.log.levels.WARN)
+    end
   end
 end
 
