@@ -697,7 +697,7 @@ function M.review_submit_plan(review, pr_diff, unpushed)
         local first, last = draft_anchor.line, draft_anchor.line_end or draft_anchor.line
         table.insert(plan.threads, {
           key = draft.id,
-          path = draft_anchor.path,
+          path = anchor.path_listed(files, draft_anchor),
           line = last,
           side = draft_anchor.side or "RIGHT",
           start_line = last ~= first and first or nil,
@@ -710,7 +710,7 @@ function M.review_submit_plan(review, pr_diff, unpushed)
           -- The line is outside the diff; say which it was.
           text = string.format("`%s` %s", anchor_location(draft_anchor), text)
         end
-        table.insert(plan.files, { key = draft.id, path = draft_anchor.path, body = text })
+        table.insert(plan.files, { key = draft.id, path = anchor.path_listed(files, draft_anchor), body = text })
       else
         table.insert(entries, body_entry(draft, draft_anchor))
         table.insert(plan.in_body, draft.id)

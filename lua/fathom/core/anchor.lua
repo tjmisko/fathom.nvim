@@ -316,6 +316,22 @@ function M.anchor_classify(diff, anchor)
   return "line"
 end
 
+---The path GitHub lists an anchor's file under. An old-side anchor on a
+---renamed file has the old path, but the PR's files have only the new one.
+---(GitHub takes a thread on either, and keeps the path it was given.)
+---@param diff string|fathom.DiffFile[] `git diff base...commit` text or its parse
+---@param anchor fathom.Anchor
+---@return string
+function M.path_listed(diff, anchor)
+  local files = diff_files(diff)
+  local on_old_line = M.anchor_is_line(anchor) and anchor.side == "LEFT"
+  local file = on_old_line and file_by_side(files, anchor.path, "LEFT") or file_by_any_side(files, anchor.path)
+  if file and file.status == "renamed" and file.old_path == anchor.path and file.new_path then
+    return file.new_path
+  end
+  return anchor.path
+end
+
 ---Map one old-side line of `file` to its new-side number.
 ---@param file fathom.DiffFile
 ---@param line integer

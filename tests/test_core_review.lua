@@ -1155,4 +1155,29 @@ T["persistence"]["should save, archive and restore when the branch name is very 
   eq(storage.branch_slug(string.rep("x", 200)), string.rep("x", 200))
 end
 
+T["renamed file"] = MiniTest.new_set()
+
+T["renamed file"]["should send comments on the old side under the name the pull request lists"] = function()
+  local diff = table.concat({
+    "diff --git a/old.lua b/new.lua", "similarity index 80%", "rename from old.lua", "rename to new.lua",
+    "--- a/old.lua", "+++ b/new.lua", "@@ -1,3 +1,3 @@", " one", "-two", "+TWO", " three",
+    -- Another file took the old name.
+    "diff --git a/other.lua b/old.lua", "similarity index 90%", "rename from other.lua", "rename to old.lua",
+    "--- a/other.lua", "+++ b/old.lua", "@@ -1,2 +1,2 @@", "-x", "+y", " z", "",
+  }, "\n")
+  local r = assert(review.review_new({ repo = "o/r", pr = 1, commit = "A" }))
+  local function add(anchor)
+    assert(review.review_draft_add(r, { type = "note", body = "b", anchor = anchor }))
+  end
+  add({ path = "old.lua", side = "LEFT", line = 2 })
+  add({ path = "old.lua", side = "LEFT", line = 90 })
+  add({ path = "old.lua", side = "RIGHT", line = 1 })
+  add({ path = "new.lua", side = "RIGHT", line = 2 })
+  local plan = assert(review.review_submit_plan(r, diff))
+  eq(vim.tbl_map(function(t) return { t.path, t.side, t.line } end, plan.threads), {
+    { "new.lua", "LEFT", 2 }, { "old.lua", "RIGHT", 1 }, { "new.lua", "RIGHT", 2 },
+  })
+  eq({ plan.files[1].path, plan.files[1].body }, { "new.lua", "`old.lua:~90` b" })
+end
+
 return T
