@@ -479,4 +479,16 @@ T["diff_parse"]["should read a quoted path when a backslash comes before digits"
   eq(files[1].old_path, files[1].new_path)
 end
 
+T["anchor_carry"]["should not carry a line when git shows the file's change as binary"] = function()
+  local diff = lines({
+    "diff --git a/x.lock b/x.lock",
+    "index 1111111..2222222 100644",
+    "Binary files a/x.lock and b/x.lock differ",
+  })
+  local carried, reason = anchor.anchor_carry(diff, { commit = "A", path = "x.lock", side = "RIGHT", line = 4 }, "B")
+  eq(carried, nil)
+  expect_match(reason, "no lines")
+  eq(anchor.anchor_carry(diff, { commit = "A", path = "x.lock" }, "B"), { commit = "B", path = "x.lock" })
+end
+
 return T

@@ -368,6 +368,12 @@ local function carry_through(files, anchor, carried)
     return carried
   end
 
+  if file.binary then
+    -- "Binary files differ" (also for a text file marked -diff): no hunks to
+    -- tell where the lines went.
+    return nil, anchor.path .. " changed, and git shows no lines for it"
+  end
+
   local first = anchor.line
   local last = anchor.line_end or anchor.line
   if last < first then
