@@ -747,6 +747,8 @@ end
 --      review id, that review too.
 --   1. addPullRequestReview with commitOID, no event, and the line threads;
 --      its id is handed to `on_review_id` to be recorded before anything else.
+--      When GitHub refuses it over a line, it is made without threads and
+--      they go with the next request, which names each one refused.
 --   2. one aliased request with every file-level thread (subjectType FILE)
 --      and every reply, each alias mapped back to its draft.
 --   3. submitPullRequestReview with the event and the body.
@@ -1055,8 +1057,8 @@ end
 ---@field on_review_id fun(review_id: string)|nil runs as soon as fathom's pending review is known, before any further request; record it here
 
 ---@class fathom.SubmitFailure
----@field create_refused boolean|nil GitHub answered the create and refused it: no review was made, so the "create sent" mark can be cleared
----@field refused table<string, string>|nil drafts GitHub answered and refused, by draft id (plan key), with its reason
+---@field create_refused boolean|nil GitHub definitely refused the create (errors_definite): no review was made, so the "create sent" mark can be cleared
+---@field refused table<string, string>|nil drafts GitHub definitely refused, by draft id (plan key), with its reason
 
 ---@field submitted { review_id: string, lacks: string }|nil the review is already submitted, and lacks part of the plan; nothing more can be added to it
 
@@ -1192,10 +1194,18 @@ function M.submit(request, opts, callback)
       return
     end
     meta.requests = meta.requests + 1
-    M.graphql_partial(mutation.query, mutation.variables, opts, function(err, data, field_errors)
+    M.graphql_partial(mutation.query, mutation.variables, opts, function(err, data, field_errors, errors)
       if err then
         callback("could not add the comments: " .. err)
         return
+      end
+      local alias_errors = {}
+      for _, e in ipairs(errors) do
+        local alias = e.path[1]
+        if alias then
+          alias_errors[alias] = alias_errors[alias] or {}
+          table.insert(alias_errors[alias], e)
+        end
       end
       local failed = {}
       local refused = {}
@@ -1204,15 +1214,22 @@ function M.submit(request, opts, callback)
         local ok = type(payload) == "table" and (type(payload.thread) == "table" or type(payload.comment) == "table")
         if not ok then
           local entry = mutation.aliases[alias]
-          table.insert(failed, string.format("%s (%s)", entry_describe(entry), field_errors[alias] or "no answer"))
-          if field_errors[alias] and type(entry.item.key) == "string" then
-            refused[entry.item.key] = field_errors[alias]
+          local reason = field_errors[alias]
+          local definite = errors_definite(alias_errors[alias] or {})
+          if not reason and type(payload) == "table" then
+            -- It ran and made nothing: how GitHub answers for a line that is
+            -- not in its diff.
+            reason, definite = "GitHub did not place it", true
+          end
+          table.insert(failed, string.format("%s (%s)", entry_describe(entry), reason or "no answer"))
+          if definite and type(entry.item.key) == "string" then
+            refused[entry.item.key] = reason
           end
         end
       end
       if #failed > 0 then
         callback(
-          string.format("%d of %d comments did not post: %s; Enter retries only those", #failed, #mutation.order, table.concat(failed, "; ")),
+          string.format("%d of %d comments did not post: %s; <leader>Enter retries only those", #failed, #mutation.order, table.concat(failed, "; ")),
           nil,
           next(refused) and { refused = refused } or nil
         )
@@ -1224,7 +1241,12 @@ function M.submit(request, opts, callback)
 
   local check
 
-  local function create(pr_id)
+  -- A create may have landed that no answer told about.
+  local create_unknown = create_sent and not recorded
+
+  ---Create the pending review with `threads`: the plan's line threads, or
+  ---none, to add them one by one, after GitHub refused the review over one.
+  local function create(pr_id, threads)
     if request.on_create_sent then
       local marked, mark_err = request.on_create_sent()
       if not marked then
@@ -1233,29 +1255,36 @@ function M.submit(request, opts, callback)
       end
     end
     create_sent = true
-    local query, variables = M.submit_create_mutation(pr_id, plan.commit, plan.threads)
+    local query, variables = M.submit_create_mutation(pr_id, plan.commit, threads)
     meta.requests = meta.requests + 1
     M.graphql_partial(query, variables, opts, function(err, data, field_errors, errors)
-      -- GitHub answered and made no review (e.g. one pending review per PR):
-      -- a definite refusal, so no pending review can be from this create.
-      -- A process that failed may still have reached GitHub: not definite.
-      if err then
-        callback("could not create the review: " .. err, nil, #errors > 0 and { create_refused = true } or nil)
-        return
-      end
       local review_id = review_id_of(data, "addPullRequestReview")
-      if not review_id then
-        local refusal = field_errors.addPullRequestReview
-        callback("GitHub did not create the review: " .. (refusal or "no answer"), nil, refusal and { create_refused = true } or nil)
+      if review_id then
+        record(review_id)
+        if #errors > 0 then
+          -- Created, but not cleanly: read it back and send only what is missing.
+          check()
+          return
+        end
+        adds(review_id, { threads = #threads == 0 and plan.threads or {}, files = plan.files, replies = plan.replies })
         return
       end
-      record(review_id)
-      if next(field_errors) then
-        -- Created, but not cleanly: read it back and send only what is missing.
-        check()
+      local reason = err or ("GitHub did not create the review: " .. (field_errors.addPullRequestReview or "no answer"))
+      local message = err and ("could not create the review: " .. err) or reason
+      if not errors_definite(errors) then
+        -- It may have been made all the same: the mark stays, and the next
+        -- try looks for it.
+        callback(message)
         return
       end
-      adds(review_id, { threads = {}, files = plan.files, replies = plan.replies })
+      local pending_exists = reason:lower():find("pending review", 1, true) ~= nil
+      if #threads > 0 and errors[1].type == "UNPROCESSABLE" and not pending_exists then
+        create(pr_id, {})
+        return
+      end
+      -- A pending review in the way may be from the create nobody answered.
+      local refused = not (pending_exists and create_unknown)
+      callback(message, nil, refused and { create_refused = true } or nil)
     end)
   end
 
@@ -1361,7 +1390,7 @@ function M.submit(request, opts, callback)
         pending_foreign(pending)
         return
       end
-      create(pr.id)
+      create(pr.id, plan.threads)
       return
     end
     local function submitted_or_create()
@@ -1374,7 +1403,7 @@ function M.submit(request, opts, callback)
           pending_foreign(pending)
           return
         end
-        create(pr.id)
+        create(pr.id, plan.threads)
       end)
     end
     if not pending or oid(pending.commit) ~= plan.commit or body_normalize(text(pending.body)) ~= "" then

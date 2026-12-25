@@ -18,6 +18,8 @@ local function fake_new()
     threads = {}, -- { id, root, path }
     requests = {}, -- { kind, query, variables }
     fail_bodies = {}, -- body -> message: that alias is refused
+    fail_type = "NOT_FOUND", -- the type of that error
+    line_max = nil, -- a create with a line past this is refused, an alias makes nothing
     refuse_event = {}, -- event -> message
     lose_answer = {}, -- kind -> true: apply the request, answer as if the process died
     refuse_create = nil, -- message: GitHub answers the create with this error and makes nothing
@@ -156,15 +158,22 @@ end
 
 local function handle_create(query, variables)
   if fake.refuse_create then
-    return answer({ addPullRequestReview = vim.NIL }, { { path = { "addPullRequestReview" }, message = fake.refuse_create } })
+    return answer({ addPullRequestReview = vim.NIL }, { { type = "UNPROCESSABLE", path = { "addPullRequestReview" }, message = fake.refuse_create } })
   end
   if fake.refuse_create_whole then
-    return { code = 1, stdout = vim.json.encode({ errors = { { message = fake.refuse_create_whole } } }), stderr = "" }
+    return { code = 1, stdout = vim.json.encode({ errors = { { message = fake.refuse_create_whole, extensions = { problems = {} } } } }), stderr = "" }
   end
   for _, review in ipairs(fake.reviews) do
     if review.state == "PENDING" and review.viewer then
       return answer({ addPullRequestReview = vim.NIL }, {
-        { path = { "addPullRequestReview" }, message = "User can only have one pending review per pull request" },
+        { type = "UNPROCESSABLE", path = { "addPullRequestReview" }, message = "User can only have one pending review per pull request" },
+      })
+    end
+  end
+  for name, value in pairs(variables) do
+    if fake.line_max and name:match("^l%d") and value > fake.line_max then
+      return answer({ addPullRequestReview = vim.NIL }, {
+        { type = "UNPROCESSABLE", path = { "addPullRequestReview" }, message = "Pull request review thread line must be part of the diff" },
       })
     end
   end
@@ -186,7 +195,9 @@ local function handle_adds(query, variables)
       local body = variables["b" .. index]
       if fake.fail_bodies[body] then
         data[name] = vim.NIL
-        table.insert(errors, { path = { name }, message = fake.fail_bodies[body] })
+        table.insert(errors, { type = fake.fail_type, path = { name }, message = fake.fail_bodies[body] })
+      elseif fake.line_max and (variables["l" .. index] or 0) > fake.line_max then
+        data[name] = { thread = vim.NIL }
       elseif alias == "r" then
         local thread = thread_find(variables["t" .. index])
         local comment = comment_add(review, { body = body, path = thread.path, reply_to = thread.root })
@@ -943,6 +954,57 @@ T["submit_missing"]["should send the draft whose own line has no comment when tw
   eq(vim.tbl_map(function(t)
     return t.key
   end, missing.threads), { "l" })
+end
+
+T["create outcome"] = MiniTest.new_set()
+
+T["create outcome"]["should keep the create as sent when a server error answers it, and adopt the review that landed"] = function()
+  local lost = true
+  github.runner_set(function(cmd, opts, on_exit)
+    if not lost or not command_parse(cmd):find("addPullRequestReview(input", 1, true) then
+      return runner(cmd, opts, on_exit)
+    end
+    lost = false
+    return runner(cmd, opts, function()
+      local message = "Something went wrong while executing your query. This may be the result of a timeout"
+      on_exit({ code = 1, stdout = vim.json.encode({ data = vim.NIL, errors = { { message = message } } }), stderr = "gh: HTTP 502" })
+    end)
+  end)
+  local err, _, failure = submit(plan_new())
+  expect_match(err, "could not create the review: GitHub: Something went wrong", true)
+  eq(failure, nil)
+  eq((submit(plan_new())), nil)
+  eq(#fake.reviews, 1)
+  eq(comment_bodies(fake.reviews[1]), ALL)
+end
+
+T["create outcome"]["should name the draft whose line GitHub refuses and post the others"] = function()
+  fake.line_max = 5
+  local err, _, failure = submit(plan_new())
+  expect_match(err, "1 of 3 comments did not post: a.lua:9 (GitHub did not place it); <leader>Enter retries", true)
+  eq(failure, { refused = { d2 = "GitHub did not place it" } })
+  eq(#fake.reviews, 1)
+  eq(comment_bodies(fake.reviews[1]), { "on three", "whole file" })
+  -- Without the refused one (moved to the body), it goes out.
+  local plan = plan_new()
+  table.remove(plan.threads, 2)
+  eq((submit(plan)), nil)
+  eq(comment_bodies(fake.reviews[1]), { "on three", "whole file" })
+end
+
+T["create outcome"]["should not call a draft refused when its error may come after it posted"] = function()
+  fake.fail_type = nil
+  fake.fail_bodies["whole file"] = "Something went wrong"
+  local err, _, failure = submit(plan_new())
+  expect_match(err, "did not post", true)
+  eq(failure, nil)
+end
+
+T["create outcome"]["should keep the mark when a pending review blocks a create sent after a lost one"] = function()
+  record = { create_sent = true }
+  fake.refuse_create = "User can only have one pending review per pull request"
+  local _, _, failure = submit(plan_new())
+  eq(failure, nil)
 end
 
 return T
