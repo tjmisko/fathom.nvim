@@ -70,6 +70,12 @@ end
 ---@type FathomPrSession|nil
 M.session = nil
 
+---The open that is under way, from :Fathom until its session starts or it
+---fails. While it asks something (`asking`: a picker is up), another open may
+---take its place: a picker can be closed without an answer.
+---@type { asking: boolean }|nil
+M.opening = nil
+
 M._proc = "/proc"
 
 -- Progress: one line with a spinner in the bottom-right corner while gh and
@@ -1325,9 +1331,21 @@ local function wait_for_review_tab(existing)
   return coroutine.yield()
 end
 
+---Wait until the command-line window (q:) is closed: no tab can be opened,
+---closed or entered while it is up. In a coroutine.
+local function cmdwin_wait()
+  local co = coroutine.running()
+  while vim.fn.getcmdwintype() ~= "" do
+    vim.defer_fn(function()
+      coroutine.resume(co)
+    end, 50)
+    coroutine.yield()
+  end
+end
+
 ---Open codediff on `head` against `base` in `worktree`, in a tab of its own.
----Runs in a coroutine; the current tab and the global directory are left as
----they were.
+---Runs in a coroutine; the current tab and every working directory are left
+---as they were.
 ---@param worktree string
 ---@param head string
 ---@param base string
@@ -1336,15 +1354,20 @@ local function open_review_tab(worktree, head, base)
   local origin_tab = vim.api.nvim_get_current_tabpage()
   local existing = codediff_tabs()
   existing[origin_tab] = true
-  local global_cwd = vim.fn.getcwd(-1, -1)
-  vim.cmd.cd(vim.fn.fnameescape(worktree))
+  cmdwin_wait()
   -- codediff finds the repository from the current buffer's file, and the
-  -- buffer :Fathom was called from may be outside it: start from a blank tab.
+  -- buffer :Fathom was called from may be outside it: start from a blank tab,
+  -- with a directory of its own.
   vim.cmd("tabnew")
   local scratch_tab = vim.api.nvim_get_current_tabpage()
+  vim.cmd.tcd(vim.fn.fnameescape(worktree))
   require("fathom").open_branch(head, base, { session = false })
   -- codediff opens its tab once git answers.
   local tab = wait_for_review_tab(existing)
+  cmdwin_wait()
+  if tab and not vim.api.nvim_tabpage_is_valid(tab) then
+    tab = nil
+  end
   if vim.api.nvim_tabpage_is_valid(scratch_tab) and scratch_tab ~= tab then
     vim.cmd("noautocmd " .. vim.api.nvim_tabpage_get_number(scratch_tab) .. "tabclose")
   end
@@ -1352,11 +1375,6 @@ local function open_review_tab(worktree, head, base)
     require("fathom.keymaps").native_keys_keep(tab)
     in_tab(tab, function()
       vim.cmd.tcd(vim.fn.fnameescape(worktree))
-    end)
-  end
-  if vim.api.nvim_tabpage_is_valid(origin_tab) then
-    in_tab(origin_tab, function()
-      vim.cmd.cd(vim.fn.fnameescape(global_cwd))
     end)
   end
   return tab
@@ -1611,7 +1629,8 @@ end
 
 ---@param repo FathomPrRepo
 ---@param number integer
----@param opts { prompt_buf: integer|nil, quit_after: boolean }
+---@param opts { prompt_buf: integer|nil, quit_after: boolean, opening: { asking: boolean } }
+---@return boolean opened
 local function open_pr(repo, number, opts)
   local remote = repo.remote
   local root = M.state_root(repo.url)
@@ -1649,7 +1668,12 @@ local function open_pr(repo, number, opts)
   ---@cast names FathomPrNames
 
   local base_ref = remote .. "/" .. names.base
+  opts.opening.asking = true
   local base_shown, base_whole, merged = base_choose(repo, number, base_ref, pr_oid, refresh.snapshot or cached)
+  if M.opening ~= opts.opening then
+    return false
+  end
+  opts.opening.asking = false
   if merged and not base_shown then
     return false
   end
@@ -2113,6 +2137,21 @@ function M.in_review()
     and vim.api.nvim_win_get_config(0).relative == ""
 end
 
+---Whether an open is under way that another must wait for; says so. One that
+---only asks something gives way.
+---@return boolean
+function M.opening_blocks()
+  if not M.opening then
+    return false
+  end
+  if M.opening.asking then
+    M.opening = nil
+    return false
+  end
+  notify("A review is already opening", vim.log.levels.WARN)
+  return true
+end
+
 ---Open a PR review: `arg` is nil (pick one), `18`, `#18` or `owner/repo#18`.
 ---@param arg? string
 function M.open(arg)
@@ -2134,14 +2173,33 @@ function M.open(arg)
     notify(err, vim.log.levels.ERROR)
     return
   end
-  local opts = { prompt_buf = prompt_buffer(), quit_after = vim.v.vim_did_enter == 0 }
+  if M.opening_blocks() then
+    return
+  end
+  local opening = { asking = false }
+  M.opening = opening
+  local opts = { prompt_buf = prompt_buffer(), quit_after = vim.v.vim_did_enter == 0, opening = opening }
   spawn(function()
     local repo = resolve_repo(spec and spec.slug)
+    opening.asking = spec == nil
     local number = spec and spec.number or pick(repo)
+    if M.opening ~= opening then
+      return
+    end
+    opening.asking = false
     local opened = number and open_pr(repo, number, opts)
+    if M.opening ~= opening then
+      return
+    end
+    M.opening = nil
     if not opened and opts.quit_after then
       vim.cmd("qa")
     end
+  end, function(msg)
+    if M.opening == opening then
+      M.opening = nil
+    end
+    notify(msg, vim.log.levels.ERROR)
   end)
 end
 

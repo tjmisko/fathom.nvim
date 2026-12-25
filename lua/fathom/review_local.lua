@@ -358,6 +358,7 @@ end
 ---@field prompt_buf integer|nil
 ---@field quit_after boolean
 ---@field at integer when it was asked for (vim.uv.now)
+---@field tabs_before table<integer, true>|nil the tabs open then; none of them is its tab
 
 ---A local review whose codediff tab has not opened yet.
 ---@type FathomLocalPending|nil

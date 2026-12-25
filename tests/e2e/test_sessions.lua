@@ -583,4 +583,108 @@ T["exit"]["should close only the session it is given, a pr's or a local one"] = 
   eq(child.lua_get([[require("fathom.review_local").session == nil]]), true)
 end
 
+T["opening"] = MiniTest.new_set()
+
+T["opening"]["should open one review when :Fathom is run again while it opens"] = function()
+  start()
+  child.lua([[vim.cmd("Fathom 7"); vim.cmd("Fathom 7"); vim.cmd("Fathom open")]])
+  E.wait_for(IN_REVIEW, "a review session", 15000)
+  E.wait_ready("a.txt")
+  vim.uv.sleep(300)
+  eq(#child.api.nvim_list_tabpages(), 2)
+  expect_match(notes(), "A review is already opening", true)
+  expect_match(child.lua_get(ENTER_MAP), "fathom", true)
+  close_review()
+  eq(child.lua_get(ENTER_MAP), "")
+  open_review()
+end
+
+T["opening"]["should open the next review after one failed or a picker never answered"] = function()
+  start()
+  child.cmd("Fathom 99")
+  wait_note("git fetch failed")
+  -- A picker that never calls back, as when its window is wiped.
+  E.files_write(T_DIR, { ["bin/gh"] = vim.split(GH:gsub("number=%$", 'case "$*" in "pr list"*) echo "[]"; exit;; esac\nnumber=$', 1), "\n") })
+  child.lua([[vim.ui.select = function() _G.asked = true end]])
+  child.cmd("Fathom")
+  E.wait_for("_G.asked == true", "the picker")
+  open_review()
+  eq(#child.api.nvim_list_tabpages(), 2)
+end
+
+T["opening"]["should keep every working directory, and wait, when the command-line window is up"] = function()
+  start()
+  flag("slow")
+  child.lua([[vim.schedule(function() vim.cmd("Fathom 7") end)]])
+  child.type_keys("q:")
+  vim.uv.sleep(2500)
+  eq(child.lua_get(NO_SESSION), true)
+  eq(child.fn.getcmdwintype(), ":")
+  eq(child.fn.getcwd(-1, -1), repo)
+  child.type_keys(":q<CR>")
+  E.wait_for(IN_REVIEW, "a review session", 15000)
+  E.wait_ready("a.txt")
+  eq(child.fn.getcwd(), agent)
+  eq(child.fn.getcwd(-1, -1), repo)
+end
+
+T["opening"]["should keep the directory of the tab and the window it was called from"] = function()
+  vim.fn.mkdir(repo .. "/sub/deeper", "p")
+  start()
+  child.cmd("tcd " .. repo .. "/sub")
+  child.cmd("split")
+  child.cmd("lcd " .. repo .. "/sub/deeper")
+  open_review()
+  eq(child.fn.getcwd(), agent)
+  child.cmd("tabfirst")
+  eq(child.fn.getcwd(0), repo .. "/sub/deeper")
+  eq(child.fn.haslocaldir(0), 1)
+  eq(child.fn.getcwd(-1, 0), repo .. "/sub")
+  eq(child.fn.getcwd(-1, -1), repo)
+end
+
+T["opening"]["should not take a later :CodeDiff for a local review that had no changes"] = function()
+  local first = oid(repo, "HEAD")
+  local second = commit_in(repo, { "one", "x", "y", "z" })
+  start()
+  child.cmd("Fathom open")
+  E.wait_for([[require("fathom.review_local").pending == nil]], "the empty review to be dropped")
+  child.cmd("CodeDiff " .. first .. " " .. second)
+  E.wait_for("vim.fn.tabpagenr('$') == 2", "codediff's tab")
+  vim.uv.sleep(600)
+  eq(child.lua_get([[require("fathom.review_local").session == nil]]), true)
+  eq(child.lua_get(ENTER_MAP), "")
+end
+
+T["opening"]["should drop an empty branch review and an empty range too"] = function()
+  start()
+  child.cmd("Fathom commits " .. oid(repo, "HEAD") .. " " .. oid(repo, "HEAD"))
+  E.wait_for([[require("fathom.review_local").pending == nil]], "the empty range to be dropped")
+  child.cmd("Fathom branch main origin/main")
+  E.wait_for([[require("fathom.review_local").pending == nil]], "the empty branch review to be dropped")
+  E.files_write(repo, { ["new.txt"] = { "only untracked" } })
+  child.cmd("Fathom open")
+  E.wait_for([[require("fathom.review_local").session ~= nil]], "the review of an untracked file", 15000)
+end
+
+T["opening"]["should not start a local review on a codediff tab that was open before it"] = function()
+  local first = oid(repo, "HEAD")
+  local second = commit_in(repo, { "one", "x", "y", "z" })
+  E.files_write(repo, { ["a.txt"] = { "one", "x", "y", "z", "edited" } })
+  start()
+  child.cmd("CodeDiff " .. first .. " " .. second)
+  E.wait_for("vim.fn.tabpagenr('$') == 2", "codediff's tab")
+  local tab = child.api.nvim_get_current_tabpage()
+  -- From another tab: codediff closes its own on a second :CodeDiff there.
+  child.cmd("tabfirst")
+  child.lua([[
+    vim.cmd("Fathom open")
+    vim.cmd("tabnext")
+    require("fathom.diff_tab").attach_current()
+  ]])
+  eq(child.lua_get([[require("fathom.review_local").session == nil]]), true)
+  E.wait_for([[require("fathom.review_local").session ~= nil]], "the local review", 15000)
+  eq(child.lua_get([[require("fathom.review_local").session.tab]]) ~= tab, true)
+end
+
 return T
