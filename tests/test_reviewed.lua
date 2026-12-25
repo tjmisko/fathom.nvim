@@ -321,4 +321,14 @@ T["marks on disk"]["should keep the marks of another comparison and drop those o
   eq(reviewed.count(), 3)
 end
 
+T["marks on disk"]["should keep its marks apart from the review of a branch when that branch is named like them"] = function()
+  local marks_path = reviewed.marks_path()
+  local review_path = storage.review_local_path("o/r", "main.reviewed")
+  eq(marks_path ~= review_path, true)
+  eq(vim.fs.basename(marks_path), "local-main.reviewed.json")
+  eq(vim.fs.basename(review_path), "local-main%2Ereviewed.json")
+  -- Nor does the encoding meet another branch's name.
+  eq(storage.review_local_path("o/r", "main%2Ereviewed") ~= review_path, true)
+end
+
 return T

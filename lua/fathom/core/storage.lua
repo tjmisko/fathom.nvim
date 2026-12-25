@@ -116,6 +116,8 @@ function M.review_local_path(repo, branch)
   if not branch_slug then
     return nil, branch_err
   end
+  -- "local-foo.reviewed.json" holds the reviewed marks of the branch foo.
+  branch_slug = branch_slug:gsub("%.reviewed$", "%%2Ereviewed")
   return string.format("%s/local-%s.json", dir, branch_slug)
 end
 
