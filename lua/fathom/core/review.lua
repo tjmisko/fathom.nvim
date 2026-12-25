@@ -11,6 +11,7 @@
 --      it is set (the body and decision until it is done).
 
 local anchor = require("fathom.core.anchor")
+local merge = require("fathom.core.merge")
 local storage = require("fathom.core.storage")
 
 local M = {}
@@ -53,6 +54,8 @@ M.SIDES = { LEFT = true, RIGHT = true }
 ---@field submission fathom.Submission|nil
 ---@field created integer
 ---@field updated integer
+---@field uid string|nil made on the first save; tells this review from a later one of the same PR or branch
+---@field revision integer|nil counts the saves
 
 ---@param value any
 ---@return boolean
@@ -914,7 +917,114 @@ local function review_read(path)
     return nil, string.format("%s: %s", path, invalid)
   end
   data.version = nil
+  -- An older fathom could leave this behind the ids in use.
+  data.draft_id_next = merge.draft_id_next(data.drafts, data.draft_id_next)
   return data
+end
+
+-- Each review table as it was last read from or written to its live file:
+-- what review_save compares both the table and the file with.
+---@type table<fathom.Review, fathom.Review>
+local base_by_review = setmetatable({}, { __mode = "k" })
+
+---@param path string
+---@return fathom.Review|nil
+---@return string|nil err
+local function review_live_read(path)
+  local review, err = review_read(path)
+  if review then
+    base_by_review[review] = vim.deepcopy(review)
+  end
+  return review, err
+end
+
+---Write a review over its live file. The caller holds the file's lock and has
+---merged what the file held.
+---@param path string
+---@param review fathom.Review
+---@param revision_disk integer|nil
+---@return boolean|nil ok
+---@return string|nil err
+local function review_live_write(path, review, revision_disk)
+  local uid, revision = review.uid, review.revision
+  review.uid = uid or vim.fn.sha256(table.concat({ path, vim.uv.os_getpid(), vim.uv.hrtime() }, " ")):sub(1, 16)
+  review.revision = math.max(revision or 0, revision_disk or 0) + 1
+  local ok, err = storage.json_write(path, review, M.VERSION)
+  if not ok then
+    review.uid, review.revision = uid, revision
+    return nil, err
+  end
+  base_by_review[review] = vim.deepcopy(review)
+  return true
+end
+
+---What a review that was never read from disk or saved started as.
+---@param review fathom.Review
+---@return fathom.Review
+local function review_base_new(review)
+  local base = vim.deepcopy(review)
+  base.body, base.decision, base.drafts, base.submission = "", "comment", {}, nil
+  return base
+end
+
+---@param review fathom.Review
+---@param other fathom.Review
+---@return boolean the same review, not a later one of the same PR or branch
+local function review_is_same(review, other)
+  if review.uid and other.uid then
+    return review.uid == other.uid
+  end
+  return review.created == other.created
+end
+
+local GONE = "this review was archived in another Neovim; :Fathom restore brings it back"
+
+---Bring what another Neovim saved into `review`, in place. The caller holds
+---the lock of its live file and writes the result.
+---@param path string
+---@param review fathom.Review
+---@return { changed: boolean, revision: integer|nil, disk: fathom.Review|nil }|nil
+---@return string|nil err `review` is untouched then
+local function review_disk_merge(path, review)
+  local disk, err = review_read(path)
+  if err then
+    return nil, err
+  end
+  local base = base_by_review[review]
+  if not disk then
+    if base or review.revision then
+      return nil, GONE
+    end
+    return { changed = false }
+  end
+  if not base and review.revision then
+    -- A copy of a review that was read: good while the file is still that one.
+    if review.uid ~= disk.uid or review.revision ~= disk.revision then
+      return nil, "the review changed on disk since it was read"
+    end
+    base = disk
+  end
+  if base and not review_is_same(base, disk) then
+    return nil, GONE
+  end
+  if base and vim.deep_equal(base, disk) then
+    return { changed = false, revision = disk.revision, disk = disk }
+  end
+  base = base or review_base_new(review)
+  for _, draft in ipairs(merge.drafts_overwritten(base, review, disk)) do
+    local archived, archive_err = M.review_draft_archive(disk, draft)
+    if not archived then
+      return nil, archive_err
+    end
+  end
+  local merged, merge_err = merge.review_merge(base, review, disk)
+  if not merged then
+    return nil, merge_err
+  end
+  -- The disk's changes are in, so what differs from it now is ours: a write
+  -- that fails can be tried again.
+  base_by_review[review] = disk
+  return { changed = merged.changed, revision = disk.revision, disk = disk }
 end
 
 ---Load a PR's review. nil, nil when there is none; nil and an error when the
@@ -928,7 +1038,7 @@ function M.review_load_pr(repo, pr_number)
   if not path then
     return nil, err
   end
-  return review_read(path)
+  return review_live_read(path)
 end
 
 ---@param repo string
@@ -940,68 +1050,123 @@ function M.review_load_local(repo, branch)
   if not path then
     return nil, err
   end
-  return review_read(path)
+  return review_live_read(path)
 end
 
+---Save a review. When another Neovim saved it since `review` was read, its
+---changes are merged into `review` first, in place (core/merge): its new
+---drafts join, drafts it deleted go unless they were edited here, and a new
+---draft here whose id it used gets another. Refused, with nothing written,
+---when it archived the review or recorded a submit that rules this out.
+---Recording the start of a submit (review_submission_begin) needs a review
+---that is as it was: when the merge changed it, the merge is saved without
+---the submission, and that is an error too.
 ---@param review fathom.Review
 ---@return boolean|nil ok
 ---@return string|nil err
+---@return boolean merged `review` changed: draw it again. Can be true with an error
 function M.review_save(review)
   local ok, invalid = M.review_validate(review)
   if not ok then
-    return nil, invalid
+    return nil, invalid, false
   end
-  local path, err = M.review_path(review)
+  local path, path_err = M.review_path(review)
   if not path then
-    return nil, err
+    return nil, path_err, false
   end
-  return storage.json_write(path, review, M.VERSION)
+  local merged = false
+  local saved, err = storage.lock_with(path, function()
+    local base = base_by_review[review]
+    local begins = review.submission ~= nil and not (base and base.submission)
+    local disk, disk_err = review_disk_merge(path, review)
+    if not disk then
+      return nil, disk_err
+    end
+    merged = disk.changed
+    local begin_refused = begins and merged
+    if begin_refused then
+      review.submission = nil
+    end
+    local written, write_err = review_live_write(path, review, disk.revision)
+    if not written then
+      return nil, write_err
+    end
+    if begin_refused then
+      return nil, "the review changed in another Neovim; look it over, then send again"
+    end
+    return true
+  end)
+  return saved, err, merged
 end
 
----A free archive path for `stem` at `now`: "<stem>-<stamp>.json", with a
----counter when one was written in the same second.
----@param dir string
+---Write a review file under archive/, as "<stem>-<stamp>.json", with a counter
+---when one was written in the same second.
 ---@param stem string
+---@param review table
 ---@param now integer|nil
----@return string
-local function archive_target(dir, stem, now)
+---@return string|nil path
+---@return string|nil err
+local function archive_write(stem, review, now)
+  local dir = storage.archive_dir(review.repo)
   local stamp = os.date("%Y%m%d-%H%M%S", time_now(now))
-  local target = string.format("%s/%s-%s.json", dir, stem, stamp)
-  local suffix = 1
-  while storage.file_exists(target) do
-    target = string.format("%s/%s-%s-%d.json", dir, stem, stamp, suffix)
-    suffix = suffix + 1
-  end
-  return target
+  -- Locked, so no other Neovim takes the free name in between.
+  return storage.lock_with(dir, function()
+    local target = string.format("%s/%s-%s.json", dir, stem, stamp)
+    local suffix = 1
+    while storage.file_exists(target) do
+      target = string.format("%s/%s-%s-%d.json", dir, stem, stamp, suffix)
+      suffix = suffix + 1
+    end
+    local written, write_err = storage.json_write(target, review, M.VERSION)
+    if not written then
+      return nil, write_err
+    end
+    return target
+  end)
 end
 
 ---Move a review into the archive (x on the finish screen, or after a
 ---submit): written under archive/ with a timestamp, then the live file is
----removed.
+---removed. Drafts another Neovim added since `review` was read go along.
+---Refused when another Neovim archived it already or is submitting it.
 ---@param review fathom.Review
 ---@param now integer|nil
 ---@return string|nil archived path
 ---@return string|nil err
+---@return boolean merged another Neovim's changes went along, and are in `review`
 function M.review_archive(review, now)
   local ok, invalid = M.review_validate(review)
   if not ok then
-    return nil, invalid
+    return nil, invalid, false
   end
   local live_path, path_err = M.review_path(review)
   if not live_path then
-    return nil, path_err
+    return nil, path_err, false
   end
-  local dir = storage.archive_dir(review.repo)
-  local target = archive_target(dir, vim.fn.fnamemodify(live_path, ":t:r"), now)
-  local written, write_err = storage.json_write(target, review, M.VERSION)
-  if not written then
-    return nil, write_err
-  end
-  local deleted, delete_err = storage.file_delete(live_path)
-  if not deleted then
-    return nil, delete_err
-  end
-  return target
+  local merged = false
+  local archived, err = storage.lock_with(live_path, function()
+    local submission_before = review.submission
+    local disk, disk_err = review_disk_merge(live_path, review)
+    if not disk then
+      return nil, disk_err
+    end
+    merged = disk.changed
+    if merged and not submission_before and review.submission and review.submission.state == "submitting" then
+      return nil, "another Neovim is submitting this review"
+    end
+    local target, write_err = archive_write(vim.fn.fnamemodify(live_path, ":t:r"), review, now)
+    if not target then
+      return nil, write_err
+    end
+    local deleted, delete_err = storage.file_delete(live_path)
+    if not deleted then
+      return nil, delete_err
+    end
+    -- Saving this table again would bring the review back.
+    base_by_review[review] = base_by_review[review] or vim.deepcopy(review)
+    return target
+  end)
+  return archived, err, merged
 end
 
 ---Put one draft deleted from a review (D on the finish screen) in the
@@ -1047,13 +1212,7 @@ function M.review_draft_archive(review, draft, now)
   if not live_path then
     return nil, path_err
   end
-  local dir = storage.archive_dir(review.repo)
-  local target = archive_target(dir, vim.fn.fnamemodify(live_path, ":t:r") .. "-draft", time)
-  local written, write_err = storage.json_write(target, archived, M.VERSION)
-  if not written then
-    return nil, write_err
-  end
-  return target
+  return archive_write(vim.fn.fnamemodify(live_path, ":t:r") .. "-draft", archived, time)
 end
 
 ---Read an archived review file (whole, or one deleted draft when
@@ -1146,37 +1305,32 @@ function M.review_restore(archived_path, now)
   if not live_path then
     return nil, path_err
   end
-  if review.archived_draft then
-    review.archived_draft = nil
-    local live, live_err = review_read(live_path)
+  return storage.lock_with(live_path, function()
+    local live, live_err = review_live_read(live_path)
     if live_err then
       return nil, live_err
     end
-    if live then
-      for _, draft in ipairs(review.drafts) do
-        local restored, restore_err = M.review_draft_restore(live, draft, now)
-        if not restored then
-          return nil, restore_err
+    if review.archived_draft then
+      review.archived_draft = nil
+      if live then
+        for _, draft in ipairs(review.drafts) do
+          local restored, restore_err = M.review_draft_restore(live, draft, now)
+          if not restored then
+            return nil, restore_err
+          end
         end
+        review = live
       end
-      review = live
+    elseif live then
+      return nil, "a review is already open for this; finish or archive it first"
     end
-    local written, write_err = storage.json_write(live_path, review, M.VERSION)
+    local written, write_err = review_live_write(live_path, review, live and live.revision)
     if not written then
       return nil, write_err
     end
     storage.file_delete(archived_path)
     return review
-  end
-  if storage.file_exists(live_path) then
-    return nil, "a review is already open for this; finish or archive it first"
-  end
-  local written, write_err = storage.json_write(live_path, review, M.VERSION)
-  if not written then
-    return nil, write_err
-  end
-  storage.file_delete(archived_path)
-  return review
+  end)
 end
 
 return M

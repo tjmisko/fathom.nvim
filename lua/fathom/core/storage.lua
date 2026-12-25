@@ -3,6 +3,10 @@
 -- the same directory and is renamed into place, so a crash never leaves half
 -- a file. A file this build cannot read (corrupt, or written by a newer
 -- fathom) is reported, never overwritten.
+--
+-- lock_with keeps two Neovims from changing one file at once: a lock file
+-- beside it, held for one read and write. A lock whose owner crashed is taken
+-- over, and waiting for one is cut short, so neither holds up the editor.
 
 local M = {}
 
@@ -257,6 +261,118 @@ function M.file_delete(path)
     return nil, tostring(err)
   end
   return true
+end
+
+-- Locks ------------------------------------------------------------------------
+
+-- How long to wait for another Neovim to finish its write. A write takes
+-- milliseconds, so a longer wait means something is wrong.
+M.LOCK_WAIT_MS = 1000
+-- A lock this old is left over, whoever its owner is: process ids are reused,
+-- and one from another machine cannot be checked.
+M.LOCK_STALE_S = 10
+-- A lock file without its owner's name in it: that Neovim died in between.
+M.LOCK_UNNAMED_STALE_S = 2
+
+local lock_counter = 0
+
+---@param path string
+---@param token string
+---@return boolean|nil created
+---@return string|nil err_code
+---@return string|nil err
+local function lock_create(path, token)
+  local fd, err, code = vim.uv.fs_open(path, "wx", 420)
+  if not fd then
+    return nil, code, err
+  end
+  vim.uv.fs_write(fd, token, 0)
+  vim.uv.fs_close(fd)
+  return true
+end
+
+---Is the lock left over from a Neovim that is gone?
+---@param path string
+---@return boolean
+local function lock_is_stale(path)
+  local stat = vim.uv.fs_stat(path)
+  if not stat then
+    return false
+  end
+  local age = math.abs(os.time() - stat.mtime.sec)
+  if age > M.LOCK_STALE_S then
+    return true
+  end
+  local pid, host = (file_read(path) or ""):match("^(%d+) (%S+) %d+$")
+  if not pid then
+    return age > M.LOCK_UNNAMED_STALE_S
+  end
+  if host ~= vim.uv.os_gethostname() then
+    return false
+  end
+  local alive, _, code = vim.uv.kill(tonumber(pid), 0)
+  return not alive and code == "ESRCH"
+end
+
+---Remove a stale lock. One Neovim at a time, checking again once alone:
+---otherwise the second to notice would remove the lock the first just took.
+---@param path string
+---@param token string
+local function lock_stale_remove(path, token)
+  local guard = path .. ".stale"
+  if not lock_create(guard, token) then
+    local stat = vim.uv.fs_stat(guard)
+    if stat and math.abs(os.time() - stat.mtime.sec) > M.LOCK_STALE_S then
+      vim.uv.fs_unlink(guard)
+    end
+    return
+  end
+  if lock_is_stale(path) then
+    vim.uv.fs_unlink(path)
+  end
+  vim.uv.fs_unlink(guard)
+end
+
+---Run `fn` while holding the lock of `path` ("<path>.lock"), and give back
+---what it returns. nil and an error when another Neovim keeps the lock longer
+---than LOCK_WAIT_MS, or the lock cannot be made; `fn` has not run then. The
+---lock is let go when `fn` errors. Not reentrant: `fn` must not lock the same
+---path again.
+---@param path string
+---@param fn fun(): ...
+---@return any ...
+function M.lock_with(path, fn)
+  local lock = path .. ".lock"
+  pcall(vim.fn.mkdir, vim.fs.dirname(path), "p")
+  lock_counter = lock_counter + 1
+  local token = string.format("%d %s %d", vim.uv.os_getpid(), vim.uv.os_gethostname(), lock_counter)
+  local deadline = vim.uv.hrtime() + M.LOCK_WAIT_MS * 1e6
+  while true do
+    local created, code, err = lock_create(lock, token)
+    if created then
+      break
+    end
+    if code ~= "EEXIST" then
+      return nil, "could not lock " .. path .. ": " .. tostring(err)
+    end
+    if lock_is_stale(lock) then
+      lock_stale_remove(lock, token)
+    end
+    if vim.uv.hrtime() > deadline then
+      return nil, "another Neovim is writing " .. path .. "; try again"
+    end
+    -- uv.sleep, not vim.wait: no event may run in between. Uneven, so two
+    -- Neovims that keep writing do not stay in step.
+    vim.uv.sleep(1 + vim.uv.hrtime() % 8)
+  end
+  local results = vim.F.pack_len(pcall(fn))
+  if file_read(lock) == token then
+    vim.uv.fs_unlink(lock)
+  end
+  if not results[1] then
+    error(results[2], 0)
+  end
+  return unpack(results, 2, results.n)
 end
 
 return M
