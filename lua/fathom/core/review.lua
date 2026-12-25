@@ -1289,8 +1289,8 @@ end
 ---a submitted review stays frozen and cannot be sent again, and an
 ---interrupted one is still checked against GitHub before it is resent.
 ---A deleted draft (`archived_draft`) instead joins the live review, keeping
----its body and decision, or becomes the live review when there is none; it
----is refused while the live review's drafts are frozen. A draft anchored to
+---its body and decision, or starts a new one when there is none; it is
+---refused while the live review's drafts are frozen. A draft anchored to
 ---a commit the review has moved past comes back outdated.
 ---@param archived_path string
 ---@param now integer|nil
@@ -1311,16 +1311,21 @@ function M.review_restore(archived_path, now)
       return nil, live_err
     end
     if review.archived_draft then
-      review.archived_draft = nil
-      if live then
-        for _, draft in ipairs(review.drafts) do
-          local restored, restore_err = M.review_draft_restore(live, draft, now)
-          if not restored then
-            return nil, restore_err
-          end
-        end
-        review = live
+      local archived = review
+      local joined, new_err = live, nil
+      if not joined then
+        joined, new_err = M.review_new(archived, now)
       end
+      if not joined then
+        return nil, new_err
+      end
+      for _, draft in ipairs(archived.drafts) do
+        local restored, restore_err = M.review_draft_restore(joined, draft, now)
+        if not restored then
+          return nil, restore_err
+        end
+      end
+      review = joined
     elseif live then
       return nil, "a review is already open for this; finish or archive it first"
     end

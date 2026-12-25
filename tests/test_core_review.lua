@@ -1072,4 +1072,36 @@ T["rules"]["should keep every draft anchored to the pinned commit"] = function()
   eq(review.review_submittable(r), true)
 end
 
+T["archive"]["should take new drafts when a deleted draft was restored with no live review"] = function()
+  for _, count in ipairs({ 1, 3 }) do
+    local r = pr_review({ pr = count })
+    for index = 1, count do
+      assert(review.review_draft_add(r, { body = "draft " .. index, anchor = line_anchor(index) }))
+    end
+    local deleted = r.drafts[count]
+    local archived = assert(review.review_draft_archive(r, deleted))
+    assert(review.review_draft_delete(r, deleted.id))
+    assert(review.review_archive(r))
+    local restored = assert(review.review_restore(archived))
+    assert(review.review_draft_add(restored, { body = "right away", anchor = line_anchor(9) }))
+    assert(review.review_save(restored))
+    for index = 1, 3 do
+      local live = assert(review.review_load_pr("o/r", count))
+      assert(review.review_draft_add(live, { body = "more " .. index, anchor = line_anchor(9) }))
+      assert(review.review_save(live))
+    end
+    local live = assert(review.review_load_pr("o/r", count))
+    eq({ #live.drafts, live.drafts[1].body, live.commit }, { 5, "draft " .. count, "A" })
+  end
+end
+
+T["persistence"]["should take new drafts when a saved file counts behind the ids it holds"] = function()
+  local r = pr_review()
+  assert(review.review_draft_add(r, { body = "x", anchor = line_anchor(1) }))
+  r.drafts[1].id, r.draft_id_next = "d7", 1
+  assert(storage.json_write(storage.review_pr_path("o/r", 18), r, 1))
+  local live = assert(review.review_load_pr("o/r", 18))
+  eq(assert(review.review_draft_add(live, { body = "y", anchor = line_anchor(2) })).id, "d8")
+end
+
 return T
