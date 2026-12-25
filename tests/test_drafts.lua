@@ -210,4 +210,20 @@ T["relocate"]["should never move drafts pinned to a commit, or move nothing"] = 
   eq(drafts.drafts_relocate({ d9 = { line = 1 } }, WORKTREE), 0)
 end
 
+T["review_archive_current"] = MiniTest.new_set()
+
+T["review_archive_current"]["should name the finish screen's send key when a submit was interrupted"] = function()
+  local review = review_of({ line("a.lua", "RIGHT", 1) })
+  assert(core_review.review_submission_begin(review))
+  assert(core_review.review_save(review))
+  local target_current = drafts.target_current
+  drafts.target_current = function()
+    return PR
+  end
+  local archived, err = drafts.review_archive_current()
+  drafts.target_current = target_current
+  eq(archived, nil)
+  expect_match(err, "resume it (<leader>Enter on the finish screen)", true)
+end
+
 return T

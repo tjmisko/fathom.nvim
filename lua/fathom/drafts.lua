@@ -867,7 +867,7 @@ function M.review_archive_current()
     return nil
   end
   if review.submission and review.submission.state == "submitting" then
-    return nil, "A submit to GitHub was interrupted: resume it (Enter) or finish it on GitHub before archiving"
+    return nil, "A submit to GitHub was interrupted: resume it (<leader>Enter on the finish screen) or finish it on GitHub before archiving"
   end
   return core_review.review_archive(review)
 end
