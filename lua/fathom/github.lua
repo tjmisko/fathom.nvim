@@ -593,8 +593,8 @@ end
 ---Fetch the remaining pages of one connection into `pr[connection]`, one
 ---request at a time.
 ---@param variables table
----@param pr table
----@param connection { name: string, query: string }
+---@param pr table the pull request, or whatever `connection.holder` reads
+---@param connection { name: string, query: string, holder: (fun(data: table): table|nil)|nil }
 ---@param opts fathom.GithubOpts|nil
 ---@param meta { cost: integer, requests: integer, remaining: integer|nil }
 ---@param callback fun(err: string|nil)
@@ -626,7 +626,12 @@ local function connection_pages_fetch(variables, pr, connection, opts, meta, cal
       meta.requests = meta.requests + 1
       meta.cost = meta.cost + (page_meta.cost or 0)
       meta.remaining = page_meta.remaining or meta.remaining
-      local page_pr, missing = pull_request_of(data, variables.owner .. "/" .. variables.name, variables.number)
+      local page_pr, missing
+      if connection.holder then
+        page_pr = connection.holder(data)
+      else
+        page_pr, missing = pull_request_of(data, variables.owner .. "/" .. variables.name, variables.number)
+      end
       local page = page_pr and page_pr[connection.name]
       if type(page) ~= "table" then
         callback(missing or (connection.name .. " page missing from the response"))
@@ -757,32 +762,65 @@ end
 -- over. With fathom's own review, the check
 -- compares its comments with the plan and only what is missing is sent:
 -- this is how an interrupted submit resumes and how a partial failure is
--- retried. A recorded review that is already submitted is done.
+-- retried. When a create was sent and its id never recorded, your submitted
+-- reviews are read too: you may have submitted fathom's in the browser.
+-- A review that is already submitted takes no more comments: it is done when
+-- it holds the whole plan, and an error says what it lacks when it does not.
+--
+-- A review is created only on proof that there is none: every part of the
+-- check was read, and a recorded review is gone only when GitHub says
+-- NOT_FOUND for it.
 
-local REVIEW_NODE = [[id state viewerDidAuthor body commit{oid}
-      comments(first:100){ nodes{ id body path replyTo{id} } }]]
+local REVIEW_COMMENT_NODE = "id body path line originalLine subjectType replyTo{id}"
+local REVIEW_NODE = "id state viewerDidAuthor createdAt body commit{oid} comments(first:100){ pageInfo{hasNextPage endCursor} nodes{ "
+  .. REVIEW_COMMENT_NODE
+  .. " } }"
+local THREAD_ROOT_NODE = "id diffSide comments(first:1){ nodes{ id } }"
 
----The check query; with `with_review` it also reads the review `$review`.
+local THREAD_ROOTS = { name = "reviewThreads", query = page_query("reviewThreads", THREAD_ROOT_NODE) }
+local REVIEWS = { name = "reviews", query = page_query("reviews", REVIEW_NODE) }
+local REVIEW_COMMENTS = {
+  name = "comments",
+  query = [[
+query($review:ID!,$after:String!){
+  node(id:$review){ ... on PullRequestReview{ comments(first:100, after:$after){ pageInfo{hasNextPage endCursor} nodes{ ]]
+    .. REVIEW_COMMENT_NODE
+    .. [[ } } } }
+}
+]],
+  holder = function(data)
+    return type(data.node) == "table" and data.node or nil
+  end,
+}
+
+---The check query; with `with_review` it also reads the review `$review`,
+---with `with_submitted` the reviews already submitted on the PR.
 ---@param with_review boolean
+---@param with_submitted boolean|nil
 ---@return string
-function M.submit_check_query(with_review)
+function M.submit_check_query(with_review, with_submitted)
   return string.format(
     [[
 query($owner:String!,$name:String!,$number:Int!%s){
   repository(owner:$owner,name:$name){ pullRequest(number:$number){ id
-    pending: reviews(first:1, states:[PENDING]){ nodes{ %s } }
-    reviewThreads(first:100){ nodes{ id comments(first:1){ nodes{ id } } } }
+    pending: reviews(first:1, states:[PENDING]){ nodes{ %s } }%s
+    reviewThreads(first:100){ pageInfo{hasNextPage endCursor} nodes{ %s } }
   } }%s
 }
 ]],
     with_review and ",$review:ID!" or "",
     REVIEW_NODE,
+    with_submitted
+        and ("\n    reviews(first:100, states:[APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]){ pageInfo{hasNextPage endCursor} nodes{ " .. REVIEW_NODE .. " } }")
+      or "",
+    THREAD_ROOT_NODE,
     with_review and ("\n  ours: node(id:$review){ ... on PullRequestReview{ " .. REVIEW_NODE .. " } }") or ""
   )
 end
 
 local SIDES = { LEFT = true, RIGHT = true }
 local EVENTS = { COMMENT = true, APPROVE = true, REQUEST_CHANGES = true }
+local EVENT_STATES = { COMMENT = "COMMENTED", APPROVE = "APPROVED", REQUEST_CHANGES = "CHANGES_REQUESTED" }
 
 ---@param text string|nil
 ---@return string
@@ -795,56 +833,77 @@ end
 ---@field files fathom.SubmitThread[]
 ---@field replies fathom.SubmitReply[]
 
----What of `plan` is not yet in a pending review: each comment there stands
----for at most one draft, matched by path and text (a reply also by the thread
----it is in, when `roots` knows it).
+---Is `comment` where the draft `item` goes: its line and side, or its file?
+---@param comment table
+---@param item fathom.SubmitThread
+---@param side string|nil the side of the comment's thread, when known
+---@return boolean
+local function comment_in_place(comment, item, side)
+  if not item.line then
+    return comment.subjectType == "FILE" or (comment.subjectType == nil and comment.originalLine == nil and comment.line == nil)
+  end
+  if comment.subjectType == "FILE" or (side and item.side and side ~= item.side) then
+    return false
+  end
+  return (comment.originalLine or comment.line) == item.line
+end
+
+---What of `plan` is not yet in a review: each comment there stands for at
+---most one draft, matched by path, text and place (a reply by its thread);
+---then, for comments left over, by path and text alone, so a comment GitHub
+---puts elsewhere is not sent again.
 ---@param plan fathom.SubmitPlan
 ---@param review_node table the review as the check query reads it
 ---@param roots table<string, string> root comment id -> thread id
+---@param sides table<string, string>|nil root comment id -> side of its thread
 ---@return fathom.SubmitMissing
 ---@return integer extra comments in the review that match no draft
-function M.submit_missing(plan, review_node, roots)
+---@return integer in_place line threads found where the plan puts them
+function M.submit_missing(plan, review_node, roots, sides)
   local comments = type(review_node.comments) == "table" and list(review_node.comments.nodes) or {}
-  local used = {}
-  local function take(matches)
+  local used, found = {}, {}
+  local function take(item, matches)
+    if found[item] then
+      return
+    end
     for index, comment in ipairs(comments) do
-      if not used[index] and matches(comment) then
-        used[index] = true
-        return true
+      if not used[index] and body_normalize(comment.body) == body_normalize(item.body) and matches(comment) then
+        used[index], found[item] = true, true
+        return
       end
     end
-    return false
   end
-  local missing = { threads = {}, files = {}, replies = {} }
-  for _, group in ipairs({ "threads", "files" }) do
-    for _, thread in ipairs(plan[group]) do
-      local found = take(function(comment)
-        return comment.replyTo == nil and comment.path == thread.path and body_normalize(comment.body) == body_normalize(thread.body)
+  local in_place = 0
+  for _, by_place in ipairs({ true, false }) do
+    for _, group in ipairs({ "threads", "files" }) do
+      for _, thread in ipairs(plan[group]) do
+        take(thread, function(comment)
+          return comment.replyTo == nil
+            and comment.path == thread.path
+            and (not by_place or comment_in_place(comment, thread, sides and sides[comment.id]))
+        end)
+        if by_place and group == "threads" and found[thread] then
+          in_place = in_place + 1
+        end
+      end
+    end
+    for _, reply in ipairs(plan.replies) do
+      take(reply, function(comment)
+        if type(comment.replyTo) ~= "table" then
+          return false
+        end
+        local thread_id = roots[comment.replyTo.id]
+        return thread_id == reply.thread_id or (not by_place and thread_id == nil)
       end)
-      if not found then
-        table.insert(missing[group], thread)
-      end
     end
   end
-  for _, reply in ipairs(plan.replies) do
-    local found = take(function(comment)
-      if type(comment.replyTo) ~= "table" or body_normalize(comment.body) ~= body_normalize(reply.body) then
-        return false
-      end
-      local thread_id = roots[comment.replyTo.id]
-      return thread_id == nil or thread_id == reply.thread_id
-    end)
-    if not found then
-      table.insert(missing.replies, reply)
-    end
+  local missing = {}
+  for _, group in ipairs({ "threads", "files", "replies" }) do
+    missing[group] = vim.tbl_filter(function(item)
+      return not found[item]
+    end, plan[group])
   end
-  local extra = 0
-  for index in ipairs(comments) do
-    if not used[index] then
-      extra = extra + 1
-    end
-  end
-  return missing, extra
+  return missing, #comments - vim.tbl_count(used), in_place
 end
 
 ---@class fathom.SubmitMutation
@@ -991,11 +1050,15 @@ end
 ---@field review_id string|nil fathom's pending review, as recorded
 ---@field create_sent boolean|nil an earlier try recorded sending the create (see on_create_sent); only then may an unrecorded pending review be fathom's
 ---@field on_create_sent (fun(): boolean|nil, string|nil)|nil runs just before the create is sent; record it here, and return nil and a reason to stop without sending
+---@field since integer|nil when this submit began, epoch seconds
+---@field on_review_gone fun()|nil runs when GitHub says the recorded review is gone, before another create; forget its id and the "create sent" mark
 ---@field on_review_id fun(review_id: string)|nil runs as soon as fathom's pending review is known, before any further request; record it here
 
 ---@class fathom.SubmitFailure
 ---@field create_refused boolean|nil GitHub answered the create and refused it: no review was made, so the "create sent" mark can be cleared
 ---@field refused table<string, string>|nil drafts GitHub answered and refused, by draft id (plan key), with its reason
+
+---@field submitted { review_id: string, lacks: string }|nil the review is already submitted, and lacks part of the plan; nothing more can be added to it
 
 ---@class fathom.SubmitResult
 ---@field review_id string
@@ -1015,6 +1078,39 @@ local function entry_describe(entry)
   end
   return tostring(item.path)
 end
+
+---What a submitted review lacks of the plan, for a message; nil when it is
+---all there.
+---@param plan fathom.SubmitPlan
+---@param review_node table
+---@param missing fathom.SubmitMissing
+---@return string|nil
+local function submitted_lacks(plan, review_node, missing)
+  local places = {}
+  for kind, group in pairs({ thread = missing.threads, file = missing.files, reply = missing.replies }) do
+    for _, item in ipairs(group) do
+      table.insert(places, entry_describe({ kind = kind, item = item }))
+    end
+  end
+  table.sort(places)
+  local lacks = {}
+  if #places > 0 then
+    table.insert(lacks, string.format("%d comment%s not in it (%s)", #places, #places == 1 and " is" or "s are", table.concat(places, ", ")))
+  end
+  if review_node.state ~= EVENT_STATES[plan.event] then
+    local function words(name)
+      return (name:lower():gsub("_", " "))
+    end
+    table.insert(lacks, string.format("it is %s, not %s", words(text(review_node.state)), words(EVENT_STATES[plan.event])))
+  end
+  if body_normalize(text(review_node.body)) ~= body_normalize(plan.body) then
+    table.insert(lacks, "its body is not the one here")
+  end
+  return #lacks > 0 and table.concat(lacks, "; ") or nil
+end
+
+-- How far this machine's clock may be ahead of GitHub's.
+local CLOCK_SLACK_S = 300
 
 ---@param data any
 ---@param field string
@@ -1059,7 +1155,7 @@ function M.submit(request, opts, callback)
   end
   plan.threads, plan.files, plan.replies = plan.threads or {}, plan.files or {}, plan.replies or {}
 
-  local requests = 0
+  local meta = { cost = 0, requests = 0 }
   local recorded = request.review_id
   local create_sent = request.create_sent == true
 
@@ -1075,7 +1171,7 @@ function M.submit(request, opts, callback)
 
   local function finish(review_id)
     local query, variables = M.submit_finish_mutation(review_id, plan.event, plan.body)
-    requests = requests + 1
+    meta.requests = meta.requests + 1
     M.graphql_partial(query, variables, opts, function(err, data, field_errors)
       if err then
         callback("could not submit the review: " .. err)
@@ -1085,7 +1181,7 @@ function M.submit(request, opts, callback)
         callback("GitHub did not submit the review: " .. (field_errors.submitPullRequestReview or "no answer"))
         return
       end
-      callback(nil, { review_id = review_id, already = false, requests = requests })
+      callback(nil, { review_id = review_id, already = false, requests = meta.requests })
     end)
   end
 
@@ -1095,7 +1191,7 @@ function M.submit(request, opts, callback)
       finish(review_id)
       return
     end
-    requests = requests + 1
+    meta.requests = meta.requests + 1
     M.graphql_partial(mutation.query, mutation.variables, opts, function(err, data, field_errors)
       if err then
         callback("could not add the comments: " .. err)
@@ -1138,7 +1234,7 @@ function M.submit(request, opts, callback)
     end
     create_sent = true
     local query, variables = M.submit_create_mutation(pr_id, plan.commit, plan.threads)
-    requests = requests + 1
+    meta.requests = meta.requests + 1
     M.graphql_partial(query, variables, opts, function(err, data, field_errors, errors)
       -- GitHub answered and made no review (e.g. one pending review per PR):
       -- a definite refusal, so no pending review can be from this create.
@@ -1163,69 +1259,190 @@ function M.submit(request, opts, callback)
     end)
   end
 
-  check = function()
-    local variables = { owner = owner, name = name, number = number }
-    if recorded then
-      variables.review = recorded
+  local function check_failed(reason)
+    callback("could not check GitHub before submitting: " .. reason)
+  end
+
+  ---Read the rest of a review's comments and of the PR's threads, then
+  ---compare the review with the plan.
+  local function compare(pr, review, done)
+    if type(review.comments) ~= "table" or type(pr.reviewThreads) ~= "table" then
+      check_failed("the review's comments are missing from the answer")
+      return
     end
-    requests = requests + 1
-    M.graphql_partial(M.submit_check_query(recorded ~= nil), variables, opts, function(err, data, field_errors)
-      if err then
-        callback("could not check GitHub before submitting: " .. err)
+    connection_pages_fetch({ review = review.id }, review, REVIEW_COMMENTS, opts, meta, function(comments_err)
+      if comments_err then
+        check_failed(comments_err)
         return
       end
-      local repository = type(data.repository) == "table" and data.repository or nil
-      local pr = repository and repository.pullRequest
-      if type(pr) ~= "table" or type(pr.id) ~= "string" then
-        callback(field_errors.repository or string.format("no pull request #%d in %s", number, request.slug))
-        return
-      end
-      local roots = {}
-      for _, thread in ipairs(type(pr.reviewThreads) == "table" and list(pr.reviewThreads.nodes) or {}) do
-        local first = type(thread.comments) == "table" and list(thread.comments.nodes)[1] or nil
-        if type(first) == "table" and type(first.id) == "string" then
-          roots[first.id] = thread.id
-        end
-      end
-      local ours = type(data.ours) == "table" and data.ours or nil
-      if ours and ours.viewerDidAuthor ~= false and ours.state ~= nil and ours.state ~= "PENDING" then
-        callback(nil, { review_id = ours.id, already = true, requests = requests })
-        return
-      end
-      local pending = type(pr.pending) == "table" and list(pr.pending.nodes)[1] or nil
-      if type(pending) == "table" and pending.viewerDidAuthor == false then
-        pending = nil
-      end
-      local existing, missing = nil, nil
-      if ours and ours.state == "PENDING" then
-        existing = ours
-        missing = M.submit_missing(plan, existing, roots)
-      elseif type(pending) == "table" then
-        local extra
-        missing, extra = M.submit_missing(plan, pending, roots)
-        local adoptable = create_sent
-          and not recorded
-          and oid(pending.commit) == plan.commit
-          and body_normalize(type(pending.body) == "string" and pending.body or "") == ""
-          and extra == 0
-        if not adoptable then
-          local comments = type(pending.comments) == "table" and #list(pending.comments.nodes) or 0
-          callback(string.format(
-            "you already have a pending review on #%d (%d comment%s) that fathom did not start; GitHub allows one, so submit or discard it on GitHub, then retry",
-            number,
-            comments,
-            comments == 1 and "" or "s"
-          ))
+      connection_pages_fetch({ owner = owner, name = name, number = number }, pr, THREAD_ROOTS, opts, meta, function(threads_err)
+        if threads_err then
+          check_failed(threads_err)
           return
         end
-        existing = pending
-      end
-      if not existing then
-        create(pr.id)
+        local roots, sides = {}, {}
+        for _, thread in ipairs(list(pr.reviewThreads.nodes)) do
+          local first = type(thread.comments) == "table" and list(thread.comments.nodes)[1] or nil
+          if type(first) == "table" and type(first.id) == "string" then
+            roots[first.id], sides[first.id] = thread.id, thread.diffSide
+          end
+        end
+        done(M.submit_missing(plan, review, roots, sides))
+      end)
+    end)
+  end
+
+  ---Fathom's review is submitted already: done, or an error saying what of
+  ---the plan it lacks.
+  local function submitted(pr, review)
+    record(review.id)
+    compare(pr, review, function(missing)
+      local lacks = submitted_lacks(plan, review, missing)
+      if lacks then
+        callback("the review is already submitted on GitHub, but " .. lacks, nil, { submitted = { review_id = review.id, lacks = lacks } })
         return
       end
-      record(existing.id)
-      adds(existing.id, missing)
+      callback(nil, { review_id = review.id, already = true, requests = meta.requests })
+    end)
+  end
+
+  ---The submitted review that came from a create whose answer was lost: yours,
+  ---on this commit, with one of the plan's comments in place; or, for a plan
+  ---without line comments, one with no comments made since this submit began.
+  local function submitted_find(pr, done)
+    if type(pr.reviews) ~= "table" then
+      check_failed("your reviews are missing from the answer")
+      return
+    end
+    connection_pages_fetch({ owner = owner, name = name, number = number }, pr, REVIEWS, opts, meta, function(err)
+      if err then
+        check_failed(err)
+        return
+      end
+      local since = os.date("!%Y-%m-%dT%H:%M:%SZ", (request.since or 0) - CLOCK_SLACK_S)
+      for _, review in ipairs(list(pr.reviews.nodes)) do
+        if review.viewerDidAuthor == true and review.state ~= "PENDING" and oid(review.commit) == plan.commit then
+          local _, _, in_place = M.submit_missing(plan, review, {})
+          local empty = type(review.comments) == "table" and #list(review.comments.nodes) == 0
+          if in_place > 0 or (#plan.threads == 0 and empty and text(review.createdAt) >= since) then
+            done(review)
+            return
+          end
+        end
+      end
+      done(nil)
+    end)
+  end
+
+  local function pending_foreign(pending)
+    local comments = type(pending.comments) == "table" and #list(pending.comments.nodes) or 0
+    callback(string.format(
+      "you already have a pending review on #%d (%d comment%s) that fathom did not start; GitHub allows one, so submit or discard it on GitHub, then retry",
+      number,
+      comments,
+      comments == 1 and "" or "s"
+    ))
+  end
+
+  local function resume(review, missing)
+    record(review.id)
+    adds(review.id, missing)
+  end
+
+  ---No recorded review: take over the pending one when it is from a create
+  ---whose answer was lost, else make a new one.
+  local function unrecorded(pr)
+    local pending = list(pr.pending.nodes)[1]
+    if pending and pending.viewerDidAuthor == false then
+      pending = nil
+    end
+    if not create_sent then
+      if pending then
+        pending_foreign(pending)
+        return
+      end
+      create(pr.id)
+      return
+    end
+    local function submitted_or_create()
+      submitted_find(pr, function(review)
+        if review then
+          submitted(pr, review)
+          return
+        end
+        if pending then
+          pending_foreign(pending)
+          return
+        end
+        create(pr.id)
+      end)
+    end
+    if not pending or oid(pending.commit) ~= plan.commit or body_normalize(text(pending.body)) ~= "" then
+      submitted_or_create()
+      return
+    end
+    compare(pr, pending, function(missing, extra)
+      if extra > 0 then
+        submitted_or_create()
+        return
+      end
+      resume(pending, missing)
+    end)
+  end
+
+  check = function()
+    local variables = { owner = owner, name = name, number = number, review = recorded }
+    local query = M.submit_check_query(recorded ~= nil, create_sent and not recorded)
+    meta.requests = meta.requests + 1
+    M.graphql_partial(query, variables, opts, function(err, data, _, errors)
+      if err then
+        check_failed(err)
+        return
+      end
+      local gone = false
+      for _, e in ipairs(errors) do
+        if recorded and e.type == "NOT_FOUND" and #e.path == 1 and e.path[1] == "ours" then
+          gone = true
+        else
+          check_failed(e.message)
+          return
+        end
+      end
+      local pr, missing_err = pull_request_of(data, request.slug, number)
+      if not pr then
+        callback(missing_err)
+        return
+      end
+      if type(pr.id) ~= "string" or type(pr.pending) ~= "table" then
+        check_failed("the pull request is incomplete in the answer")
+        return
+      end
+      if not recorded then
+        unrecorded(pr)
+        return
+      end
+      if gone then
+        -- You discarded it on GitHub. What a later create leaves is told
+        -- from this one by forgetting this one's marks.
+        recorded, create_sent = nil, false
+        if request.on_review_gone then
+          request.on_review_gone()
+        end
+        unrecorded(pr)
+        return
+      end
+      local ours = type(data.ours) == "table" and data.ours or {}
+      if type(ours.id) ~= "string" or type(ours.state) ~= "string" then
+        check_failed("GitHub did not say what became of the review this submit started")
+        return
+      end
+      if ours.state ~= "PENDING" then
+        submitted(pr, ours)
+        return
+      end
+      compare(pr, ours, function(missing)
+        resume(ours, missing)
+      end)
     end)
   end
 
