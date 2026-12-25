@@ -1828,7 +1828,7 @@ local function session_end(session, message)
   end)
   if session.kind == "local" then
     notify(message)
-    require("fathom.review_local").session_close()
+    require("fathom.review_local").session_close(session)
     return
   end
   local pr = require("fathom.pr")
@@ -1841,7 +1841,7 @@ local function session_end(session, message)
     message = message .. string.format("; kept your edits to %d file(s) uncommitted in %s", edits, session.worktree)
   end
   notify(message)
-  pr.close_session()
+  pr.close_session(session)
 end
 
 ---Pause: keep the drafts, reviewed files and edits; close the review.
@@ -1849,11 +1849,11 @@ end
 local function session_pause(session)
   if session.kind == "local" then
     notify("Paused the local review; drafts kept. The same :Fathom command resumes it")
-    require("fathom.review_local").session_close()
+    require("fathom.review_local").session_close(session)
     return
   end
   notify(string.format("Paused #%d; drafts kept. Resume with :Fathom %d", session.number, session.number))
-  require("fathom.pr").close_session()
+  require("fathom.pr").close_session(session)
 end
 
 ---Run `fn` when closing windows cannot catch someone typing: at once on the
@@ -1946,7 +1946,7 @@ end
 
 ---How far the review's commit is ahead of the commit GitHub has, and where
 ---each draft goes when submitted against that one. GitHub's commit is the PR
----head (the local <remote>/pr/<n>), or the one an interrupted submit began
+---head (the local refs/fathom/<remote>/pr/<n>), or the one an interrupted submit began
 ---on. Local git only. `callback(nil, nil)` when GitHub has the commit.
 ---@param screen fathom.FinishScreen
 ---@param callback fun(err: string|nil, unpushed: fathom.FinishUnpushed|nil)
@@ -1962,7 +1962,7 @@ local function unpushed_read(screen, callback)
     callback(nil, nil)
     return
   end
-  git.rev_parse(root, recorded or (session.repo.remote .. "/pr/" .. session.number), function(head_err, head)
+  git.rev_parse(root, recorded or require("fathom.pr_branch").head_ref(session.repo.remote, session.number), function(head_err, head)
     if head_err or not head then
       callback(recorded and ("could not find the commit this submit began on: " .. tostring(head_err)) or nil, nil)
       return
@@ -2222,7 +2222,7 @@ local function send(screen)
 end
 
 ---Where an issue links a draft whose commit is not on GitHub: the draft
----carried to the PR head (the local <remote>/pr/<n>), or whether its file is
+---carried to the PR head (the local refs/fathom/<remote>/pr/<n>), or whether its file is
 ---there. `callback(nil)` when the commit is on GitHub (the PR head has it),
 ---for old-side lines (they are on the base) and for replies. Local git only.
 ---@param worktree string
@@ -2294,7 +2294,7 @@ local function issue_create(screen)
   timer_start(screen)
   draw(screen)
   local id = draft.id
-  local pr_ref = (session.repo.remote or "origin") .. "/pr/" .. session.number
+  local pr_ref = require("fathom.pr_branch").head_ref(session.repo.remote or "origin", session.number)
   M.issue_unpushed(session.worktree, pr_ref, draft, function(unpushed)
     local host = github.slug_host(session.repo.slug)
     local issue = M.issue_text(draft, {
@@ -2698,7 +2698,7 @@ local function list_setup(screen)
 end
 
 ---Check, in the background, whether the review's commit has commits the PR
----head on GitHub (the local <remote>/pr/<n>) does not, and if so plan where
+---head on GitHub (the local refs/fathom/<remote>/pr/<n>) does not, and if so plan where
 ---each draft goes when submitted against the PR head. Local git only; the
 ---screen is drawn already and redraws when the answer lands. Never blocks.
 ---@param screen fathom.FinishScreen

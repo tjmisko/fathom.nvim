@@ -55,7 +55,7 @@ Loading on `cmd = "Fathom"` works too; notes then show only after the first `:Fa
 
 `:Fathom` alone lists the open pull requests (in Telescope, or `vim.ui.select`), paused reviews first. The list from last time shows at once while every PR head and a fresh list are fetched in the background. `:Fathom 18`, `:Fathom #18` and `:Fathom owner/repo#18` go straight to one.
 
-The pull request opens in whichever checkout already has its branch. If none does, fathom makes a worktree (with `pr.worktree_cmd`, or `git worktree add` beside the repository) and keeps it afterwards. A checkout where a Claude Code process is running is refused, unless that process is the one that started this Neovim.
+The pull request opens in whichever checkout already has its branch. A branch of the same name is not enough: it must pull from the pull request's branch, or have the pull request's commits. If no checkout has it, fathom makes a worktree (with `pr.worktree_cmd`, or `git worktree add` beside the repository) and keeps it afterwards. A pull request from a fork, or one whose branch name you already use for something else, is reviewed on a branch of its own, `pr-18`. A checkout where a Claude Code process is running is refused, unless that process is the one that started this Neovim.
 
 If the pull request is already merged, fathom says so and asks what to compare it against: the commit where it began, for the whole pull request, or one of its own commits, to see only what came after it.
 
@@ -65,7 +65,7 @@ Three promises hold everywhere:
 - **A review is pinned to the commit it was opened on.** Each comment is a *draft* until it is sent, anchored to a commit, path, side and lines.
 - **Your drafts are yours.** Nothing from GitHub overwrites them. They persist across restarts, so closing a review pauses it and opening the pull request again resumes it.
 
-The review is the tab with the two diff panes and the file panel. `:q` or `:wq` in its last window, `:qa` or `:wqa` anywhere in the tab, and `<leader>vq` all lead to the [finish screen](#the-finish-screen). Elsewhere, in a fugitive or help window, `:q` and `:wq` mean what they always do, and `:qa!` still quits outright. Closed a diff pane by accident? `:Fathom view reset` brings the panes and panel back; drafts, marks and edits are untouched.
+The review is the tab with the two diff panes and the file panel. `:q` or `:wq` in its last window, `:qa` or `:wqa` anywhere in the tab, and `<leader>vq` all lead to the [finish screen](#the-finish-screen). `ZZ` in the last window does too. As in Vim, `:wq` saves the file in its window and `:wqa` every file; the finish screen does not open while a file has unsaved changes. Elsewhere, in a fugitive or help window, `:q` and `:wq` mean what they always do, and `:qa!` and `ZQ` still quit outright. Closed a diff pane by accident? `:Fathom view reset` brings the panes and panel back; drafts, marks and edits are untouched.
 
 ### The overview
 
@@ -96,8 +96,8 @@ Signs in the sign column mark your drafts and GitHub's review threads, one color
 
 A pull that sees a new head says so ("#18 moved 2 commits ahead") and names the key that follows it. Following is local: each draft travels through `git diff old..new` to its new line, and a draft whose lines changed becomes *outdated*. If you do not follow, the review is still sent against the commit you read.
 
-- `<leader>vf` (`:Fathom forward`) follows. The worktree fast-forwards and the diff reopens at the new head. It refuses while the worktree has uncommitted changes, sits on another commit than the review's, or has a submit recorded.
-- A force-pushed head is announced as rewritten. If the worktree has no commits of its own, plain `:Fathom forward` follows it with `git reset --keep`; if it has, `:Fathom forward force` is needed, and those commits leave its branch.
+- `<leader>vf` (`:Fathom forward`) follows. The worktree fast-forwards and the diff reopens at the new head. It refuses while the worktree has unsaved or uncommitted changes, is on another branch or commit than the review's, has a file git ignores or does not track where the new head has one, or while a submit is recorded.
+- A force-pushed head is announced as rewritten. If the worktree has no commits of its own, plain `:Fathom forward` follows it with `git reset --keep`; if it has, `:Fathom forward force` is needed, and those commits leave its branch. Either way the branch must be known to be the pull request's; fathom does not move any other.
 - Outdated drafts are flagged on the finish screen and hold back GitHub until dealt with: `<leader>m` picks one and `<leader>vm` (`:Fathom move`, `:'<,'>Fathom move`) drops it on the cursor's lines, `<leader>b` moves it into the review body, `dd` on its heading deletes it.
 
 ## The finish screen
@@ -259,7 +259,7 @@ Pass any of these to `setup()` (or lazy.nvim's `opts`); everything has a default
 | `comment_order` | `{ "issue", "suggestion", "question", "note" }` | The float's types in `<Tab>` order; the first is the default |
 | `ui.virtual_text` | `false` | Threads and drafts as text under their lines instead of signs |
 | `pr.repo_dirs` | `{}` | Directories searched for a checkout of owner/repo by `:Fathom owner/repo#18` |
-| `pr.worktree_cmd` | `nil` | `function(branch, base)` returning a command that makes a worktree and prints its path last; `nil` runs `git worktree add` |
+| `pr.worktree_cmd` | `nil` | `function(branch, base)` returning a command that makes a worktree with `branch` started at the revision `base` and prints its path last; `nil` runs `git worktree add` |
 | `pr.first_open_wait_ms` | `300` | How long a first open waits for gh to name the branches |
 | `branch.base` | `nil` | `:Fathom branch`'s base; `nil` tries `origin/HEAD`, `main`, `master` |
 | `branch.pick_base` | `false` | Ask for the base in a second picker |

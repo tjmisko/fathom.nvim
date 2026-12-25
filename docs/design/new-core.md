@@ -109,14 +109,39 @@ over; waiting for a lock ends after a second with an error, nothing written.
   `R` in the overview; `:Fathom pull` (`<leader>vp`), which says when the
   pull lands or why it failed.
 - **Picker:** opening it runs one fetch of every PR head
-  (`+refs/pull/*/head:refs/remotes/origin/pr/*`) and one list query, both in
-  the background.
+  (`+refs/pull/*/head:refs/fathom/origin/pr/*`) and one list query, both in
+  the background. PR heads are kept outside `refs/remotes`, where a
+  `git fetch --prune` would delete them and a branch of the remote could have
+  the same name.
 - **First open, no cache:** wait up to about 300ms for gh to name the base
   and head branches. If it has not answered, fetch only the PR head
   (`refs/pull/<n>/head`) and the remote's default branch, never every branch;
-  if gh later names a different base, fetch it and reopen against it.
+  if gh later names a different base, fetch it and reopen against it. A
+  reopen you did not ask for waits until the review's tab is current, in
+  Normal mode, with no float open and no key typed for a second; old-side
+  drafts are carried to the new base.
+- **A base branch that is gone** (a stacked PR's, after the one below merged):
+  the rest is fetched, and the commit GitHub says the branch was last at
+  (`refs/fathom/<remote>/base/<n>`) stands in for it.
 - **`fathom prefetch <pr>`** (headless, `nvim -l`): fetch, worktree, cache.
   For agent hooks later; not wired to any hook in v1.
+
+### The checkout of a PR
+
+A review shows the PR's code, never that of a branch which only shares its
+name. A checkout is used when its branch is the PR's by one of:
+
+- its settings name the PR: fathom's mark (`branch.pr-<n>.fathom-pr`), or
+  `refs/pull/<n>/head`, which `gh pr checkout` sets;
+- it pulls from the PR's head branch, in the repository that branch is in,
+  and has commits past the base;
+- its commits are the PR's (not for a fork's PR, unless on `pr-<n>`).
+
+Otherwise fathom makes a worktree: on the head branch when it is this
+repository's and the name is free, else on `pr-<n>`. When GitHub has not said
+whose the head branch is (an old cache, offline), only the commits count. A
+`pr-<n>` that is not the PR's is refused. `:Fathom forward` asks the same
+question before it moves a branch.
 
 ### Merged PRs
 
@@ -146,8 +171,9 @@ commit you read.
   reopens there.
 - It is refused while the worktree has uncommitted changes (moving would
   carry them onto a commit they were not made on; the message says so and
-  asks to commit or stash them), is not on the review's commit, or a submit
-  is recorded.
+  asks to commit or stash them) or unsaved buffers, is not on the review's
+  branch and commit, has an ignored file the new head would replace, or a
+  submit is recorded.
 - A head that no longer contains the review's commit (force-pushed) is
   announced as rewritten. When the worktree has no commits of its own (its
   HEAD is a PR head the review saw), plain `:Fathom forward` follows it with
@@ -422,7 +448,9 @@ marks and file navigation), removed when the review closes.
 
 Off by default: one key per comment type, archive all drafts, the reviewed
 toggles that stay, hunks. `:q`, `:wq`, `:qa` and `:wqa` in the review open
-the finish screen. Plain single keys are used only inside fathom's own
+the finish screen, however they are abbreviated. So does `ZZ` in the last
+review window; it is not mapped, but noticed as Vim quits the window. `:wq`
+saves its own file, `:wqa` every file. Plain single keys are used only inside fathom's own
 read-only windows (overview, thread float); the finish screen's actions are
 behind `<leader>`.
 
@@ -439,6 +467,7 @@ lua/fathom/
   git.lua          async git: fetch, worktrees, diffs, line mapping
   github.lua       async gh api graphql: pull, submit, post comment/issue
   agent.lua        prompt-file detection and export
+  pr_branch.lua    the refs and local branches of a PR
   drafts.lua       the review in progress: which review file, comment entry
   review_local.lua local reviews: what is reviewed, pinning, carrying
   repo.lua         sync repository queries: root, paths, branches, commits

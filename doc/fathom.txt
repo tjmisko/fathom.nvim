@@ -78,8 +78,12 @@ Five rules hold everywhere:
 :Fathom {owner/repo#n}      {owner/repo#n} work too (|fathom-config-pr|).
 
 The pull request opens in the checkout that already has its branch, or else
-in a new worktree that is kept afterwards. A checkout where a Claude Code
-process runs is refused, unless that process started this Neovim.
+in a new worktree that is kept afterwards. A branch of the same name is not
+enough: it must pull from the pull request's branch or have the pull
+request's commits. A pull request from a fork, or one whose branch name you
+use for something else, is reviewed on a branch of its own, `pr-{n}`. A
+checkout where a Claude Code process runs is refused, unless that process
+started this Neovim.
 
 The diff draws from the cached snapshot while one GraphQL query refreshes
 it in the background (or on demand: |:Fathom-pull|, `R` in the overview).
@@ -91,9 +95,11 @@ it against: where it began, for the whole pull request, then its own commits,
 to see only what came after one. `<CR>` picks, `q` opens nothing.
 
 The review is the tab with the two diff panes and the file panel. `:q` or
-`:wq` in its last window, `:qa` or `:wqa` anywhere in it, and `<leader>vq`
-lead to the finish screen (|fathom-finish|). In other windows, a fugitive
-or help window say, `:q` and `:wq` keep their meaning; `:qa!` still quits.
+`:wq` in its last window (or |ZZ|), `:qa` or `:wqa` anywhere in it, and
+`<leader>vq` lead to the finish screen (|fathom-finish|). `:wq` saves the
+file in its window, `:wqa` every file; the finish screen does not open while
+a file has unsaved changes. In other windows, a fugitive or help window say,
+`:q` and `:wq` keep their meaning; `:qa!` and |ZQ| still quit.
 
 THE OVERVIEW                                              *fathom-pr-overview*
 
@@ -142,15 +148,17 @@ the review. Not following sends against the commit you read.
 :Fathom forward             Follow the pull request to its new head
                             (`<leader>vf`). The worktree fast-forwards and
                             the diff reopens there. Refused while the
-                            worktree has uncommitted changes, is on another
-                            commit than the review's, or has a submit
-                            recorded. A force-pushed head is followed with
+                            worktree has unsaved or uncommitted changes, is
+                            on another branch or commit than the review's,
+                            has an ignored or untracked file where the new
+                            head has one, or while a submit is recorded. A force-pushed head is followed with
                             `git reset --keep` when the worktree has no
                             commits of its own.
 
 :Fathom forward force       Follow a force-pushed head although the
                             worktree has commits of its own; they leave its
-                            branch.
+                            branch. Refused on a branch not known to be the
+                            pull request's.
 
                                                                 *:Fathom-move*
 :Fathom move                Put the draft picked with `<leader>m` on the finish
@@ -446,15 +454,16 @@ pr.repo_dirs ~
     checkout of owner/repo. Default `{}`.
 
 pr.worktree_cmd ~
-    `function(branch, base)` returning a command that makes a worktree and
-    prints its path last. Default nil: `git worktree add` beside the
+    `function(branch, base)` returning a command that makes a worktree with
+    {branch} started at the revision {base} and prints its path last.
+    Default nil: `git worktree add` beside the
     repository.
 
 pr.first_open_wait_ms ~
     How long the first open of a pull request, with no cache, waits for
     GitHub to name its base and head. Past it, only the PR head and the
     default branch are fetched, and the diff reopens if GitHub later names
-    another base. Default 300.
+    another base, once you are in it and not typing. Default 300.
 
                                                         *fathom-config-branch*
 branch.base ~

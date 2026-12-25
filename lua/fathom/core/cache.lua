@@ -28,6 +28,8 @@ M.VERSION = 1
 ---@field author string
 ---@field base string
 ---@field head string
+---@field is_cross_repository boolean|nil the head branch is a fork's; nil in a cache from before fathom asked
+---@field head_repo string|nil owner/name the head branch is in; nil when unknown or deleted
 ---@field checks table[]
 ---@field reviews table[]
 ---@field threads fathom.CacheThread[]

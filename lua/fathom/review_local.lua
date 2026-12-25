@@ -429,6 +429,7 @@ end
 ---@field prompt_buf integer|nil
 ---@field quit_after boolean
 ---@field at integer when it was asked for (vim.uv.now)
+---@field tabs_before table<integer, true>|nil the tabs open then; none of them is its tab
 
 ---A local review whose codediff tab has not opened yet.
 ---@type FathomLocalPending|nil
@@ -480,9 +481,10 @@ end
 
 ---Close the local review's tab and forget it. Quits Neovim when :Fathom ran
 ---from the command line.
-function M.session_close()
+---@param ended FathomLocalSession|nil the session to close; nothing happens when it is not the open one. nil closes the open one
+function M.session_close(ended)
   local session = M.session
-  if not session then
+  if not session or (ended ~= nil and ended ~= session) then
     return
   end
   M.session_forget()

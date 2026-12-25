@@ -486,7 +486,8 @@ function M.attach_current()
   end
   local review_local = require("fathom.review_local")
   local pending = review_local.pending
-  if pending and not review_local.session then
+  local tab_is_new = pending and not (pending.tabs_before and pending.tabs_before[tabpage])
+  if pending and tab_is_new and not review_local.session then
     review_local.pending = nil
     if vim.uv.now() - pending.at < review_local.PENDING_TIMEOUT_MS then
       review_local.session_start(tabpage, pending)

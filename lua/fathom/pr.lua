@@ -11,6 +11,7 @@ local config = require("fathom.config")
 local focus = require("fathom.focus")
 local git = require("fathom.git")
 local pr_base = require("fathom.pr_base")
+local pr_branch = require("fathom.pr_branch")
 local github = require("fathom.github")
 local cache = require("fathom.core.cache")
 
@@ -20,6 +21,10 @@ M.PULL_TIMEOUT_MS = 60000
 -- A first open (no cache) waits this long for gh to name base and head,
 -- unless pr.first_open_wait_ms says otherwise.
 M.FIRST_OPEN_WAIT_MS = 300
+-- A diff that has to be reopened without your asking waits until no key was
+-- typed for this long, and looks this often.
+M.REOPEN_IDLE_MS = 1000
+M.REOPEN_POLL_MS = 100
 
 local function notify(msg, level)
   vim.notify(msg, level or vim.log.levels.INFO, { title = "fathom.nvim" })
@@ -44,12 +49,15 @@ end
 ---@field tab integer
 ---@field prompt_buf integer|nil the file buffer :Fathom was called from; an agent prompt when detected
 ---@field quit_after boolean :Fathom ran from the command line
----@field base string the branch the PR merges into, e.g. origin/main
+---@field base string the branch the PR merges into, e.g. origin/main; a ref with its last commit once the branch is gone
+---@field base_name string|nil that branch's name, e.g. main
 ---@field base_shown string|nil the commit the diff's old side starts from; nil follows `base`
 ---@field base_pr string|nil the commit the whole PR starts from, as GitHub's diff does; differs from base_shown when a merged PR is compared against one of its commits
 ---@field windows integer[]|nil the review windows last seen, see review_windows
 ---@field snapshot fathom.Cache|nil the PR as last read from GitHub; nil until a cache or refresh has it
 ---@field pr_oid string the PR head commit the review opened on
+---@field names FathomPrNames the PR's branches, as GitHub last named them
+---@field heads string[] the PR head commits seen, for telling whose the branch is
 ---@field pr_oid_remote string|nil a newer PR head found by the background fetch
 ---@field refresh_error string|nil why the last refresh from GitHub failed
 ---@field fetch_error string|nil why the background fetch failed
@@ -58,16 +66,24 @@ end
 ---@field worktree_commits_own boolean|nil the review's commit has commits no PR head fathom saw has; only then does following a rewritten head need force
 ---@field head_oid_fetching string|nil a head GitHub named that a background fetch is getting
 ---@field forward_running boolean|nil :Fathom forward is moving the review
----@field move_pending { id: string }|nil the draft m on the finish screen picked; :Fathom move puts it on the cursor line
+---@field move_pending { id: string }|nil the draft <leader>m on the finish screen picked; :Fathom move puts it on the cursor line
 ---@field refresh_running boolean|nil a pull from GitHub is running (the open's, R in the overview, or :Fathom pull)
 ---@field pull_report boolean|nil :Fathom pull is waiting to say how the running pull ends
 ---@field refreshed_at integer|nil when a pull last landed in this session
 ---@field comment_posts table[]|nil PR comments posted from the overview this session (ui/overview.lua)
 ---@field merged_said boolean|nil the user knows the PR is merged
+---@field base_next { ref: string, name: string, oid: string|nil }|nil another base GitHub named, to reopen the diff against (reopen_when_idle)
+---@field reopen_waiting boolean|nil a reopen waits until you are back in the diff
 ---@field view_reopening boolean|nil reset_view is opening the review's new tab; it is current but not yet `tab`
 
 ---@type FathomPrSession|nil
 M.session = nil
+
+---The open that is under way, from :Fathom until its session starts or it
+---fails. While it asks something (`asking`: a picker is up), another open may
+---take its place: a picker can be closed without an answer.
+---@type { asking: boolean }|nil
+M.opening = nil
 
 M._proc = "/proc"
 
@@ -450,6 +466,8 @@ end
 ---@class FathomPrNames
 ---@field head string the PR's head branch; "" when not known
 ---@field base string the branch it merges into
+---@field cross boolean|nil the head branch is in a fork; nil when not known
+---@field head_repo string|nil owner/name the head branch is in, when known
 
 ---Branch names from a cached snapshot; nil when it has none.
 ---@param snapshot table|nil
@@ -458,27 +476,117 @@ local function names_of(snapshot)
   if type(snapshot) ~= "table" or type(snapshot.base) ~= "string" or snapshot.base == "" then
     return nil
   end
-  return { head = type(snapshot.head) == "string" and snapshot.head or "", base = snapshot.base }
+  local head = type(snapshot.head) == "string" and snapshot.head or ""
+  local cross = snapshot.is_cross_repository
+  if head == snapshot.base then
+    -- No repository merges a branch into itself.
+    cross = true
+  end
+  return { head = head, base = snapshot.base, cross = cross, head_repo = snapshot.head_repo }
 end
+M._names_of = names_of
 
 ---Refspecs for the one fetch an open makes: the PR head, the base branch,
----and the head branch when it is known. The head branch is a glob, so a
----fork's branch that is not on the remote matches nothing instead of failing
----the fetch. Without names, the PR head alone; never every branch.
+---and the head branch when it is known and may be on the remote. The head
+---branch is a glob, so one that is not there matches nothing instead of
+---failing the fetch. Without names, the PR head alone; never every branch.
 ---@param remote string
 ---@param number integer
 ---@param names FathomPrNames|nil
 ---@return string[]
 function M.fetch_refspecs(remote, number, names)
-  local refspecs = { string.format("+refs/pull/%d/head:refs/remotes/%s/pr/%d", number, remote, number) }
-  if not names or names.base == "" then
+  local refspecs = { string.format("+refs/pull/%d/head:%s", number, pr_branch.head_ref(remote, number)) }
+  if not names then
     return refspecs
   end
-  table.insert(refspecs, string.format("+refs/heads/%s:refs/remotes/%s/%s", names.base, remote, names.base))
-  if names.head ~= "" and names.head ~= names.base then
+  if names.base ~= "" then
+    table.insert(refspecs, string.format("+refs/heads/%s:refs/remotes/%s/%s", names.base, remote, names.base))
+  end
+  if names.head ~= "" and names.head ~= names.base and names.cross ~= true then
     table.insert(refspecs, string.format("+refs/heads/%s*:refs/remotes/%s/%s*", names.head, remote, names.head))
   end
   return refspecs
+end
+
+---The PR head fetched last; nil when there is none here. One an earlier
+---fathom kept under refs/remotes is moved to where it is kept now. In a
+---coroutine.
+---@param repo FathomPrRepo
+---@param number integer
+---@return string|nil
+local function local_head_oid(repo, number)
+  local ref = pr_branch.head_ref(repo.remote, number)
+  local _, oid = await(git.rev_parse, repo.root, ref)
+  if oid then
+    return oid
+  end
+  local _, oid_old = await(git.rev_parse, repo.root, pr_branch.head_ref_old(repo.remote, number))
+  if not oid_old or await(git.git_run, repo.root, { "update-ref", ref, oid_old }, nil) then
+    return nil
+  end
+  return oid_old
+end
+
+---The commit GitHub names as a PR's base.
+---@param snapshot table|nil
+---@return string|nil
+local function base_oid_of(snapshot)
+  local oid = snapshot and snapshot.base_oid
+  return pr_base.is_commit(oid) and oid or nil
+end
+
+---The one fetch an open makes (fetch_refspecs). git refuses all of it when
+---the base branch is gone, as after a stacked PR's base merged: then the rest
+---is fetched, and the commit the branch was last at, as GitHub names it.
+---@param repo FathomPrRepo
+---@param number integer
+---@param names FathomPrNames|nil
+---@param base_oid string|nil
+---@param callback fun(err: string|nil)
+local function pr_fetch(repo, number, names, base_oid, callback)
+  local opts = { timeout = M.FETCH_TIMEOUT_MS }
+  git.fetch(repo.root, repo.remote, M.fetch_refspecs(repo.remote, number, names), opts, function(err)
+    local base_named = names and names.base ~= "" and "refs/heads/" .. names.base or nil
+    if not err or not base_named or not err:find(base_named, 1, true) then
+      callback(err)
+      return
+    end
+    local rest = vim.tbl_extend("force", names, { base = "" })
+    git.fetch(repo.root, repo.remote, M.fetch_refspecs(repo.remote, number, rest), opts, function(rest_err)
+      if rest_err or not base_oid then
+        callback(rest_err)
+        return
+      end
+      local refspec = "+" .. base_oid .. ":" .. pr_branch.base_ref(repo.remote, number)
+      git.fetch(repo.root, repo.remote, { refspec }, opts, function()
+        callback(nil)
+      end)
+    end)
+  end)
+end
+
+---The base to compare a PR with: its branch, else the commit that branch was
+---last at. nil when neither is here. In a coroutine.
+---@param repo FathomPrRepo
+---@param number integer
+---@param base string the branch
+---@param base_oid string|nil what GitHub names as its commit
+---@return string|nil a revision
+local function base_ref_find(repo, number, base, base_oid)
+  local branch = repo.remote .. "/" .. base
+  local _, branch_oid = await(git.rev_parse, repo.root, branch)
+  if branch_oid then
+    return branch
+  end
+  local kept = pr_branch.base_ref(repo.remote, number)
+  local _, named = await(git.rev_parse, repo.root, base_oid or kept)
+  if not named then
+    return nil
+  end
+  if base_oid then
+    await(git.git_run, repo.root, { "update-ref", kept, named }, nil)
+  end
+  return kept
 end
 
 ---The local PR head commit when both refs the diff needs exist; nil when
@@ -486,17 +594,15 @@ end
 ---@param repo FathomPrRepo
 ---@param number integer
 ---@param names FathomPrNames|nil
----@return string|nil
-local function local_pr_oid(repo, number, names)
-  if not names then
+---@param base_oid string|nil what GitHub names as the base's commit
+---@return string|nil pr_oid
+---@return string|nil base_ref
+local function local_pr_oid(repo, number, names, base_oid)
+  local base_ref = names and base_ref_find(repo, number, names.base, base_oid) or nil
+  if not base_ref then
     return nil
   end
-  local _, base_oid = await(git.rev_parse, repo.root, repo.remote .. "/" .. names.base)
-  if not base_oid then
-    return nil
-  end
-  local _, pr_oid = await(git.rev_parse, repo.root, repo.remote .. "/pr/" .. number)
-  return pr_oid
+  return local_head_oid(repo, number), base_ref
 end
 
 ---The remote's default branch without fetching any branch: the local
@@ -520,26 +626,24 @@ local function base_default(repo)
   return queried or "main"
 end
 
----Head without GitHub: a remote-tracking branch already here that points at
----the PR's head commit, "" when none does (a fork, or never fetched). In a
----coroutine.
+---Head without GitHub: the one remote-tracking branch already here that
+---points at the PR's head commit, "" when none does (a fork, or never
+---fetched) or several do. In a coroutine.
 ---@param repo FathomPrRepo
 ---@param number integer
 ---@param base string
 ---@return FathomPrNames
 local function names_guess(repo, number, base)
   local remote = repo.remote
-  local _, pr_oid = await(git.rev_parse, repo.root, remote .. "/pr/" .. number)
+  local pr_oid = local_head_oid(repo, number)
   if not pr_oid then
     return { head = "", base = base }
   end
   local _, branches = await(git.refs_pointing_at, repo.root, "refs/remotes/" .. remote .. "/", pr_oid)
-  for _, branch in ipairs(branches or {}) do
-    if branch ~= base and branch ~= "HEAD" and not branch:match("^pr/") then
-      return { head = branch, base = base }
-    end
-  end
-  return { head = "", base = base }
+  local heads = vim.tbl_filter(function(branch)
+    return branch ~= base and branch ~= "HEAD" and not branch:match("^pr/%d+$")
+  end, branches or {})
+  return { head = #heads == 1 and heads[1] or "", base = base }
 end
 
 ---How long a first open (no cache) waits for gh to name base and head.
@@ -588,43 +692,177 @@ function M._refresh_wait(refresh, ms)
   return refresh.done
 end
 
----The local branch a PR is reviewed on: its head branch, or pr-N when that
----is not known.
----@param number integer
----@param names FathomPrNames
----@return string
-local function review_branch(number, names)
-  return names.head ~= "" and names.head or ("pr-" .. number)
+---@class FathomPrFacts what is known of a PR when a branch is held against it
+---@field names FathomPrNames
+---@field heads string[] PR head commits seen, the newest first
+---@field base_ref string the branch it merges into, e.g. origin/main
+---@field base_whole string|nil the commit the whole PR starts from
+
+---The branch and remote settings of a repository. In a coroutine.
+---@param root string
+---@return FathomGitSettings
+local function git_settings(root)
+  -- git exits 1 when nothing matches.
+  local _, text = await(git.git_run, root, { "config", "-z", "--get-regexp", pr_branch.SETTINGS_PATTERN }, nil)
+  return pr_branch.settings_parse(text)
 end
 
----The checkout of the PR's branch, created from the local PR ref when no
----checkout has it. Worktrees are kept after a review, so a reopen finds the
----same one. In a coroutine.
+---@param root string
+---@param ancestor string
+---@param commit string
+---@return boolean false too when either is not here
+local function is_ancestor(root, ancestor, commit)
+  return await(git.git_run, root, { "merge-base", "--is-ancestor", ancestor, commit }, nil) == nil
+end
+
+---Whether `commit` is on the PR's line of commits: one of its heads, one of
+---its commits, or built on it. Commits the base branch has too say nothing:
+---every branch has those. In a coroutine.
+---@param root string
+---@param commit string
+---@param facts FathomPrFacts
+---@return boolean
+local function commit_of_pr(root, commit, facts)
+  if vim.tbl_contains(facts.heads, commit) then
+    return true
+  end
+  for _, head in ipairs(facts.heads) do
+    if is_ancestor(root, commit, head) and not is_ancestor(root, commit, facts.base_whole or facts.base_ref) then
+      return true
+    end
+    if is_ancestor(root, head, commit) and not is_ancestor(root, head, facts.base_ref) then
+      return true
+    end
+  end
+  return false
+end
+
+---Whether a local branch at `tip` belongs to the PR. Its name is no
+---evidence. What is: its settings name the PR; it pulls from the PR's head
+---branch while that branch is the PR's; or its commits are the PR's, unless
+---the head branch is a fork's, whose name yours only happens to share. In a
+---coroutine.
 ---@param repo FathomPrRepo
 ---@param number integer
----@param names FathomPrNames
+---@param branch string
+---@param tip string
+---@param facts FathomPrFacts
+---@return boolean
+local function branch_belongs(repo, number, branch, tip, facts)
+  local names = facts.names
+  local own = branch == pr_branch.name_own(number)
+  if not own and branch ~= names.head then
+    return false
+  end
+  local settings = git_settings(repo.root)
+  local branch_settings = settings.branches[branch] or {}
+  if pr_branch.names_pr(branch_settings, repo, number) then
+    return true
+  end
+  if own or not names.cross then
+    if commit_of_pr(repo.root, tip, facts) then
+      return true
+    end
+  end
+  if not pr_branch.tracks_head(branch_settings, settings, repo, names) then
+    return false
+  end
+  if commit_of_pr(repo.root, tip, facts) then
+    return true
+  end
+  -- Another history than the PR's (one of the two was rewritten). With
+  -- nothing of its own past the base there is nothing of the PR on it.
+  if is_ancestor(repo.root, tip, facts.base_whole or facts.base_ref) then
+    return false
+  end
+  -- A name used again after its PR merged tracks another PR's branch.
+  local _, remote_tip = await(git.rev_parse, repo.root, string.format("refs/remotes/%s/%s", branch_settings.remote, names.head))
+  return remote_tip ~= nil and commit_of_pr(repo.root, remote_tip, facts)
+end
+
+---The names with `cross` settled, when GitHub has not said, by the remote
+---having the head branch at the PR's head commit. In a coroutine.
+---@param repo FathomPrRepo
+---@param facts FathomPrFacts
+---@return FathomPrNames
+local function names_settle(repo, facts)
+  local names = facts.names
+  if names.cross ~= nil or names.head == "" or names.head == names.base then
+    return names
+  end
+  local _, remote_tip = await(git.rev_parse, repo.root, string.format("refs/remotes/%s/%s", repo.remote, names.head))
+  if remote_tip ~= facts.heads[1] then
+    return names
+  end
+  return vim.tbl_extend("force", names, { cross = false })
+end
+
+---@param a string|nil
+---@param b string|nil
+---@return boolean
+local function same_path(a, b)
+  if not a or not b then
+    return false
+  end
+  return (vim.uv.fs_realpath(a) or a) == (vim.uv.fs_realpath(b) or b)
+end
+
+---The checkout to review a PR in: the one that has a branch of the PR's
+---(branch_belongs), else a new worktree at the PR's head. The PR's head
+---branch is used only when it is this repository's; a fork's PR, or one
+---nobody can place, gets the branch pr-<n>. Worktrees are kept after a
+---review, so a reopen finds the same one. In a coroutine.
+---@param repo FathomPrRepo
+---@param number integer
+---@param facts FathomPrFacts heads[1] is the PR's head here
+---@param recorded string|nil the worktree the PR's last review was in
 ---@return string worktree
 ---@return string branch checked out there
-local function worktree_ensure(repo, number, names)
-  local branch = review_branch(number, names)
-  local candidates = { branch }
-  if branch ~= "pr-" .. number then
-    -- Opened before its head branch was known.
-    table.insert(candidates, "pr-" .. number)
+local function worktree_ensure(repo, number, facts, recorded)
+  local names = names_settle(repo, facts)
+  facts = vim.tbl_extend("force", facts, { names = names })
+  local own = pr_branch.name_own(number)
+  local candidates = { own }
+  if names.head ~= "" and names.head ~= own then
+    table.insert(candidates, 1, names.head)
   end
+  local branch, existing = nil, {}
   for _, candidate in ipairs(candidates) do
     local err, path = await(git.worktree_find_branch, repo.root, candidate)
     if err then
       fail(err)
     end
-    if path then
-      return path, candidate
+    local _, tip = await(git.rev_parse, repo.root, "refs/heads/" .. candidate)
+    existing[candidate] = tip ~= nil
+    local made_for_it = candidate == own and same_path(path, recorded)
+    if tip and (made_for_it or branch_belongs(repo, number, candidate, tip, facts)) then
+      if path then
+        if candidate == own then
+          await(git.git_run, repo.root, { "config", "branch." .. own .. ".fathom-pr", pr_branch.mark(repo.slug, number) }, nil)
+        end
+        return path, candidate
+      end
+      branch = branch or candidate
     end
   end
+  local head_usable = names.cross == false and names.head ~= ""
+  if not branch and head_usable and not existing[names.head] then
+    branch = names.head
+  end
+  if not branch then
+    if existing[own] then
+      fail(string.format("The branch %s is not known to be #%d's, so it is left alone; rename it, then open #%d again", own, number, number))
+    end
+    branch = own
+    if existing[names.head] then
+      notify(string.format("Your branch %s is not known to be #%d's, so #%d is reviewed on %s", names.head, number, number, own))
+    end
+  end
+
   progress.set("Review #" .. number .. ": creating a worktree…")
-  local start = repo.remote .. "/pr/" .. number
+  local start = pr_branch.head_ref(repo.remote, number)
   local upstream = nil
-  if names.head ~= "" then
+  if head_usable then
     local _, upstream_oid = await(git.rev_parse, repo.root, repo.remote .. "/" .. names.head)
     upstream = upstream_oid and (repo.remote .. "/" .. names.head) or nil
   end
@@ -637,6 +875,20 @@ local function worktree_ensure(repo, number, names)
   })
   if err then
     fail(err)
+  end
+  -- A worktree_cmd may ignore the revision it is given.
+  local _, created = await(git.rev_parse, path, "HEAD")
+  if created and not existing[branch] and not commit_of_pr(repo.root, created, facts) then
+    fail(string.format(
+      "pr.worktree_cmd made %s at %s, not at #%d's head %s; it must start the branch at the revision it is given",
+      path,
+      created:sub(1, 7),
+      number,
+      facts.heads[1]:sub(1, 7)
+    ))
+  end
+  if branch == own then
+    await(git.git_run, repo.root, { "config", "branch." .. own .. ".fathom-pr", pr_branch.mark(repo.slug, number) }, nil)
   end
   return path, branch
 end
@@ -785,7 +1037,7 @@ local function pick(repo)
   -- local refs. Fetches into one repository queue, so an open's own fetch
   -- runs after this one.
   git.fetch(repo.root, repo.remote, {
-    string.format("+refs/pull/*/head:refs/remotes/%s/pr/*", repo.remote),
+    "+refs/pull/*/head:" .. pr_branch.head_ref(repo.remote, "*"),
   }, { timeout = M.FETCH_TIMEOUT_MS }, function() end)
   local root = M.state_root(repo.url)
   local cache = root .. "/prs.json"
@@ -947,20 +1199,50 @@ end
 -- (false) finishes the review only from the last review window; elsewhere it
 -- keeps its meaning, so a fugitive or help window closes as usual. Quitting
 -- everything (true) always finishes it. With a bang (:qa!) they keep their
--- meaning.
+-- meaning. By the full name Neovim gives a command, however short it is typed.
 local EXIT_COMMANDS = {
-  q = { all = false, writes = false },
   quit = { all = false, writes = false },
   wq = { all = false, writes = true },
-  x = { all = false, writes = true },
   xit = { all = false, writes = true },
-  qa = { all = true, writes = false },
+  exit = { all = false, writes = true },
   qall = { all = true, writes = false },
-  wqa = { all = true, writes = true },
+  quitall = { all = true, writes = false },
   wqall = { all = true, writes = true },
-  xa = { all = true, writes = true },
   xall = { all = true, writes = true },
 }
+
+---What the command line's abbreviations make of a line that is one word; the
+---line itself when they leave it alone.
+---@param line string
+---@return string
+local function abbreviation_expand(line)
+  if line == "" or line:find("%s") then
+    return line
+  end
+  local abbreviation = vim.fn.maparg(line, "c", true, true)
+  if abbreviation.expr ~= 1 then
+    return abbreviation.rhs or line
+  end
+  local ok, expanded
+  if abbreviation.callback then
+    ok, expanded = pcall(abbreviation.callback)
+  else
+    ok, expanded = pcall(vim.api.nvim_eval, abbreviation.rhs)
+  end
+  return ok and type(expanded) == "string" and expanded or line
+end
+
+---The exit command a command line is, nil when it is none, or one with a
+---bang, a file name, a range or another command after it.
+---@param line string
+---@return { all: boolean, writes: boolean }|nil
+local function exit_command_of(line)
+  local ok, parsed = pcall(vim.api.nvim_parse_cmd, abbreviation_expand(vim.trim(line)), {})
+  if not ok or parsed.bang or #(parsed.args or {}) > 0 or #(parsed.range or {}) > 0 or (parsed.nextcmd or "") ~= "" then
+    return nil
+  end
+  return EXIT_COMMANDS[parsed.cmd]
+end
 
 ---The windows codediff opened for the review that are still open: the two
 ---diff panes and the file panel. Closing a diff pane ends codediff's own
@@ -1000,14 +1282,21 @@ end
 
 ---@return string keys for <CR> on the command line
 function M.cmdline_enter()
-  local command = EXIT_COMMANDS[vim.trim(vim.fn.getcmdline())]
-  if vim.fn.getcmdtype() == ":" and command ~= nil and M.session and M.session.view_reopening then
+  -- A mapping that does not remap leaves the word typed last unexpanded;
+  -- <C-]> has Vim expand it, as a plain <CR> does.
+  local enter = "<C-]><CR>"
+  local command = vim.fn.getcmdtype() == ":" and exit_command_of(vim.fn.getcmdline()) or nil
+  if command == nil then
+    return enter
+  end
+  local exit = "<C-u>Fathom exit" .. (command.writes and " write" or "") .. (command.writes and command.all and " all" or "") .. "<CR>"
+  if M.session and M.session.view_reopening then
     -- The new tab is current but not yet the review's: a plain :wqa there
     -- would quit Neovim. M.exit says to wait instead.
-    return "<C-u>Fathom exit" .. (command.writes and " write" or "") .. "<CR>"
+    return exit
   end
-  if vim.fn.getcmdtype() ~= ":" or command == nil or not M.in_review() then
-    return "<CR>"
+  if not M.in_review() then
+    return enter
   end
   if not command.all and not in_last_review_window() then
     local session = M.session or require("fathom.review_local").session
@@ -1015,15 +1304,78 @@ function M.cmdline_enter()
       -- The base side is a revision, not a file: :wq there would stop at E382.
       return vim.bo.buftype == "" and "<C-u>update | quit<CR>" or "<C-u>quit<CR>"
     end
-    return "<CR>"
+    return enter
   end
-  return "<C-u>Fathom exit" .. (command.writes and " write" or "") .. "<CR>"
+  return exit
+end
+
+local exit_keys_ns = vim.api.nvim_create_namespace("fathom_exit_keys")
+---@type integer|nil
+local exit_keys_augroup = nil
+
+---ZZ in the last review window. It cannot be stopped once Vim quits the
+---window, so another window on the same buffer takes the review over, and
+---the finish screen opens from there. ZZ itself still writes and closes.
+local function exit_zz()
+  if not M.in_review() or not in_last_review_window() then
+    return
+  end
+  local win = vim.api.nvim_get_current_win()
+  local session = M.session or require("fathom.review_local").session
+  local opened, win_kept = pcall(vim.api.nvim_open_win, 0, false, { split = "below", win = win, noautocmd = true })
+  if not opened then
+    return
+  end
+  table.insert(session.windows, win_kept)
+  vim.schedule(function()
+    if not vim.api.nvim_win_is_valid(win_kept) then
+      return
+    end
+    if vim.api.nvim_win_is_valid(win) then
+      -- The write failed, and with it the quit.
+      vim.api.nvim_win_close(win_kept, true)
+      return
+    end
+    vim.api.nvim_set_current_win(win_kept)
+    M.exit(false)
+  end)
+end
+
+---Notice ZZ while a review is open, without mapping it: QuitPre says a window
+---is being quit, the two keys before it say by what.
+local function exit_keys_watch()
+  local before, last = "", ""
+  vim.on_key(function(key)
+    before, last = last, key
+  end, exit_keys_ns)
+  exit_keys_augroup = vim.api.nvim_create_augroup("fathom_exit_keys", { clear = true })
+  vim.api.nvim_create_autocmd("QuitPre", {
+    group = exit_keys_augroup,
+    callback = function()
+      if before == "Z" and last == "Z" then
+        before, last = "", ""
+        exit_zz()
+      end
+    end,
+  })
+end
+
+local function exit_keys_unwatch()
+  vim.on_key(nil, exit_keys_ns)
+  if exit_keys_augroup then
+    vim.api.nvim_del_augroup_by_id(exit_keys_augroup)
+    exit_keys_augroup = nil
+  end
 end
 
 ---@type table|nil the <CR> command-line mapping in place before the review
 local saved_enter = nil
 
 local function map_enter()
+  if saved_enter ~= nil then
+    return
+  end
+  exit_keys_watch()
   local existing = vim.fn.maparg("<CR>", "c", false, true)
   saved_enter = next(existing) and existing or false
   vim.keymap.set("c", "<CR>", M.cmdline_enter, { expr = true, desc = "fathom.nvim: :q and :wq finish the review" })
@@ -1033,6 +1385,7 @@ local function unmap_enter()
   if saved_enter == nil then
     return
   end
+  exit_keys_unwatch()
   pcall(vim.keymap.del, "c", "<CR>")
   if saved_enter then
     vim.fn.mapset("c", false, saved_enter)
@@ -1093,9 +1446,21 @@ local function wait_for_review_tab(existing)
   return coroutine.yield()
 end
 
+---Wait until the command-line window (q:) is closed: no tab can be opened,
+---closed or entered while it is up. In a coroutine.
+local function cmdwin_wait()
+  local co = coroutine.running()
+  while vim.fn.getcmdwintype() ~= "" do
+    vim.defer_fn(function()
+      coroutine.resume(co)
+    end, 50)
+    coroutine.yield()
+  end
+end
+
 ---Open codediff on `head` against `base` in `worktree`, in a tab of its own.
----Runs in a coroutine; the current tab and the global directory are left as
----they were.
+---Runs in a coroutine; the current tab and every working directory are left
+---as they were.
 ---@param worktree string
 ---@param head string
 ---@param base string
@@ -1104,15 +1469,20 @@ local function open_review_tab(worktree, head, base)
   local origin_tab = vim.api.nvim_get_current_tabpage()
   local existing = codediff_tabs()
   existing[origin_tab] = true
-  local global_cwd = vim.fn.getcwd(-1, -1)
-  vim.cmd.cd(vim.fn.fnameescape(worktree))
+  cmdwin_wait()
   -- codediff finds the repository from the current buffer's file, and the
-  -- buffer :Fathom was called from may be outside it: start from a blank tab.
+  -- buffer :Fathom was called from may be outside it: start from a blank tab,
+  -- with a directory of its own.
   vim.cmd("tabnew")
   local scratch_tab = vim.api.nvim_get_current_tabpage()
+  vim.cmd.tcd(vim.fn.fnameescape(worktree))
   require("fathom").open_branch(head, base, { session = false })
   -- codediff opens its tab once git answers.
   local tab = wait_for_review_tab(existing)
+  cmdwin_wait()
+  if tab and not vim.api.nvim_tabpage_is_valid(tab) then
+    tab = nil
+  end
   if vim.api.nvim_tabpage_is_valid(scratch_tab) and scratch_tab ~= tab then
     vim.cmd("noautocmd " .. vim.api.nvim_tabpage_get_number(scratch_tab) .. "tabclose")
   end
@@ -1120,11 +1490,6 @@ local function open_review_tab(worktree, head, base)
     require("fathom.keymaps").native_keys_keep(tab)
     in_tab(tab, function()
       vim.cmd.tcd(vim.fn.fnameescape(worktree))
-    end)
-  end
-  if vim.api.nvim_tabpage_is_valid(origin_tab) then
-    in_tab(origin_tab, function()
-      vim.cmd.cd(vim.fn.fnameescape(global_cwd))
     end)
   end
   return tab
@@ -1220,11 +1585,10 @@ end
 ---@param refresh FathomPrRefresh
 ---@return FathomPrNames
 function M._names_first_open(repo, number, refresh)
-  local remote = repo.remote
   M._refresh_wait(refresh, M.first_open_wait_ms())
   local answered = names_of(refresh.snapshot)
   local fetch_names = answered or { head = "", base = base_default(repo) }
-  local err = await(git.fetch, repo.root, remote, M.fetch_refspecs(remote, number, fetch_names), { timeout = M.FETCH_TIMEOUT_MS })
+  local err = await(pr_fetch, repo, number, fetch_names, base_oid_of(refresh.snapshot))
   if err then
     fail(err)
   end
@@ -1233,7 +1597,7 @@ function M._names_first_open(repo, number, refresh)
   end
   -- gh may have answered during the fetch; its names win when their refs are here.
   answered = names_of(refresh.snapshot)
-  if answered and local_pr_oid(repo, number, answered) then
+  if answered and local_pr_oid(repo, number, answered, base_oid_of(refresh.snapshot)) then
     return answered
   end
   return names_guess(repo, number, fetch_names.base)
@@ -1250,12 +1614,13 @@ local BASE_COMMITS_LIMIT_GUESS = 50
 ---@param repo FathomPrRepo
 ---@param number integer
 ---@param base_ref string
+---@param base string the branch, as the picker names it
 ---@param pr_oid string
 ---@param snapshot fathom.Cache|nil
 ---@return string|nil base_shown
 ---@return string|nil base_whole
 ---@return boolean merged
-local function base_choose(repo, number, base_ref, pr_oid, snapshot)
+local function base_choose(repo, number, base_ref, base, pr_oid, snapshot)
   local base_oid = snapshot and snapshot.base_oid or nil
   local whole, contained = await(pr_base.find, repo.root, base_ref, pr_oid, base_oid)
   if not contained and not (snapshot and snapshot.state == "MERGED") then
@@ -1267,7 +1632,7 @@ local function base_choose(repo, number, base_ref, pr_oid, snapshot)
   local commits = vim.tbl_filter(function(commit)
     return commit.hash ~= pr_oid
   end, repository.commits_list(repo.root, limit, revisions))
-  local title = string.format("#%d is already merged into %s: compare against", number, (base_ref:gsub("^[^/]+/", "")))
+  local title = string.format("#%d is already merged into %s: compare against", number, base)
   if not whole and #commits == 0 then
     fail(string.format("#%d is already merged, and nothing here shows where it began", number))
   end
@@ -1360,9 +1725,27 @@ function M._review_carry_to_head(slug, number, worktree, commit, base, base_whol
   )
 end
 
+---The PR head commits seen, each once, the local one first.
+---@param oid string
+---@param ... table|nil snapshots
+---@return string[]
+local function heads_seen(oid, ...)
+  local heads = { oid }
+  local snapshots = vim.F.pack_len(...)
+  for index = 1, snapshots.n do
+    local snapshot = snapshots[index]
+    local head = snapshot and snapshot.head_oid
+    if type(head) == "string" and head ~= "" and not vim.tbl_contains(heads, head) then
+      table.insert(heads, head)
+    end
+  end
+  return heads
+end
+
 ---@param repo FathomPrRepo
 ---@param number integer
----@param opts { prompt_buf: integer|nil, quit_after: boolean }
+---@param opts { prompt_buf: integer|nil, quit_after: boolean, opening: { asking: boolean } }
+---@return boolean opened
 local function open_pr(repo, number, opts)
   local remote = repo.remote
   local root = M.state_root(repo.url)
@@ -1377,35 +1760,49 @@ local function open_pr(repo, number, opts)
   -- With a cache and the refs it names, draw now and fetch behind. Else
   -- (first open, or refs gone) wait on the one fetch; a first open gives gh
   -- only a short head start to name the branches (_names_first_open).
-  local pr_oid = local_pr_oid(repo, number, names)
+  local pr_oid, base_ref = local_pr_oid(repo, number, names, base_oid_of(cached))
   local fetch = nil
   if not pr_oid then
     progress.set(label .. "fetching…")
     if names then
       -- The cache names them but the refs are gone: fetch exactly those.
-      local err = await(git.fetch, repo.root, remote, M.fetch_refspecs(remote, number, names), { timeout = M.FETCH_TIMEOUT_MS })
+      local err = await(pr_fetch, repo, number, names, base_oid_of(cached))
       if err then
         fail(err)
       end
     else
       names = M._names_first_open(repo, number, refresh)
     end
-    pr_oid = local_pr_oid(repo, number, names)
+    pr_oid, base_ref = local_pr_oid(repo, number, names, base_oid_of(refresh.snapshot or cached))
     if not pr_oid then
-      fail(string.format("No %s/pr/%d and %s/%s after fetching", remote, number, remote, names.base))
+      fail(string.format("Could not find the head of #%d and %s/%s after fetching", number, remote, names.base))
     end
   else
-    fetch = M._fetch_behind_start(repo, number, names)
+    fetch = M._fetch_behind_start(repo, number, names, base_oid_of(cached))
   end
   ---@cast names FathomPrNames
+  ---@cast base_ref string
 
-  local base_ref = remote .. "/" .. names.base
-  local base_shown, base_whole, merged = base_choose(repo, number, base_ref, pr_oid, refresh.snapshot or cached)
+  opts.opening.asking = true
+  local base_shown, base_whole, merged = base_choose(repo, number, base_ref, names.base, pr_oid, refresh.snapshot or cached)
+  if M.opening ~= opts.opening then
+    return false
+  end
+  opts.opening.asking = false
   if merged and not base_shown then
     return false
   end
 
-  local worktree, head = worktree_ensure(repo, number, names)
+  local snapshot_now = refresh.snapshot or cached
+  local names_now = names_of(snapshot_now)
+  if names_now and names_now.head == names.head and names_now.base == names.base then
+    -- GitHub answered meanwhile, and says whose branch it is.
+    names = names_now
+  end
+  local heads = heads_seen(pr_oid, cached, refresh.snapshot)
+  local facts = { names = names, heads = heads, base_ref = base_ref, base_whole = base_whole }
+  local recorded = read_line(state .. "/worktree")
+  local worktree, head = worktree_ensure(repo, number, facts, recorded)
   if vim.fn.isdirectory(worktree) == 0 then
     fail("No checkout for " .. head)
   end
@@ -1413,7 +1810,7 @@ local function open_pr(repo, number, opts)
     fail("A Claude session is still running in " .. worktree .. "; stop it first")
   end
   local edits = edit_count_async(worktree)
-  local resuming = read_line(state .. "/worktree") ~= nil
+  local resuming = same_path(recorded, worktree)
   -- On first open, changes already there would get mixed into yours.
   if not resuming and edits > 0 then
     fail(worktree .. " has uncommitted changes; commit or stash them first")
@@ -1424,7 +1821,7 @@ local function open_pr(repo, number, opts)
   if has_work(counts) then
     notify("Resuming #" .. number .. ": " .. M.describe(counts))
   end
-  local ahead_behind = must({ "git", "-C", worktree, "rev-list", "--left-right", "--count", remote .. "/pr/" .. number .. "...HEAD" })
+  local ahead_behind = must({ "git", "-C", worktree, "rev-list", "--left-right", "--count", pr_branch.head_ref(remote, number) .. "...HEAD" })
   local behind, ahead = ahead_behind:match("(%d+)%s+(%d+)")
   if behind ~= "0" or ahead ~= "0" then
     notify(string.format("%s in %s is %s ahead, %s behind the PR head", head, worktree, ahead, behind), vim.log.levels.WARN)
@@ -1482,11 +1879,14 @@ local function open_pr(repo, number, opts)
     prompt_buf = opts.prompt_buf,
     quit_after = opts.quit_after,
     base = base_ref,
+    base_name = names.base,
     base_shown = base_shown,
     base_pr = base_whole,
     merged_said = merged,
     snapshot = snapshot,
     pr_oid = pr_oid,
+    names = names,
+    heads = heads,
     worktree_commits_own = worktree_commits_own,
     refresh_running = not refresh.done,
   }
@@ -1525,8 +1925,9 @@ end
 ---@param repo FathomPrRepo
 ---@param number integer
 ---@param names FathomPrNames|nil nil fetches the PR head alone
+---@param base_oid string|nil what GitHub names as the base's commit
 ---@return FathomPrFetch
-function M._fetch_behind_start(repo, number, names)
+function M._fetch_behind_start(repo, number, names, base_oid)
   local fetch = { done = false }
   local function land()
     fetch.done = true
@@ -1534,14 +1935,13 @@ function M._fetch_behind_start(repo, number, names)
       fetch.on_done()
     end
   end
-  local refspecs = M.fetch_refspecs(repo.remote, number, names)
-  git.fetch(repo.root, repo.remote, refspecs, { timeout = M.FETCH_TIMEOUT_MS }, function(err)
+  pr_fetch(repo, number, names, base_oid, function(err)
     if err then
       fetch.err = err
       land()
       return
     end
-    git.rev_parse(repo.root, repo.remote .. "/pr/" .. number, function(_, oid)
+    git.rev_parse(repo.root, pr_branch.head_ref(repo.remote, number), function(_, oid)
       fetch.oid = oid
       land()
     end)
@@ -1614,33 +2014,123 @@ function M._refresh_apply(session, refresh)
     session.merged_said = true
     notify(string.format("#%d is already merged into %s", session.number, snapshot.base))
   end
+  session.names = names_of(snapshot) or session.names
   local repo = session.repo
   M._head_fetch_apply(session, snapshot)
   M._head_oid_apply(session, snapshot)
   local base = repo.remote .. "/" .. snapshot.base
-  if snapshot.base == "" or base == session.base then
+  if snapshot.base == "" or base == session.base or snapshot.base == session.base_name then
     return
   end
-  notify(string.format("#%d merges into %s; showing the diff against it", session.number, snapshot.base))
-  session.base = base
-  session.base_shown, session.base_pr = nil, nil
+  if session.base_next and session.base_next.ref == base then
+    return
+  end
+  local base_next = { ref = base, name = snapshot.base, oid = snapshot.base_oid }
+  session.base_next = base_next
   local refspec = string.format("+refs/heads/%s:refs/remotes/%s/%s", snapshot.base, repo.remote, snapshot.base)
   git.fetch(repo.root, repo.remote, { refspec }, { timeout = M.FETCH_TIMEOUT_MS }, function(err)
-    if M.session ~= session then
+    if M.session ~= session or session.base_next ~= base_next then
       return
     end
     if err then
+      -- The next pull tries again.
+      session.base_next = nil
       notify("Could not fetch " .. snapshot.base .. ": " .. err, vim.log.levels.WARN)
       return
     end
-    pr_base.find(session.worktree, base, session.pr_oid, snapshot.base_oid, function(commit)
-      if M.session ~= session then
-        return
-      end
-      session.base_shown, session.base_pr = commit, commit
-      M.reset_view()
-    end)
+    notify(string.format("#%d merges into %s; the diff reopens against it once you are in it and not typing", session.number, snapshot.base))
+    M._reopen_when_idle(session)
   end)
+end
+
+---Compare the review with the base GitHub named (session.base_next): carry its
+---old-side drafts there and show the diff. In a coroutine.
+---@param session FathomPrSession
+local function base_next_apply(session)
+  local base_next = session.base_next
+  local commit = await(pr_base.find, session.worktree, base_next.ref, session.pr_oid, base_next.oid)
+  if M.session ~= session or session.base_next ~= base_next then
+    return
+  end
+  local shown = session.base_shown
+  session.base_next = nil
+  session.base, session.base_name = base_next.ref, base_next.name
+  session.base_shown, session.base_pr = commit, commit
+  local message = M._review_carry_to_head(session.repo.slug, session.number, session.worktree, session.pr_oid, commit, shown)
+  if message then
+    notify(message, vim.log.levels.WARN)
+  end
+end
+
+---Whether `win` is a float of fathom's: a comment being written, the finish
+---screen, the overview, a thread, the key list.
+---@param win integer
+---@return boolean
+local function win_is_fathom_float(win)
+  if vim.api.nvim_win_get_config(win).relative == "" then
+    return false
+  end
+  local buf = vim.api.nvim_win_get_buf(win)
+  return vim.bo[buf].filetype:match("^fathom") ~= nil or vim.api.nvim_buf_get_name(buf):match("^fathom://") ~= nil
+end
+
+---Whether the review's tab has a float of fathom's open, or the cursor is in
+---any float. Closing the tab would close it, with what is written in it.
+---@param session FathomPrSession
+---@return boolean
+local function review_float_open(session)
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(session.tab)) do
+    if win_is_fathom_float(win) then
+      return true
+    end
+  end
+  return vim.api.nvim_win_get_config(0).relative ~= ""
+end
+
+---Whether the review's tab can be replaced without getting in your way: it is
+---current, in Normal mode with nothing pending, and has no float open.
+---@param session FathomPrSession
+---@return boolean
+local function review_idle(session)
+  local mode = vim.api.nvim_get_mode()
+  return vim.api.nvim_get_current_tabpage() == session.tab
+    and mode.mode == "n"
+    and not mode.blocking
+    and vim.fn.getcmdwintype() == ""
+    and vim.fn.reg_recording() == ""
+    and not session.forward_running
+    and not session.view_reopening
+    and not review_float_open(session)
+end
+
+---Reopen the review's diff, which you did not ask for just now, as soon as it
+---does not take the cursor, a comment or a half-typed command from you. Waits
+---as long as that takes, or until the review closes.
+---@param session FathomPrSession
+function M._reopen_when_idle(session)
+  if session.reopen_waiting then
+    return
+  end
+  session.reopen_waiting = true
+  local reopen_keys_ns = vim.api.nvim_create_namespace("")
+  local key_last = vim.uv.now()
+  vim.on_key(function()
+    key_last = vim.uv.now()
+  end, reopen_keys_ns)
+  local function poll()
+    if M.session ~= session then
+      vim.on_key(nil, reopen_keys_ns)
+      return
+    end
+    if vim.uv.now() - key_last < M.REOPEN_IDLE_MS or not review_idle(session) then
+      vim.defer_fn(poll, M.REOPEN_POLL_MS)
+      return
+    end
+    vim.on_key(nil, reopen_keys_ns)
+    session.reopen_waiting = nil
+    M.reset_view()
+  end
+  poll()
 end
 
 ---Read the PR from GitHub again in the background (R in the overview) and
@@ -1707,14 +2197,17 @@ end
 ---A head branch gh named after the open (a late answer on a first open) that
 ---was not fetched: fetch it in the background, and when the worktree's
 ---branch tracks nothing or only the PR ref (created as pr-<n> for want of a
----name, or before the head branch was here), make it track the head branch. A fork's branch
----is not on the remote; the glob refspec then matches nothing and nothing
----changes. Runs once per session.
+---name, or before the head branch was here), make it track the head branch.
+---Not for a fork's branch: one here of the same name is someone else's. Runs
+---once per session.
 ---@param session FathomPrSession
 ---@param snapshot fathom.Cache
 function M._head_fetch_apply(session, snapshot)
   local head = type(snapshot.head) == "string" and snapshot.head or ""
-  if head == "" or head == snapshot.base or session.head_fetch_started then
+  if head == "" or head == snapshot.base or session.head_fetch_started or snapshot.is_cross_repository ~= false then
+    return
+  end
+  if session.head ~= head and session.head ~= pr_branch.name_own(session.number) then
     return
   end
   session.head_fetch_started = true
@@ -1783,15 +2276,20 @@ function M.prefetch(arg, callback)
     end
     local names = names_of(refresh.snapshot) or names_of(cache.cache_read(repo.slug, spec.number))
     local base = names and names.base or base_default(repo)
-    local err = await(git.fetch, repo.root, repo.remote, M.fetch_refspecs(repo.remote, spec.number, names or { head = "", base = base }), { timeout = M.FETCH_TIMEOUT_MS })
+    local base_oid = base_oid_of(refresh.snapshot)
+    local err = await(pr_fetch, repo, spec.number, names or { head = "", base = base }, base_oid)
     if err then
       fail(err)
     end
     names = names or names_guess(repo, spec.number, base)
-    if not local_pr_oid(repo, spec.number, names) then
-      fail(string.format("No %s/pr/%d and %s/%s after fetching", repo.remote, spec.number, repo.remote, names.base))
+    local head_oid, base_ref = local_pr_oid(repo, spec.number, names, base_oid)
+    if not head_oid or not base_ref then
+      fail(string.format("Could not find the head of #%d and %s/%s after fetching", spec.number, repo.remote, names.base))
     end
-    local worktree, branch = worktree_ensure(repo, spec.number, names)
+    local base_whole = await(pr_base.find, repo.root, base_ref, head_oid, base_oid)
+    local facts = { names = names, heads = heads_seen(head_oid, refresh.snapshot), base_ref = base_ref, base_whole = base_whole }
+    local recorded = read_line(M.state_root(repo.url) .. "/pr-" .. spec.number .. "/worktree")
+    local worktree, branch = worktree_ensure(repo, spec.number, facts, recorded)
     progress.stop()
     callback(nil, { worktree = worktree, branch = branch, cache_error = refresh.err })
   end, function(msg)
@@ -1844,6 +2342,21 @@ function M.in_review()
     and vim.api.nvim_win_get_config(0).relative == ""
 end
 
+---Whether an open is under way that another must wait for; says so. One that
+---only asks something gives way.
+---@return boolean
+function M.opening_blocks()
+  if not M.opening then
+    return false
+  end
+  if M.opening.asking then
+    M.opening = nil
+    return false
+  end
+  notify("A review is already opening", vim.log.levels.WARN)
+  return true
+end
+
 ---Open a PR review: `arg` is nil (pick one), `18`, `#18` or `owner/repo#18`.
 ---@param arg? string
 function M.open(arg)
@@ -1865,22 +2378,42 @@ function M.open(arg)
     notify(err, vim.log.levels.ERROR)
     return
   end
-  local opts = { prompt_buf = prompt_buffer(), quit_after = vim.v.vim_did_enter == 0 }
+  if M.opening_blocks() then
+    return
+  end
+  local opening = { asking = false }
+  M.opening = opening
+  local opts = { prompt_buf = prompt_buffer(), quit_after = vim.v.vim_did_enter == 0, opening = opening }
   spawn(function()
     local repo = resolve_repo(spec and spec.slug)
+    opening.asking = spec == nil
     local number = spec and spec.number or pick(repo)
+    if M.opening ~= opening then
+      return
+    end
+    opening.asking = false
     local opened = number and open_pr(repo, number, opts)
+    if M.opening ~= opening then
+      return
+    end
+    M.opening = nil
     if not opened and opts.quit_after then
       vim.cmd("qa")
     end
+  end, function(msg)
+    if M.opening == opening then
+      M.opening = nil
+    end
+    notify(msg, vim.log.levels.ERROR)
   end)
 end
 
 ---Close the review tab and forget the session. Quits Neovim when :Fathom ran
 ---from the command line.
-function M.close_session()
+---@param ended FathomPrSession|nil the session to close; nothing happens when it is not the open one. nil closes the open one
+function M.close_session(ended)
   local session = M.session
-  if not session then
+  if not session or (ended ~= nil and ended ~= session) then
     return
   end
   M.session = nil
@@ -1901,8 +2434,9 @@ end
 
 ---:wq / :q in the review tab (a PR's or a local one): save if asked, then
 ---show the finish screen.
----@param write boolean
-function M.exit(write)
+---@param write boolean save the file in this window, as :wq does
+---@param all boolean|nil save every file, as :wqa does
+function M.exit(write, all)
   if M.session and M.session.view_reopening then
     notify("The review is reopening; finish it once the diff shows", vim.log.levels.WARN)
     return
@@ -1912,8 +2446,10 @@ function M.exit(write)
     notify("Not in a review", vim.log.levels.WARN)
     return
   end
-  if write then
+  if write and all then
     vim.cmd("silent! wall")
+  elseif write and vim.bo.buftype == "" then
+    vim.cmd("silent! update")
   end
   local unsaved = {}
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
@@ -1922,7 +2458,7 @@ function M.exit(write)
     end
   end
   if #unsaved > 0 then
-    notify("Unsaved changes in " .. table.concat(unsaved, ", ") .. " (:wq saves, :qa! drops them)", vim.log.levels.ERROR)
+    notify("Unsaved changes in " .. table.concat(unsaved, ", ") .. " (:wqa saves them, :qa! drops them)", vim.log.levels.ERROR)
     return
   end
   require("fathom.ui.finish").open(session)
@@ -1930,13 +2466,40 @@ end
 
 -- Moving the review forward ------------------------------------------------------
 
+---Files under `dir` with changes that are only in a buffer.
+---@param dir string
+---@return string[] names, as shown to the user
+local function files_unsaved(dir)
+  local root = (vim.uv.fs_realpath(dir) or dir) .. "/"
+  local names = {}
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    local name = vim.bo[buf].modified and vim.bo[buf].buftype == "" and vim.api.nvim_buf_get_name(buf) or ""
+    local parent = name ~= "" and vim.fs.dirname(name) or ""
+    if name ~= "" and ((vim.uv.fs_realpath(parent) or parent) .. "/"):sub(1, #root) == root then
+      table.insert(names, vim.fn.fnamemodify(name, ":~:."))
+    end
+  end
+  return names
+end
+
+---End a :Fathom forward that would leave a buffer's changes on top of a file
+---from another commit.
+---@param worktree string
+local function forward_unsaved_check(worktree)
+  local unsaved = files_unsaved(worktree)
+  if #unsaved > 0 then
+    fail("Unsaved changes in " .. table.concat(unsaved, ", ") .. "; write and commit them, or undo them, before moving the review")
+  end
+end
+
 ---Move the review to the PR's new head (:Fathom forward): carry every draft
 ---from the review's commit to the new head with `git diff pinned new` (and
 ---old-side lines with the diff between the two merge bases with the base,
 ---when the base moved), mark the rest outdated with their old anchors, move
 ---the worktree to the new head, and reopen the diff there. Local only.
----Refused while the worktree has uncommitted changes, is not on the
----review's commit, or a submit is recorded. A head that does not contain the
+---Refused while the worktree has unsaved or uncommitted changes, is not on
+---the review's branch and commit, has an untracked file where the new head
+---has one, or a submit is recorded. A head that does not contain the
 ---review's commit (rewritten) is followed with `git reset --keep`; that
 ---needs `force` only when the worktree has commits of its own
 ---(session.worktree_commits_own), which the reset takes off the branch.
@@ -1954,6 +2517,14 @@ function M.forward(arg)
   if session.forward_running then
     return
   end
+  if session.view_reopening then
+    notify("The review is reopening; move it once the diff shows", vim.log.levels.WARN)
+    return
+  end
+  if review_float_open(session) then
+    notify("Close the window over the diff first, then :Fathom forward", vim.log.levels.WARN)
+    return
+  end
   local force = arg == "force"
   session.forward_running = true
   local function done()
@@ -1962,9 +2533,9 @@ function M.forward(arg)
   spawn(function()
     local repo, worktree, number = session.repo, session.worktree, session.number
     local pinned = session.pr_oid
-    local _, new = await(git.rev_parse, repo.root, repo.remote .. "/pr/" .. number)
+    local _, new = await(git.rev_parse, repo.root, pr_branch.head_ref(repo.remote, number))
     if not new then
-      fail(string.format("No %s/pr/%d to move to", repo.remote, number))
+      fail(string.format("The head of #%d was never fetched; :Fathom pull, then try again", number))
     end
     if new == pinned then
       done()
@@ -1975,6 +2546,27 @@ function M.forward(arg)
     if head_err or worktree_head ~= pinned then
       fail(string.format("%s is not at %s, the commit this review is on; move it back first", worktree, pinned:sub(1, 7)))
     end
+    local _, branch = await(git.git_run, worktree, { "symbolic-ref", "--quiet", "--short", "HEAD" }, nil)
+    branch = vim.trim(branch or "")
+    if branch ~= session.head then
+      fail(string.format(
+        "%s has %s checked out, not %s, the branch this review is on; switch back first",
+        worktree,
+        branch ~= "" and branch or "no branch",
+        session.head
+      ))
+    end
+    -- Moving the review moves this branch, so it has to be the PR's.
+    local facts = { names = session.names, heads = session.heads, base_ref = session.base, base_whole = session.base_pr }
+    if not branch_belongs(repo, number, session.head, pinned, facts) then
+      fail(string.format(
+        "The branch %s is not known to be #%d's, so it is not moved; finish this review and open #%d again to review it on a branch of its own",
+        session.head,
+        number,
+        number
+      ))
+    end
+    forward_unsaved_check(worktree)
     if edit_count_async(worktree) > 0 then
       fail(string.format(
         "%s has uncommitted changes; moving the review would carry them onto %s, a commit they were not made on. Commit or stash them first",
@@ -1992,7 +2584,7 @@ function M.forward(arg)
       fail("A submit to GitHub was interrupted; resume it on the finish screen before moving the review")
     end
     if submission and submission.state == "done" then
-      fail("This review was submitted to GitHub; x on the finish screen archives it")
+      fail("This review was submitted to GitHub; <leader>x on the finish screen archives it")
     end
     local not_ancestor = await(git.git_run, worktree, { "merge-base", "--is-ancestor", pinned, new }, nil)
     -- A rewritten head is safe to follow (reset --keep) when the worktree has
@@ -2041,10 +2633,30 @@ function M.forward(arg)
       fail("Could not move the drafts: " .. tostring(carry_err))
     end
 
+    local blocked_err, blocked = await(git.untracked_in_the_way, worktree, pinned, new)
+    if blocked_err or #blocked > 0 then
+      fail(blocked_err or string.format(
+        "%s of #%d would replace %s in %s, which git does not track; move %s away first",
+        new:sub(1, 7),
+        number,
+        table.concat(vim.list_slice(blocked, 1, 5), ", ") .. (#blocked > 5 and string.format(" and %d more", #blocked - 5) or ""),
+        worktree,
+        #blocked == 1 and "it" or "them"
+      ))
+    end
+    -- Again: you may have typed while git answered.
+    forward_unsaved_check(worktree)
+    if M.session ~= session then
+      done()
+      return
+    end
+    if review_float_open(session) then
+      fail("A window opened over the diff while the review was being moved; close it, then :Fathom forward again")
+    end
     if not_ancestor then
       must({ "git", "-C", worktree, "reset", "--keep", "--quiet", new })
     else
-      must({ "git", "-C", worktree, "merge", "--ff-only", "--quiet", new })
+      must({ "git", "-C", worktree, "merge", "--ff-only", "--no-overwrite-ignore", "--quiet", new })
     end
     if saved then
       review.base = base_new or review.base
@@ -2054,6 +2666,7 @@ function M.forward(arg)
       end
     end
     session.pr_oid = new
+    table.insert(session.heads, 1, new)
     session.base_shown, session.base_pr = base_new, base_whole
     session.pr_oid_remote = nil
     session.pr_moved = nil
@@ -2069,14 +2682,22 @@ function M.forward(arg)
       #result.carried == 1 and "" or "s",
       outdated > 0 and string.format(", %d outdated (fix on the finish screen before GitHub)", outdated) or ""
     ))
-    M.reset_view()
+    vim.cmd("silent! checktime")
+    if M.session ~= session then
+      return
+    end
+    if review_idle(session) then
+      M.reset_view()
+      return
+    end
+    M._reopen_when_idle(session)
   end, function(msg)
     done()
     notify(msg, vim.log.levels.ERROR)
   end)
 end
 
----Put the draft picked with m on the finish screen on the cursor line, or
+---Put the draft picked with <leader>m on the finish screen on the cursor line, or
 ---on `range` (:'<,'>Fathom move). This is how an outdated draft is fixed.
 ---In a PR review or a local one.
 ---@param range { [1]: integer, [2]: integer }|nil first and last line
@@ -2089,7 +2710,7 @@ function M.draft_move(range)
   end
   local pending = session.move_pending
   if not pending then
-    notify("Nothing to move: press m on a draft on the finish screen first", vim.log.levels.WARN)
+    notify("Nothing to move: press <leader>m on a draft on the finish screen first", vim.log.levels.WARN)
     return
   end
   local diff_tab = require("fathom.diff_tab")
@@ -2258,6 +2879,23 @@ function M._review_tab_release(tab)
   pcall(lifecycle.cleanup, tab)
 end
 
+---Close a review tab that lost its review while it opened: its diff would be
+---codediff's alone.
+---@param tab integer|nil
+local function review_tab_discard(tab)
+  if not tab or not vim.api.nvim_tabpage_is_valid(tab) then
+    return
+  end
+  if #vim.api.nvim_list_tabpages() == 1 then
+    vim.cmd("tabnew")
+  end
+  vim.cmd(vim.api.nvim_tabpage_get_number(tab) .. "tabclose")
+  local diff_tab = require("fathom.diff_tab")
+  if diff_tab.current() == tab then
+    diff_tab.session_detach()
+  end
+end
+
 ---:Fathom view reset: put back the two diff panes and the file panel, in a
 ---fresh tab that replaces the review tab. Comments, reviewed marks and edits
 ---are kept; other windows in the review tab (fugitive, help) close with it.
@@ -2270,15 +2908,29 @@ function M.reset_view()
   if resetting then
     return
   end
+  if review_float_open(session) then
+    notify("Close the window over the diff first, then :Fathom view reset", vim.log.levels.WARN)
+    return
+  end
   resetting = true
   session.view_reopening = true
   spawn(function()
     local old_tab = session.tab
-    local ok, tab = pcall(open_review_tab, session.worktree, session.head, session.base_shown or session.base)
+    local ok, tab = pcall(function()
+      if session.base_next then
+        base_next_apply(session)
+      end
+      return open_review_tab(session.worktree, session.head, session.base_shown or session.base)
+    end)
     resetting = false
     session.view_reopening = nil
     if not ok then
       error(tab, 0)
+    end
+    if M.session ~= session or not vim.api.nvim_tabpage_is_valid(old_tab) then
+      -- The review was closed meanwhile.
+      review_tab_discard(tab)
+      return
     end
     if not tab then
       fail("The review of #" .. session.number .. " did not reopen")
@@ -2287,7 +2939,13 @@ function M.reset_view()
     session.windows = nil
     M.review_windows(session)
     -- noautocmd: the review's TabClosed handlers would end the session.
-    vim.cmd("noautocmd " .. vim.api.nvim_tabpage_get_number(old_tab) .. "tabclose")
+    local closed, close_err = pcall(vim.cmd, "noautocmd " .. vim.api.nvim_tabpage_get_number(old_tab) .. "tabclose")
+    if not closed then
+      -- A window in it has changes Vim will not drop ('nohidden', a scratch buffer).
+      vim.api.nvim_set_current_tabpage(tab)
+      notify("The old review tab is still open: " .. tostring(close_err):gsub("^.-(E%d+)", "%1"), vim.log.levels.WARN)
+      return
+    end
     -- codediff missed TabClosed too: let go of the old tab's diff.
     M._review_tab_release(old_tab)
     vim.api.nvim_set_current_tabpage(tab)
