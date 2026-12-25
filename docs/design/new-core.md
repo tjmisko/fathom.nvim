@@ -173,22 +173,40 @@ How it is done (step 4):
   recorded (`create_sent`) and saved just before it goes; without that mark
   no unrecorded pending review is fathom's, so a retry after a failed check
   or a reported foreign review never takes one over.
-- Resuming compares fathom's pending review with the drafts (by path and
-  text; a reply also by its thread) and sends only what is missing. A
-  recorded review that GitHub shows as submitted is marked done.
+- Resuming compares fathom's pending review with the drafts (by path, text
+  and line, then by path and text; a reply by its thread) and sends only what is missing. A
+  recorded review that GitHub shows as submitted is marked done. If it lacks
+  a draft, the decision or the body (it was submitted in the browser), the
+  submit fails naming what it lacks, and the drafts stay, frozen, to copy or
+  archive: a submitted review takes no more comments.
+- A review is created only on proof that there is none. Any error in the
+  check stops the submit, except NOT_FOUND for the recorded review, which
+  means you discarded it. After a create whose answer was lost, your
+  submitted reviews on the commit are read as well as the pending one.
+- An answer is a refusal only with a known definite error type (NOT_FOUND,
+  FORBIDDEN, UNPROCESSABLE, INSUFFICIENT_SCOPES, or an invalid variable).
+  Anything else, a gh that does not answer in 30 seconds included, is an
+  unknown outcome. When GitHub refuses the create over a line, the review is
+  created without threads and they are added one by one, so the refused draft
+  is named.
+- One submit runs per PR in a Neovim; a second is refused and changes nothing.
 - While a submit is recorded as interrupted the drafts stay frozen, but the
   body and decision may change: only the last request sends them, so an
   approve GitHub refused (your own PR) can become a comment.
 - A line outside the diff becomes a FILE thread whose text starts with
   `path:line`; a draft of a type other than note starts with its label,
   e.g. `**[ISSUE]**`.
-- The drafts and the submission record live in the review file, so a
-  resumed submit places the drafts again from there.
+- The submission record holds the placed plan: commit, threads, files,
+  replies and the entries added to the body. A resumed submit sends that plan,
+  with the body and decision of now, whatever was committed or pushed since. A
+  record without a plan (earlier versions) is placed again for the commit it
+  names.
 
 ### PR comments and issues
 
 Post at once. They show in the conversation immediately with "posting", then
-settle; a failure keeps the text, and `c` reopens it.
+settle; a failure keeps the text, and `c` reopens it. When the answer was
+lost, posting the same text again first looks for it among the newest ones.
 
 - A PR comment that posts is also written into the cached snapshot's
   timeline, so it shows after the review is closed and before the next pull.
@@ -469,15 +487,16 @@ migrated; the new core starts clean and leaves the old files alone.
   the diff starts with `path:line`.
 - When GitHub definitely refuses the create (for example, one pending review
   per PR), fathom clears its "create sent" mark, so a retry never adopts a
-  pending review it did not make.
+  pending review it did not make. The mark stays when the pending review in
+  the way may be from an earlier create whose answer was lost.
 - A submit that fails before anything is sent clears the submission record,
   which unlocks the drafts.
 - When gh answers late and names a head branch that was not fetched, fathom
   fetches it in the background, and a worktree branch created as `pr-<n>`
   is set to track it.
 - "unpushed → body" marks show only when GitHub is on; a draft only partly on
-  unpushed lines goes to the body; matching against GitHub covers the first
-  100 threads and comments for now.
+  unpushed lines goes to the body; matching against GitHub reads every page
+  of threads and comments.
 
 ## Open questions
 
