@@ -4,7 +4,7 @@ Review GitHub pull requests and local changes in Neovim, and send comments, chan
 
 - Opens pull requests, the working tree, commits and branches in [codediff.nvim](https://github.com/esmuellert/codediff.nvim)'s side-by-side diff.
 - Works from the prompt editor (Ctrl+G) of Claude Code, Codex and pi, and writes the review into the prompt.
-- Shows GitHub's review threads in the diff. You can reply, comment, approve or request changes.
+- Shows GitHub's review threads in the diff. You can reply, comment, approve, request changes or merge.
 - Allows edits to the code during a review of a pull request or the working tree.
 - Saves your comments as drafts, so you can close a review and continue it later.
 
@@ -49,7 +49,7 @@ Run `:checkhealth fathom` to check the setup.
 2. Comment on a line or a selection with `<leader>va`.
 3. Type `:wq` in the last review window, or press `<leader>vq`, to open the finish screen.
 4. Edit your comments, then choose a decision and where to send the review.
-5. Press `<leader>Enter` to send it.
+5. Press `<leader>Enter` to send it. If you approve a pull request, fathom then asks if you want to merge it.
 
 To start a review from the shell, define a command:
 

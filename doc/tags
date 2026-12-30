@@ -33,6 +33,7 @@ fathom-keymaps	fathom.txt	/*fathom-keymaps*
 fathom-keymaps-popup	fathom.txt	/*fathom-keymaps-popup*
 fathom-keymaps-review	fathom.txt	/*fathom-keymaps-review*
 fathom-local	fathom.txt	/*fathom-local*
+fathom-merge	fathom.txt	/*fathom-merge*
 fathom-notes	fathom.txt	/*fathom-notes*
 fathom-overview	fathom.txt	/*fathom-overview*
 fathom-pr	fathom.txt	/*fathom-pr*

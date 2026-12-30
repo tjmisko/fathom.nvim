@@ -179,7 +179,51 @@ T["sentence"]["should quote an approval only where its text is sent"] = function
   finish.state_decide(state, "approve")
   expect_match(finish.state_sentence(state), '"I approve these changes."', true)
   state.send = { github = true }
-  eq(finish.state_sentence(state), "Approve on GitHub")
+  eq(finish.state_sentence(state), "Approve on GitHub, then ask about merging")
+end
+
+T["approve"] = MiniTest.new_set()
+
+T["approve"]["should turn GitHub on when chosen from an agent's prompt, and off again when unchosen"] = function()
+  local state = state_with({ has_prompt = true })
+  eq(state.send.github, false)
+  finish.state_decide(state, "approve")
+  eq(state.send, { prompt = true, github = true, clipboard = false })
+  finish.state_decide(state, "changes")
+  eq(state.send.github, false)
+end
+
+T["approve"]["should leave GitHub as its key set it"] = function()
+  local state = state_with({ has_prompt = true })
+  finish.state_toggle(state, "github")
+  finish.state_decide(state, "approve")
+  finish.state_decide(state, "comment")
+  eq(state.send.github, true)
+  finish.state_decide(state, "approve")
+  finish.state_toggle(state, "github")
+  eq(state.send.github, false)
+end
+
+T["approve"]["should never turn GitHub on in a local review"] = function()
+  local state = finish.state_new({ review = review_with(0), has_github = false })
+  finish.state_decide(state, "approve")
+  eq(state.send.github, false)
+end
+
+T["approve"]["should send an approval of your own PR as a comment that says so"] = function()
+  local state = finish.state_new({ review = review_with(0), own_pr = true })
+  finish.state_decide(state, "approve")
+  eq(finish.state_sentence(state), 'Comment your approval on GitHub, then ask about merging: "I approve these changes."')
+  local plan = { event = "APPROVE", body = "" }
+  finish.state_plan_own(state, plan)
+  eq(plan, { event = "COMMENT", body = "I approve these changes." })
+  plan = { event = "APPROVE", body = "Nice." }
+  finish.state_plan_own(state, plan)
+  eq(plan, { event = "COMMENT", body = "I approve these changes.\n\nNice." })
+  finish.state_decide(state, "changes")
+  plan = { event = "REQUEST_CHANGES", body = "x" }
+  finish.state_plan_own(state, plan)
+  eq(plan, { event = "REQUEST_CHANGES", body = "x" })
 end
 
 T["sentence"]["should quote nothing when the review has a body or a comment"] = function()
