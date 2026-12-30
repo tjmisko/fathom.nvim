@@ -1,13 +1,13 @@
 # fathom.nvim
 
-Read what an agent changed, fast, and send it precise feedback: into the agent's own prompt, to GitHub as a pull request review, to the clipboard, or as a PR comment or issue. fathom.nvim reviews GitHub pull requests and local changes (the working tree, commits, branches) in [codediff.nvim](https://github.com/esmuellert/codediff.nvim)'s side-by-side diff.
+fathom.nvim is a Neovim plugin for reviewing code, especially code written by an agent. It opens GitHub pull requests and local changes (the working tree, commits, branches) in [codediff.nvim](https://github.com/esmuellert/codediff.nvim)'s side-by-side diff. You comment on the diff, then send the review to the agent's prompt, to GitHub, or to the clipboard. You can also comment on the pull request itself, or open an issue from a review comment.
 
 fathom.nvim was inspired by [review.nvim](https://github.com/georgeguimaraes/review.nvim) by George Guimarães, and is built on codediff.nvim by Yanuo Ma; see [NOTICE](NOTICE). It also takes ideas from [octo.nvim](https://github.com/pwntester/octo.nvim). review.nvim was inspired by [tuicr](https://github.com/agavra/tuicr).
 
-## Where a review starts
+## Starting a review
 
-- **In the agent.** Claude Code, Codex and pi open `$EDITOR` on their prompt when you press Ctrl+G. Run `:Fathom` (a pull request) or `:Fathom open` (the working tree) in that buffer; when you finish, the feedback is written into the prompt and Neovim exits so the agent picks it up.
-- **In the shell.** Give yourself a `review` command:
+- **From an agent.** Press Ctrl+G in Claude Code, Codex or pi to open the prompt in `$EDITOR`. In that buffer, run `:Fathom` to review a pull request, or `:Fathom open` to review the working tree. When you send the review, fathom writes it into the prompt and exits Neovim.
+- **From the shell.** Define a `review` command:
 
   ```bash
   review() { nvim "+Fathom $*"; }   # review, review 18, review owner/repo#18
@@ -15,13 +15,13 @@ fathom.nvim was inspired by [review.nvim](https://github.com/georgeguimaraes/rev
 
   A review started from the command line quits Neovim when it ends.
 
-Seeing the diff never waits on GitHub. A pull request you have opened before draws from its cache at once and refreshes in the background.
+If you have opened a pull request before, fathom shows it from its cache and refreshes it from GitHub in the background.
 
-## Fix it where you see it
+## Editing during a review
 
-You are reading code nobody labored over: mostly an agent's. When a line is wrong, the quickest fix is usually your own, made right there. The right-hand side of the diff is the real file, so change it and `:w`; that is part of the review, not a detour from it. Save comments for what the agent or a colleague should do or understand.
+When you review a pull request or the working tree, the right-hand side of the diff is the file in your checkout. You can edit it and save it with `:w`. If a line is wrong, you can fix it there instead of commenting on it.
 
-So fathom leaves Vim alone. In the diff, `i` still inserts, `d` still deletes and `K` still asks the language server; every review action is a key you can change, under `<leader>v` by default. codediff's own single keys that would cover Vim's (`q`, `t`, `gf` and others) are off in a review. Single-key shortcuts appear only in read-only windows fathom owns, such as the overview; the finish screen is text you edit, so its actions are behind `<leader>` too.
+fathom does not override Vim's keys in the diff. Most review actions are under `<leader>v` by default, and you can change any of them. During a review, fathom also turns off the codediff keys that replace Vim commands, such as `q`, `t` and `gf`. Read-only windows, such as the overview, use single-key shortcuts. The finish screen is editable, so its actions are under `<leader>`.
 
 ## Install
 
