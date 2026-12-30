@@ -319,7 +319,7 @@ make test-live   # opt-in, tests/live/: against GitHub
 make bench       # times :Fathom until the diff is on screen; reports, never fails
 ```
 
-`make test-live` needs `gh auth` and works only in the private sandbox repository `tjmisko/fathom-ops`, where it opens pull requests and reviews, then closes them and deletes their branches. It covers what stubs cannot: one pending review per pull request, lines outside the diff, aliased mutations failing halfway.
+`make test-live` needs `gh auth` and works only in the private sandbox repository `tjmisko/fathom-sandbox`, where it opens pull requests and reviews, then closes them and deletes their branches. It covers what stubs cannot: one pending review per pull request, lines outside the diff, aliased mutations failing halfway.
 
 Some end-to-end tests compare the screen with references in `tests/e2e/screenshots/`. After a deliberate UI change, delete the affected reference and run the tests again to write a new one.
 

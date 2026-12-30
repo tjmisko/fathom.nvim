@@ -1,5 +1,5 @@
 -- Live tests of the GitHub submit against the private sandbox repository
--- tjmisko/fathom-ops (make test-live; never part of make test or test-e2e).
+-- tjmisko/fathom-sandbox (make test-live; never part of make test or test-e2e).
 -- They need `gh auth` for an account that can push there. Each case pushes
 -- its own base and head branches, opens a PR between them, and closes the PR
 -- and deletes both branches when done. Nothing else on GitHub is touched.
@@ -17,7 +17,7 @@ local core_storage = require("fathom.core.storage")
 local signs = require("fathom.ui.signs")
 local thread_view = require("fathom.ui.thread")
 
-local REPO = "tjmisko/fathom-ops"
+local REPO = "tjmisko/fathom-sandbox"
 local TIMEOUT_MS = 60000
 
 -- live.txt on the base branch: 40 lines. The head changes lines 5-7, so the
@@ -103,7 +103,7 @@ local function pr_open(name, renamed_to)
     end)
   end)
   local data = graphql("query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ pullRequest(number:$number){ id headRefOid } } }", {
-    owner = "tjmisko", name = "fathom-ops", number = number,
+    owner = "tjmisko", name = "fathom-sandbox", number = number,
   })
   local pr = data.repository.pullRequest
   eq(pr.headRefOid, run({ "git", "rev-parse", "HEAD" }, checkout))
@@ -133,7 +133,7 @@ query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$
   reviewThreads(first:50){ nodes{ id path line startLine diffSide subjectType
     comments(first:20){ nodes{ body pullRequestReview{ id } } } } }
 } } }
-]], { owner = "tjmisko", name = "fathom-ops", number = number })
+]], { owner = "tjmisko", name = "fathom-sandbox", number = number })
   local pr = data.repository.pullRequest
   return { reviews = pr.reviews.nodes, threads = pr.reviewThreads.nodes }
 end

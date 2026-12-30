@@ -41,7 +41,7 @@ T["paths"]["should use stdpath data and cache when no roots are set"] = function
 end
 
 T["paths"]["should put a pr review under the repo dir when given owner/name"] = function()
-  eq(storage.review_pr_path("tjmisko/fathom-ops", 18), root .. "/data/tjmisko%2Ffathom-ops/pr-18.json")
+  eq(storage.review_pr_path("tjmisko/fathom-sandbox", 18), root .. "/data/tjmisko%2Ffathom-sandbox/pr-18.json")
 end
 
 T["paths"]["should put a local review under the repo dir with the branch encoded"] = function()

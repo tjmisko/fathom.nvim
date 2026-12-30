@@ -623,8 +623,8 @@ The tests run on mini.test; the first `make` clones the dependencies into
     make bench       time :Fathom until the diff shows; never fails
 <
 `make test-live` needs `gh auth`. It works only in the private sandbox
-repository tjmisko/fathom-ops, where it opens pull requests and reviews, then
-closes them and deletes their branches.
+repository tjmisko/fathom-sandbox, where it opens pull requests and reviews,
+then closes them and deletes their branches.
 
 ==============================================================================
  vim:tw=78:ts=8:ft=help:norl:

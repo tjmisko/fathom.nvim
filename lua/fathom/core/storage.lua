@@ -55,7 +55,7 @@ local function segment_encode(name)
   return encoded:sub(1, SEGMENT_BYTES_MAX - #hash - 1) .. "~" .. hash
 end
 
----Filesystem-safe form of "owner/name", e.g. "tjmisko%2Ffathom-ops".
+---Filesystem-safe form of "owner/name", e.g. "tjmisko%2Ffathom-sandbox".
 ---@param repo string
 ---@return string|nil slug
 ---@return string|nil err

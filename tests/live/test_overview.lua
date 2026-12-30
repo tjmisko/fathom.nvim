@@ -1,5 +1,5 @@
 -- Live tests of PR comments, issues and the overview's pull fields against
--- the private sandbox repository tjmisko/fathom-ops (make test-live). Each
+-- the private sandbox repository tjmisko/fathom-sandbox (make test-live). Each
 -- case creates what it needs with a unique name and closes or deletes it
 -- when done. Nothing else on GitHub is touched.
 local H = dofile("tests/helpers.lua")
@@ -8,7 +8,7 @@ local eq, expect_match = H.eq, H.expect_match
 local github = require("fathom.github")
 local finish = require("fathom.ui.finish")
 
-local REPO = "tjmisko/fathom-ops"
+local REPO = "tjmisko/fathom-sandbox"
 local TIMEOUT_MS = 60000
 
 local checkout -- the clone, shared by every case
@@ -128,7 +128,7 @@ T["should read the overview's fields and post a PR comment that the next pull sh
   eq(type(snapshot.id), "string")
   eq(type(snapshot.repo_id), "string")
   eq(type(snapshot.viewer), "string")
-  expect_match(snapshot.url, "/tjmisko/fathom%-ops/pull/" .. number .. "$")
+  expect_match(snapshot.url, "/tjmisko/fathom%-sandbox/pull/" .. number .. "$")
   expect_match(snapshot.created_at, "^%d%d%d%d%-%d%d%-%d%dT")
   eq({ snapshot.additions >= 1, snapshot.changed_files }, { true, 1 })
   eq(type(snapshot.checks), "table")
@@ -147,7 +147,7 @@ T["should read the overview's fields and post a PR comment that the next pull sh
   expect_match(comment.url, "#issuecomment%-")
 
   local data = graphql("query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ pullRequest(number:$number){ comments(first:10){ nodes{ id body } } } } }", {
-    owner = "tjmisko", name = "fathom-ops", number = number,
+    owner = "tjmisko", name = "fathom-sandbox", number = number,
   })
   local nodes = data.repository.pullRequest.comments.nodes
   eq(#nodes, 1)
@@ -182,16 +182,16 @@ T["should create an issue from a draft with a permalink, looking up the reposito
   end)
   eq(err, nil)
   opened.issue = issue.number
-  expect_match(issue.url, "/tjmisko/fathom%-ops/issues/" .. issue.number .. "$")
+  expect_match(issue.url, "/tjmisko/fathom%-sandbox/issues/" .. issue.number .. "$")
 
   local data = graphql("query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issue(number:$number){ title body state } } }", {
-    owner = "tjmisko", name = "fathom-ops", number = issue.number,
+    owner = "tjmisko", name = "fathom-sandbox", number = issue.number,
   })
   local read = data.repository.issue
   eq(read.title, title)
   eq(read.state, "OPEN")
-  expect_match(read.body, "https://github.com/tjmisko/fathom-ops/blob/" .. head .. "/README.md#L1", true)
-  expect_match(read.body, "From the review of [#1](https://github.com/tjmisko/fathom-ops/pull/1)", true)
+  expect_match(read.body, "https://github.com/tjmisko/fathom-sandbox/blob/" .. head .. "/README.md#L1", true)
+  expect_match(read.body, "From the review of [#1](https://github.com/tjmisko/fathom-sandbox/pull/1)", true)
 end
 
 return T
