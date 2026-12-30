@@ -52,7 +52,8 @@ A comment is a draft until you send the review. These rules always apply:
 - If a pull request is in the cache, opening it does not wait for GitHub.
 - Pulling from GitHub never changes your drafts.
 - fathom creates reviews, comments and issues on GitHub. It never edits or
-  deletes anything there.
+  deletes anything there. It merges a pull request only when you tell it to
+  (|fathom-merge|).
 - A review stays on the commit you opened it on until you move it. Each draft
   records its commit, path, side and lines.
 - fathom submits a review at most once (|fathom-submit|).
@@ -221,6 +222,8 @@ heading, with the code it is about. fathom saves your edits as you make them.
                   screen closes and the drafts go to the archive. If one
                   fails, the ones that succeeded switch off, and
                   `<leader><CR>` tries the rest again
+    `<leader>d`     Show the pull request's description and conversation
+                  (|fathom-pr-overview|); `q` comes back
     `<leader>o`     Jump to the comment under the cursor in the diff
     `<leader>m`     Pick that comment to place with |:Fathom-move|
     `<leader>b`     Move it into the review body
@@ -231,15 +234,41 @@ heading, with the code it is about. fathom saves your edits as you make them.
                   submit is unfinished
     `<leader>?`     List these keys
 
-GitHub accepts an approval with no text. A comment or a request for changes
-needs a body or at least one comment. GitHub refuses an approval of your own
-pull request.
+You can send a review without writing anything. fathom then sends a sentence
+for your decision, such as "I am requesting changes.", and the header shows it
+before you send. GitHub gets an approval without text.
 
 The default destination depends on where you started the review:
 
-- From an agent's Ctrl+G: the agent prompt.
+- From an agent's Ctrl+G: the agent prompt. If you choose to approve, also
+  GitHub.
 - A pull request from anywhere else: GitHub.
 - A local review from anywhere else: the clipboard.
+
+APPROVE AND MERGE                                               *fathom-merge*
+
+When you approve a pull request on GitHub, fathom then asks if you want to
+merge it:
+
+    Key       Does ~
+    `m`         Create a merge commit
+    `s`         Squash and merge
+    `r`         Rebase and merge
+    `R`         Ask GitHub again, when the pull request cannot be merged
+    `q` <Esc>     Do not merge
+
+The list has only the methods that the repository allows. The review ends when
+you answer. If the review is in an agent's prompt, fathom also tells the agent
+about the merge.
+
+fathom merges only the commit you reviewed. It does not merge if the pull
+request has newer commits or conflicts, or if the rules of the base branch do
+not allow it. If the pull request is a draft, fathom marks it ready first. It
+warns you if a check failed, or if your checkout has work that is not in the
+pull request. It does not delete the branch.
+
+GitHub refuses an approval of your own pull request. fathom sends a comment
+that says you approve, and then asks about merging.
 
 INTO THE AGENT'S PROMPT                                         *fathom-agent*
 
@@ -581,6 +610,9 @@ text: >markdown
 <
 `~` marks the old (left) side, and `start-end` is a range. A comment without a
 line is about the whole file. Outdated drafts are marked "(outdated)".
+
+When you send from the finish screen, an approval or a request for changes
+adds a first line that says so, for example "I approve these changes."
 
 ==============================================================================
 11. FILES                                                     *fathom-storage*

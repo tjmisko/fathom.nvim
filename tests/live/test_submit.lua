@@ -6,7 +6,7 @@
 --
 -- GitHub does not let you approve or request changes on your own PR, so the
 -- reviews here are comments; one case checks that approving surfaces
--- GitHub's error cleanly.
+-- GitHub's error cleanly. The merge goes into a case's own base branch.
 local H = dofile("tests/helpers.lua")
 local eq, expect_match, expect_no_match = H.eq, H.expect_match, H.expect_no_match
 
@@ -381,6 +381,55 @@ T["should surface GitHub's error on approving your own PR, then comment without 
   eq(#state.reviews, 1)
   eq(state.reviews[1].state, "COMMENTED")
   eq(#state.threads, 1)
+end
+
+T["should send an approval of your own draft PR as a comment, then mark it ready and merge it"] = function()
+  local pr = pr_open("merge")
+  run({ "gh", "pr", "ready", tostring(pr.number), "-R", REPO, "--undo" })
+  local finish, merge = require("fathom.ui.finish"), require("fathom.ui.merge")
+  local review = review_new(pr)
+  local state = finish.state_new({ review = review, own_pr = true })
+  finish.state_decide(state, "approve")
+  local plan = assert(finish.state_submit_plan(state, pr.diff))
+  finish.state_plan_own(state, plan)
+  eq((submit(pr, plan)), nil)
+  local reviews = pr_read(pr.number).reviews
+  eq({ #reviews, reviews[1].state, reviews[1].body }, { 1, "COMMENTED", "I approve these changes." })
+
+  local request = { slug = REPO, number = pr.number }
+  local status
+  for _ = 1, 10 do
+    local err
+    err, status = await(function(cb)
+      github.merge_status(request, nil, cb)
+    end)
+    eq(err, nil)
+    if status.mergeable ~= "UNKNOWN" then
+      break
+    end
+    vim.uv.sleep(1000)
+  end
+  eq({ status.state, status.is_draft, status.head_oid, status.base }, { "OPEN", true, pr.head_oid, pr.base })
+  eq(merge.blocker(status, pr.head_oid), nil)
+
+  local function merge_at(commit)
+    return await(function(cb)
+      github.merge({
+        slug = REPO, number = pr.number, commit = commit, method = "MERGE", status = status,
+        blocker = function(now)
+          return merge.blocker(now, pr.head_oid)
+        end,
+      }, nil, cb)
+    end)
+  end
+  -- Another commit than the head is refused by GitHub itself.
+  local refused = merge_at(run({ "git", "rev-parse", "HEAD~1" }, checkout))
+  assert(refused, "GitHub merged a commit that is not the head")
+  eq((merge_at(pr.head_oid)), nil)
+  local _, after = await(function(cb)
+    github.merge_status(request, nil, cb)
+  end)
+  eq(after.state, "MERGED")
 end
 
 T["should put comments on the old side of a renamed file on the file the pull request lists"] = function()

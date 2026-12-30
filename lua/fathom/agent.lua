@@ -219,6 +219,22 @@ function M.agent_export(review, header)
   return table.concat(out, "\n")
 end
 
+---The export of a finished review, for the agent's prompt and the clipboard.
+---The decision comes first when it is to approve or to request changes. A
+---comment is said only when the review has nothing else, so it is never empty.
+---@param review fathom.Review
+---@param header string|nil as in agent_export
+---@return string
+function M.review_export(review, header)
+  local export = M.agent_export(review, header)
+  if export ~= "" and review.decision == "comment" then
+    return export
+  end
+  local texts = require("fathom.core.review").DECISION_TEXT
+  local decision = texts[review.decision] or texts.comment
+  return export == "" and decision or (decision .. "\n\n" .. export)
+end
+
 ---@class fathom.PromptTarget
 ---@field buf integer|nil the prompt buffer, used when it is still valid
 ---@field path string|nil the prompt file, used when the buffer is gone

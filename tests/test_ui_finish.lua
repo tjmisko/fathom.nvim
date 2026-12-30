@@ -153,29 +153,82 @@ T["blocker"]["should ask where it goes when no destination is on"] = function()
   eq(finish.state_blocker(state), "Destination(s): <leader>g or <leader>y")
 end
 
-T["blocker"]["should need a body or a comment to comment or request changes on GitHub"] = function()
+T["blocker"]["should let every decision through to every destination when nothing is written"] = function()
+  for _, decision in ipairs({ "comment", "changes", "approve" }) do
+    for _, destination in ipairs({ "prompt", "github", "clipboard" }) do
+      local state = state_with({ has_prompt = true, drafts = 0, body = "  \n\t" })
+      finish.state_decide(state, decision)
+      state.send = { [destination] = true }
+      eq(finish.state_blocker(state), nil)
+      assert(finish.state_send_begin(state))
+    end
+  end
+end
+
+T["sentence"] = MiniTest.new_set()
+
+T["sentence"]["should quote what stands in for an empty review"] = function()
   local state = state_with({ drafts = 0 })
-  eq(finish.state_blocker(state), "Commenting needs a review body or a comment")
+  eq(finish.state_sentence(state), 'Comment on GitHub: "I have reviewed these changes and have no comments."')
   finish.state_decide(state, "changes")
-  eq(finish.state_blocker(state), "Requesting changes needs a review body or a comment")
+  eq(finish.state_sentence(state), 'Request changes on GitHub: "I am requesting changes."')
 end
 
-T["blocker"]["should let an empty approve through to GitHub"] = function()
-  local state = state_with({ drafts = 0 })
-  finish.state_decide(state, "approve")
-  eq(finish.state_blocker(state), nil)
-end
-
-T["blocker"]["should treat a whitespace-only body as empty"] = function()
-  local state = state_with({ drafts = 0, body = "  \n\t" })
-  eq(finish.state_blocker(state), "Commenting needs a review body or a comment")
-end
-
-T["blocker"]["should not send nothing to the agent or the clipboard"] = function()
+T["sentence"]["should quote an approval only where its text is sent"] = function()
   local state = state_with({ has_prompt = true, drafts = 0 })
-  expect_match(finish.state_blocker(state), "Nothing to send")
-  state.send.prompt, state.send.clipboard = false, true
-  expect_match(finish.state_blocker(state), "Nothing to send")
+  finish.state_decide(state, "approve")
+  expect_match(finish.state_sentence(state), '"I approve these changes."', true)
+  state.send = { github = true }
+  eq(finish.state_sentence(state), "Approve on GitHub, then ask about merging")
+end
+
+T["approve"] = MiniTest.new_set()
+
+T["approve"]["should turn GitHub on when chosen from an agent's prompt, and off again when unchosen"] = function()
+  local state = state_with({ has_prompt = true })
+  eq(state.send.github, false)
+  finish.state_decide(state, "approve")
+  eq(state.send, { prompt = true, github = true, clipboard = false })
+  finish.state_decide(state, "changes")
+  eq(state.send.github, false)
+end
+
+T["approve"]["should leave GitHub as its key set it"] = function()
+  local state = state_with({ has_prompt = true })
+  finish.state_toggle(state, "github")
+  finish.state_decide(state, "approve")
+  finish.state_decide(state, "comment")
+  eq(state.send.github, true)
+  finish.state_decide(state, "approve")
+  finish.state_toggle(state, "github")
+  eq(state.send.github, false)
+end
+
+T["approve"]["should never turn GitHub on in a local review"] = function()
+  local state = finish.state_new({ review = review_with(0), has_github = false })
+  finish.state_decide(state, "approve")
+  eq(state.send.github, false)
+end
+
+T["approve"]["should send an approval of your own PR as a comment that says so"] = function()
+  local state = finish.state_new({ review = review_with(0), own_pr = true })
+  finish.state_decide(state, "approve")
+  eq(finish.state_sentence(state), 'Comment your approval on GitHub, then ask about merging: "I approve these changes."')
+  local plan = { event = "APPROVE", body = "" }
+  finish.state_plan_own(state, plan)
+  eq(plan, { event = "COMMENT", body = "I approve these changes." })
+  plan = { event = "APPROVE", body = "Nice." }
+  finish.state_plan_own(state, plan)
+  eq(plan, { event = "COMMENT", body = "I approve these changes.\n\nNice." })
+  finish.state_decide(state, "changes")
+  plan = { event = "REQUEST_CHANGES", body = "x" }
+  finish.state_plan_own(state, plan)
+  eq(plan, { event = "REQUEST_CHANGES", body = "x" })
+end
+
+T["sentence"]["should quote nothing when the review has a body or a comment"] = function()
+  eq(finish.state_sentence(state_with({ drafts = 1 })), "Comment on GitHub")
+  eq(finish.state_sentence(state_with({ drafts = 0, body = "Fine." })), "Comment on GitHub")
 end
 
 T["blocker"]["should let a body alone through when there are no drafts"] = function()
@@ -188,9 +241,10 @@ T["send"] = MiniTest.new_set()
 
 T["send"]["should refuse to begin while blocked or already sending"] = function()
   local state = state_with({ drafts = 0 })
+  state.send = {}
   local entries, err = finish.state_send_begin(state)
   eq(entries, nil)
-  expect_match(err, "needs a review body")
+  expect_match(err, "Destination(s)", true)
   eq(state.sending, nil)
   state = state_with({ drafts = 1 })
   assert(finish.state_send_begin(state))
@@ -526,8 +580,8 @@ T["local"]["should refuse to make an issue without a pull request"] = function()
   eq({ finish.state_issue_begin(state, "d1") }, { nil, "issues are made from a pull request review" })
 end
 
-T["local"]["should not send an empty review to the clipboard"] = function()
-  eq(finish.state_blocker(local_state()), "Nothing to send yet: write a review body or add comments")
+T["local"]["should send an empty review to the clipboard"] = function()
+  eq(finish.state_blocker(local_state()), nil)
 end
 
 T["local"]["should head the screen with what is reviewed and leave GitHub out of the destinations"] = function()

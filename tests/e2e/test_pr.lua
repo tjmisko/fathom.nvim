@@ -23,6 +23,14 @@ case "$1 $2" in
   "api graphql")
     echo "$*" >> "$dir/graphql.log"
     case "$*" in
+      *mergeStateStatus*)
+        [ -f "$dir/merged" ] && { echo "gh: read after the merge" >&2; exit 1; }
+        cat "$dir/merge.json" ;;
+      *mergePullRequest*)
+        echo "$*" >> "$dir/merge.log"
+        [ -f "$dir/merge.fail" ] && { echo '{"data":null,"errors":[{"type":"UNPROCESSABLE","message":"merge refused"}]}'; exit 1; }
+        touch "$dir/merged"
+        echo '{"data":{"mergePullRequest":{"pullRequest":{"id":"PR_7","state":"MERGED"}}}}' ;;
       *submitPullRequestReview*)
         echo "$*" >> "$dir/submit.log"
         if [ -f "$dir/submit.fail" ]; then
@@ -1207,28 +1215,93 @@ T["finish"]["should submit to GitHub on enter with the comments and the chosen d
   eq(saved.submission.review_id, "PRR_7")
 end
 
-T["finish"]["should approve with an empty body when there are no comments"] = function()
+-- What GitHub says of merging #7, whose head is the reviewed commit.
+local function write_merge_status(fields)
+  local pr = vim.tbl_extend("force", {
+    id = "PR_7", state = "OPEN", isDraft = false, mergeable = "MERGEABLE", mergeStateStatus = "CLEAN",
+    headRefOid = vim.trim(E.git(agent, "rev-parse", "HEAD")), baseRefName = "main",
+  }, fields or {})
+  vim.fn.writefile({ vim.json.encode({ data = { repository = {
+    mergeCommitAllowed = true, squashMergeAllowed = true, rebaseMergeAllowed = true, viewerPermission = "ADMIN", pullRequest = pr,
+  } } }) }, T_DIR .. "/merge.json")
+end
+
+local ON_MERGE = [[vim.bo.filetype == "fathom_merge"]]
+local BUFFER_TEXT = [[table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")]]
+
+-- Approve #7 and wait until the merge screen shows `text`.
+local function approve_until(text)
   start()
+  write_merge_status()
   open_review()
   finish_screen()
   child.type_keys("\\a", "\\<CR>")
-  E.wait_for(NO_SESSION, "the review to end")
-  expect_match(log_read("submit.log"), "event:APPROVE", true)
-  expect_match(log_read("submit.log"), "-f body= ", true)
+  E.wait_for(ON_MERGE, "the merge screen")
+  E.wait_for(BUFFER_TEXT .. ":find(" .. vim.inspect(text) .. ", 1, true) ~= nil", "the merge screen to show " .. text)
 end
 
-T["finish"]["should not request changes or comment without a body or comments"] = function()
+T["finish"]["should approve with an empty body, and merge on a key"] = function()
+  approve_until("m  Create a merge commit")
+  expect_match(log_read("submit.log"), "event:APPROVE", true)
+  expect_match(log_read("submit.log"), "-f body= ", true)
+  eq(log_read("merge.log"), "")
+  child.type_keys("m")
+  E.wait_for(NO_SESSION, "the review to end")
+  eq(log_count("merge.log"), 1)
+  expect_match(log_read("merge.log"), "mergeMethod:MERGE", true)
+  expect_match(log_read("merge.log"), "commit=" .. vim.trim(E.git(agent, "rev-parse", "HEAD")), true)
+  expect_match(notes(), "Approved on GitHub (#7). Merged into main", true)
+end
+
+T["finish"]["should end the review without merging on q"] = function()
+  approve_until("q  Do not merge")
+  child.type_keys("q")
+  E.wait_for(NO_SESSION, "the review to end")
+  eq(log_read("merge.log"), "")
+  expect_no_match(notes(), "Merged into", true)
+end
+
+T["finish"]["should stay on the merge screen with the reason when GitHub refuses"] = function()
+  vim.fn.writefile({}, T_DIR .. "/merge.fail")
+  approve_until("m  Create a merge commit")
+  child.type_keys("m")
+  E.wait_for(BUFFER_TEXT .. [[:find("merge refused", 1, true) ~= nil]], "the reason")
+  child.type_keys("q")
+  E.wait_for(NO_SESSION, "the review to end")
+end
+
+T["finish"]["should request changes with a sentence of its own when nothing is written"] = function()
   start()
   open_review()
   finish_screen()
-  child.type_keys("\\r", "\\<CR>")
-  expect_match(finish_text(), "Requesting changes needs a review body or a comment")
-  child.type_keys("\\c", "\\<CR>")
-  expect_match(finish_text(), "Commenting needs a review body or a comment")
-  vim.uv.sleep(200)
-  eq(child.lua_get(ON_FINISH), true)
-  eq(log_read("check.log"), "")
-  eq(log_read("submit.log"), "")
+  child.type_keys("\\r")
+  expect_match(finish_text(), 'Request changes on GitHub: "I am requesting changes."', true)
+  child.type_keys("\\<CR>")
+  E.wait_for(NO_SESSION, "the review to end")
+  expect_match(log_read("submit.log"), "event:REQUEST_CHANGES", true)
+  expect_match(log_read("submit.log"), "body=I am requesting changes.", true)
+end
+
+T["finish"]["should comment with a sentence of its own when nothing is written"] = function()
+  start()
+  open_review()
+  finish_screen()
+  child.type_keys("\\<CR>")
+  E.wait_for(NO_SESSION, "the review to end")
+  expect_match(log_read("submit.log"), "event:COMMENT", true)
+  expect_match(log_read("submit.log"), "body=I have reviewed these changes and have no comments.", true)
+end
+
+T["finish"]["should show the PR's text on <leader>d and come back to the review on q"] = function()
+  start()
+  open_review()
+  finish_screen()
+  child.type_keys("\\d")
+  eq(child.bo.filetype, "fathom_overview")
+  child.type_keys("q")
+  E.wait_for(ON_FINISH, "the finish screen")
+  child.type_keys("i", "a summary", "<Esc>")
+  expect_match(finish_text(), "a summary", true)
 end
 
 T["finish"]["should keep the screen and the comments when gh fails"] = function()
@@ -1344,6 +1417,28 @@ T["finish"]["should send to the agent prompt on enter and quit when opened from 
   eq(child.lua_get("_G.quit_called"), true)
   eq(child.api.nvim_buf_get_name(0), prompt)
   eq(log_read("check.log"), "")
+end
+
+T["finish"]["should approve on GitHub from an agent's prompt, merge, and tell the agent both"] = function()
+  start()
+  write_merge_status()
+  vim.fn.mkdir(T_DIR .. "/pi-editor-1", "p")
+  local prompt = T_DIR .. "/pi-editor-1/prompt.md"
+  vim.fn.writefile({ "draft" }, prompt)
+  child.cmd("edit " .. prompt)
+  quit_stub()
+  open_review()
+  finish_screen()
+  child.type_keys("\\a")
+  expect_match(finish_text(), "● GitHub (<leader>g)", true)
+  child.type_keys("\\<CR>")
+  E.wait_for(BUFFER_TEXT .. [[:find("s  Squash and merge", 1, true) ~= nil]], "the merge screen")
+  eq(child.lua_get("_G.quit_called"), false)
+  child.type_keys("s")
+  E.wait_for(NO_SESSION, "the review to end")
+  expect_match(log_read("merge.log"), "mergeMethod:SQUASH", true)
+  eq(vim.fn.readfile(prompt), { "draft", "", "I approve these changes.", "", "I merged #7 into main." })
+  eq(child.lua_get("_G.quit_called"), true)
 end
 
 T["finish"]["should offer the agent prompt when Claude Code's variables are set and the buffer is a temp markdown file"] = function()

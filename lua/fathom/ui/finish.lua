@@ -42,13 +42,12 @@ end
 ---@field pill string
 ---@field verb string
 ---@field done string
----@field needs string what the blocker says it needs
 
 ---@type fathom.FinishDecision[]
 M.DECISIONS = {
-  { id = "comment", key = "c", label = "Comment", pill = "FathomPillComment", verb = "comment on GitHub", done = "commented on GitHub", needs = "Commenting" },
-  { id = "changes", key = "r", label = "Request Changes", pill = "FathomPillChanges", verb = "request changes on GitHub", done = "requested changes on GitHub", needs = "Requesting changes" },
-  { id = "approve", key = "a", label = "Approve", pill = "FathomPillApprove", verb = "approve on GitHub", done = "approved on GitHub", needs = "Approving" },
+  { id = "comment", key = "c", label = "Comment", pill = "FathomPillComment", verb = "comment on GitHub", done = "commented on GitHub" },
+  { id = "changes", key = "r", label = "Request Changes", pill = "FathomPillChanges", verb = "request changes on GitHub", done = "requested changes on GitHub" },
+  { id = "approve", key = "a", label = "Approve", pill = "FathomPillApprove", verb = "approve on GitHub", done = "approved on GitHub" },
 }
 
 ---@class fathom.FinishDestination
@@ -82,6 +81,9 @@ M.DESTINATIONS = {
 ---@field sending fathom.FinishSending[]|nil while sending, and after a success
 ---@field failed { verbs: string[], errors: string[] }|nil after a failed send
 ---@field prompt_written boolean the export is in the prompt; quit after the round
+---@field github_auto boolean|nil GitHub is on because the decision is to approve, not by its key
+---@field github_done boolean|nil the review is on GitHub: an approval goes on to the merge question
+---@field own_pr boolean|nil the PR is yours; GitHub takes no approval of it, so it gets a comment that says so
 ---@field unpushed fathom.FinishUnpushed|nil the review's commit has commits the PR head on GitHub does not
 ---@field refused table<string, string>|nil drafts GitHub refused on the last try, by id, with its reason
 ---@field issues table<string, fathom.FinishIssueStatus> drafts being made into an issue, or that failed to, by id
@@ -112,9 +114,24 @@ local function decision_of(id)
   return M.DECISIONS[1]
 end
 
+---An approval goes to GitHub: choosing it turns GitHub on where it was off,
+---and choosing something else turns it off again, unless its key was used.
+---@param state fathom.FinishState
+local function state_github_follow(state)
+  local submission = state.review.submission
+  local submitted = type(submission) == "table" and submission.state == "done"
+  if state.review.decision == "approve" then
+    if state.has_github and not state.send.github and not submitted then
+      state.send.github, state.github_auto = true, true
+    end
+  elseif state.github_auto then
+    state.send.github, state.github_auto = false, nil
+  end
+end
+
 ---A PR review sends to GitHub by default, unless opened from an agent's
 ---prompt; a local review, which has no GitHub, copies to the clipboard then.
----@param opts { review: fathom.Review, has_prompt: boolean|nil, has_github: boolean|nil, agent: string|nil, threads: table[]|nil }
+---@param opts { review: fathom.Review, has_prompt: boolean|nil, has_github: boolean|nil, agent: string|nil, threads: table[]|nil, own_pr: boolean|nil }
 ---@return fathom.FinishState
 function M.state_new(opts)
   local has_prompt = opts.has_prompt == true
@@ -125,7 +142,7 @@ function M.state_new(opts)
       threads[thread.id] = thread
     end
   end
-  return {
+  local state = {
     review = opts.review,
     has_prompt = has_prompt,
     has_github = has_github,
@@ -141,7 +158,10 @@ function M.state_new(opts)
     issues = {},
     issued = {},
     threads = threads,
+    own_pr = opts.own_pr == true,
   }
+  state_github_follow(state)
+  return state
 end
 
 ---What a reply answers: the thread's first author and where it is, from the
@@ -197,6 +217,14 @@ function M.state_destinations(state)
   return out
 end
 
+---Is this an approval of your own PR? GitHub refuses those, so it is sent as
+---a comment.
+---@param state fathom.FinishState
+---@return boolean
+function M.state_approves_own(state)
+  return state.own_pr == true and state.review.decision == "approve"
+end
+
 ---What a destination does, or did when `done`.
 ---@param state fathom.FinishState
 ---@param id "prompt"|"github"|"clipboard"
@@ -206,6 +234,9 @@ function M.state_verb(state, id, done)
   if id == "github" then
     local decision = decision_of(state.review.decision)
     local verb = done and decision.done or decision.verb
+    if M.state_approves_own(state) then
+      verb = done and "commented your approval on GitHub" or "comment your approval on GitHub"
+    end
     if state.unpushed then
       return verb .. " at " .. state.unpushed.plan.commit:sub(1, 7)
     end
@@ -306,15 +337,22 @@ function M.state_blocker(state)
       outdated == 1 and " blocks" or "s block"
     )
   end
+  return nil
+end
+
+---The sentence that stands in for a review with no text and no comments, as
+---the send line quotes it; nil when none is sent. GitHub takes an approval
+---without one.
+---@param state fathom.FinishState
+---@return string|nil
+local function state_stand_in(state)
   if state_has_content(state) then
     return nil
   end
-  if state.send.github and state.review.decision ~= "approve" then
-    return decision_of(state.review.decision).needs .. " needs a review body or a comment"
-  end
-  for _, destination in ipairs(destinations) do
-    if destination.id ~= "github" then
-      return "Nothing to send yet: write a review body or add comments"
+  local decision = decision_of(state.review.decision).id
+  for _, destination in ipairs(M.state_destinations(state)) do
+    if destination.id ~= "github" or decision ~= "approve" or state.own_pr then
+      return core_review.DECISION_TEXT[decision]
     end
   end
   return nil
@@ -331,6 +369,13 @@ function M.state_sentence(state)
   local sentence = M.sentence(parts)
   if state.send.github and M.state_submit_interrupted(state) then
     sentence = sentence .. " (resumes the interrupted submit)"
+  end
+  if state.send.github and state.review.decision == "approve" then
+    sentence = sentence .. ", then ask about merging"
+  end
+  local stand_in = state_stand_in(state)
+  if stand_in then
+    sentence = sentence .. ': "' .. stand_in .. '"'
   end
   local moved = M.state_body_count(state)
   if moved == 0 then
@@ -436,9 +481,7 @@ function M.state_submit_resumed(state)
       return nil
     end
   end
-  plan.body = table.concat(vim.tbl_filter(function(part)
-    return part ~= ""
-  end, { vim.trim(review.body or ""), saved.body_entries }), "\n\n")
+  plan.body = core_review.review_submit_body(review, plan)
   return plan
 end
 
@@ -461,6 +504,9 @@ function M.state_toggle(state, id)
     return false
   end
   state.send[id] = not state.send[id]
+  if id == "github" then
+    state.github_auto = nil
+  end
   state.failed = nil
   return true
 end
@@ -472,7 +518,23 @@ function M.state_decide(state, id)
   if state.sending then
     return false
   end
-  return core_review.review_decision_set(state.review, id) == true
+  if core_review.review_decision_set(state.review, id) ~= true then
+    return false
+  end
+  state_github_follow(state)
+  return true
+end
+
+---Make a submit plan one GitHub takes: an approval of your own PR becomes a
+---comment that says you approve.
+---@param state fathom.FinishState
+---@param plan fathom.SubmitPlan
+function M.state_plan_own(state, plan)
+  if not M.state_approves_own(state) then
+    return
+  end
+  plan.event = core_review.EVENTS.comment
+  plan.body = core_review.DECISION_TEXT.approve .. (plan.body ~= "" and "\n\n" .. plan.body or "")
 end
 
 ---Start a send: every destination that is on becomes busy.
@@ -522,6 +584,8 @@ function M.state_send_settle(state, id, err)
     entry.status = "ok"
     if id == "prompt" then
       state.prompt_written = true
+    elseif id == "github" then
+      state.github_done = true
     end
   end
   local verbs, errors = {}, {}
@@ -1134,7 +1198,11 @@ local function status_line(state, canvas, frame_count, width)
     end
     return
   end
-  return canvas.line({ pad, { "<leader>⏎", "FathomKey" }, { "  " .. M.state_sentence(state), "FathomAction" } })
+  local key = "<leader>⏎"
+  local indent = frame.text_width(key) + 2
+  for index, text in ipairs(frame.text_wrap(M.state_sentence(state), width - indent)) do
+    canvas.line({ pad, { index == 1 and key .. "  " or frame.spaces(indent), "FathomKey" }, { text, "FathomAction" } })
+  end
 end
 
 ---@class fathom.FinishHeaderInfo
@@ -1882,6 +1950,31 @@ local function round_end(screen, message)
   end
 end
 
+---Ask whether to merge an approved PR, then end the round. An agent whose
+---prompt has the review is told of a merge too.
+---@param screen fathom.FinishScreen
+---@param message string
+local function merge_then_end(screen, message)
+  local session, state = screen.session, screen.state
+  close(screen)
+  require("fathom.ui.merge").open(session, {
+    commit = state.review.submission.commit,
+    unpushed = state.unpushed and state.unpushed.count or 0,
+    edits = session.worktree and vim.fn.isdirectory(session.worktree) == 1 and require("fathom.pr").edit_count(session.worktree) or 0,
+  }, function(base)
+    if base then
+      message = message .. ". Merged into " .. base
+      if state.prompt_written then
+        local _, err = agent.agent_prompt_write(screen.prompt or {}, string.format("I merged #%d into %s.", session.number, base))
+        if err then
+          notify("The merge is not in the prompt: " .. err, vim.log.levels.WARN)
+        end
+      end
+    end
+    round_end(screen, message)
+  end)
+end
+
 ---A send finished with the screen closed: the review ends, but Neovim does
 ---not, for someone may be editing in it.
 ---@param screen fathom.FinishScreen
@@ -1936,8 +2029,14 @@ local function settle(screen, id, err)
   vim.defer_fn(function()
     review_archive(screen)
     screen.state.sending = nil
+    local submission = screen.state.review.submission
+    local approved = screen.state.github_done and screen.state.review.decision == "approve" and submission and submission.commit
     if frame.frame_is_open(screen.frame) then
-      round_end(screen, message)
+      if approved then
+        merge_then_end(screen, message)
+      else
+        round_end(screen, message)
+      end
     else
       round_end_away(screen, message)
     end
@@ -1994,6 +2093,7 @@ end
 local function github_submit(screen, plan, callback)
   local state, session = screen.state, screen.session
   local review = state.review
+  M.state_plan_own(state, plan)
   local resuming = review.submission ~= nil
   if not resuming then
     local begun, begin_err = core_review.review_submission_begin(review)
@@ -2199,7 +2299,7 @@ local function send(screen)
   if screen.unsaved then
     review_save(screen)
   end
-  local markdown = agent.agent_export(agent.review_on_disk(state.review, screen.session))
+  local markdown = agent.review_export(agent.review_on_disk(state.review, screen.session))
   screen.frame_count = 0
   timer_start(screen)
   draw(screen)
@@ -2520,6 +2620,13 @@ local function key_sections(screen)
   end })
   return {
     { title = "Review", keys = vim.list_extend(vim.list_extend(decide, send_to), {
+      { key = "<leader>d", desc = "Show the PR's description and conversation", hidden = not is_pr, fn = function()
+        if not is_pr then
+          notify("A local review has no pull request to show", vim.log.levels.WARN)
+          return
+        end
+        require("fathom.ui.overview").open()
+      end },
       { key = "<leader><CR>", desc = "Send", fn = function()
         send(screen)
       end },
@@ -2769,6 +2876,9 @@ local function screen_show(screen)
     { " :q", "FathomKey" }, { " back   ", "FathomMuted" },
     { "<leader>?", "FathomKey" }, { " all keys ", "FathomMuted" },
   }
+  if screen_is_pr(screen) then
+    footer = vim.list_extend({ { " <leader>d", "FathomKey" }, { " PR text  ", "FathomMuted" } }, footer)
+  end
   screen.frame = frame.frame_open({
     title = "Finish review",
     width = M.WIDTH,
@@ -2829,13 +2939,15 @@ function M.open(session)
     return
   end
   local is_pr = session.kind ~= "local"
+  local snapshot = is_pr and type(session.snapshot) == "table" and session.snapshot or {}
   local prompt, prompt_agent = prompt_target(session)
   local state = M.state_new({
     review = review,
     has_prompt = prompt ~= nil,
     has_github = is_pr,
     agent = prompt_agent,
-    threads = is_pr and type(session.snapshot) == "table" and session.snapshot.threads or nil,
+    threads = snapshot.threads,
+    own_pr = type(snapshot.viewer) == "string" and snapshot.viewer ~= "" and snapshot.viewer == snapshot.author,
   })
 
   frame.highlights_setup()

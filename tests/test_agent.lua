@@ -288,6 +288,25 @@ T["agent_prompt_write"]["should create the prompt file when it does not exist"] 
   eq(vim.fn.readfile(path), { "export" })
 end
 
+T["review_export"] = MiniTest.new_set()
+
+T["review_export"]["should be the decision alone when nothing is written"] = function()
+  eq(agent.review_export({ decision = "approve", body = "", drafts = {} }), "I approve these changes.")
+  eq(agent.review_export({ decision = "changes", body = " \n", drafts = {} }), "I am requesting changes.")
+  eq(agent.review_export({ decision = "comment", drafts = {} }), "I have reviewed these changes and have no comments.")
+end
+
+T["review_export"]["should put an approval or a request for changes before the rest"] = function()
+  eq(agent.review_export({ decision = "approve", body = "Nice.", drafts = {} }), "I approve these changes.\n\nNice.")
+  local text = agent.review_export({ decision = "changes", body = "", drafts = { draft({ body = "Fix it." }) } }, "HEADER")
+  expect_match(text, "^I am requesting changes%.\n\nHEADER\n\n1%. ")
+end
+
+T["review_export"]["should leave a comment that has text as it is"] = function()
+  local review = { decision = "comment", body = "Look at this.", drafts = { draft() } }
+  eq(agent.review_export(review), agent.agent_export(review))
+end
+
 T["agent_prompt_write"]["should refuse when there is nothing to send"] = function()
   local path = dir .. "/prompt.md"
   local ok, err = agent.agent_prompt_write({ path = path }, "  ")

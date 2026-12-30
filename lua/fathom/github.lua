@@ -1808,4 +1808,148 @@ function M.issue_create(request, opts, callback)
   end)
 end
 
+-- Merging --------------------------------------------------------------------
+--
+-- The one change made to what is already on GitHub, and only when asked on
+-- the merge screen (ui/merge.lua).
+
+M.MERGE_STATUS_QUERY = [[
+query($owner:String!,$name:String!,$number:Int!){
+  repository(owner:$owner,name:$name){
+    mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerPermission
+    pullRequest(number:$number){ id state isDraft mergeable mergeStateStatus headRefOid baseRefName }
+  }
+}
+]]
+
+M.READY_MUTATION = [[
+mutation($id:ID!){ markPullRequestReadyForReview(input:{pullRequestId:$id}){ pullRequest{ id isDraft } } }
+]]
+
+-- The method is an enum, so it is written into the query.
+M.MERGE_MUTATION = [[
+mutation($id:ID!,$commit:GitObjectID!){
+  mergePullRequest(input:{pullRequestId:$id, expectedHeadOid:$commit, mergeMethod:%s}){ pullRequest{ id state } }
+}
+]]
+
+local MERGE_METHODS = { MERGE = "mergeCommitAllowed", SQUASH = "squashMergeAllowed", REBASE = "rebaseMergeAllowed" }
+local PERMISSIONS_PUSH = { ADMIN = true, MAINTAIN = true, WRITE = true }
+
+---@class fathom.MergeStatus
+---@field id string
+---@field state "OPEN"|"CLOSED"|"MERGED"
+---@field is_draft boolean
+---@field mergeable "MERGEABLE"|"CONFLICTING"|"UNKNOWN"
+---@field merge_state string GitHub's mergeStateStatus: CLEAN, BLOCKED, BEHIND, DIRTY, UNSTABLE, ...
+---@field head_oid string
+---@field base string
+---@field can_push boolean
+---@field methods string[] the merge methods the repository allows
+
+---Read whether a PR can be merged now.
+---@param request { slug: string, number: integer }
+---@param opts fathom.GithubOpts|nil
+---@param callback fun(err: string|nil, status: fathom.MergeStatus|nil)
+function M.merge_status(request, opts, callback)
+  local owner, name, host = slug_split(request.slug)
+  if not owner then
+    vim.schedule(function()
+      callback(string.format("not a GitHub repository: %s", tostring(request.slug)))
+    end)
+    return
+  end
+  opts = vim.tbl_extend("keep", opts_for(opts, host), { timeout = M.WRITE_TIMEOUT_MS })
+  M.graphql(M.MERGE_STATUS_QUERY, { owner = owner, name = name, number = request.number }, opts, function(err, data)
+    if err then
+      callback(err)
+      return
+    end
+    local repository = type(data.repository) == "table" and data.repository or {}
+    local pr = repository.pullRequest
+    if type(pr) ~= "table" or not nonempty(pr.id) then
+      callback(string.format("GitHub did not return #%d", request.number))
+      return
+    end
+    local methods = {}
+    for _, method in ipairs({ "MERGE", "SQUASH", "REBASE" }) do
+      if repository[MERGE_METHODS[method]] == true then
+        table.insert(methods, method)
+      end
+    end
+    callback(nil, {
+      id = pr.id,
+      state = text(pr.state),
+      is_draft = pr.isDraft == true,
+      mergeable = text(pr.mergeable),
+      merge_state = text(pr.mergeStateStatus),
+      head_oid = text(pr.headRefOid),
+      base = text(pr.baseRefName),
+      can_push = PERMISSIONS_PUSH[repository.viewerPermission] == true,
+      methods = methods,
+    })
+  end)
+end
+
+---Merge a PR, at `commit` only: GitHub refuses when its head is another. A
+---draft is marked ready first, and whether it can be merged is then read
+---again. After any error the PR is read too, for the merge may have landed.
+---`callback(nil, status)` once merged; else the error, and the status when read.
+---@param request { slug: string, number: integer, commit: string, method: "MERGE"|"SQUASH"|"REBASE", status: fathom.MergeStatus, blocker: fun(status: fathom.MergeStatus): string|nil }
+---@param opts fathom.GithubOpts|nil
+---@param callback fun(err: string|nil, status: fathom.MergeStatus|nil)
+function M.merge(request, opts, callback)
+  assert(MERGE_METHODS[request.method], "unknown merge method")
+  local _, _, host = slug_split(request.slug)
+  local write_opts = vim.tbl_extend("keep", opts_for(opts, host), { timeout = M.WRITE_TIMEOUT_MS })
+
+  local function failed(err)
+    M.merge_status(request, opts, function(_, status)
+      if status and status.state == "MERGED" and status.head_oid == request.commit then
+        callback(nil, status)
+        return
+      end
+      callback(err, status)
+    end)
+  end
+  local function merge(status)
+    local variables = { id = status.id, commit = request.commit }
+    M.graphql(string.format(M.MERGE_MUTATION, request.method), variables, write_opts, function(err, data)
+      if err then
+        failed(err)
+        return
+      end
+      local payload = type(data.mergePullRequest) == "table" and data.mergePullRequest or {}
+      if type(payload.pullRequest) ~= "table" or payload.pullRequest.state ~= "MERGED" then
+        failed("GitHub did not say that it merged the PR")
+        return
+      end
+      callback(nil, status)
+    end)
+  end
+
+  if not request.status.is_draft then
+    merge(request.status)
+    return
+  end
+  M.graphql(M.READY_MUTATION, { id = request.status.id }, write_opts, function(err)
+    if err then
+      failed("could not mark it ready: " .. err)
+      return
+    end
+    M.merge_status(request, opts, function(status_err, status)
+      if not status then
+        callback(status_err)
+        return
+      end
+      local blocked = request.blocker(status)
+      if blocked then
+        callback("marked ready, but not merged", status)
+        return
+      end
+      merge(status)
+    end)
+  end)
+end
+
 return M
