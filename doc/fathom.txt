@@ -66,6 +66,8 @@ A comment is a draft until you send the review. These rules always apply:
   For GitHub Enterprise: `gh auth login --hostname <server>`.
 - Optional: telescope.nvim, for the pull request picker
 
+`:checkhealth fathom` checks Neovim, git, codediff.nvim and where exports go.
+
 ==============================================================================
 3. PULL REQUESTS                                                   *fathom-pr*
 
@@ -131,8 +133,8 @@ THREADS IN THE DIFF                                           *fathom-threads*
 Signs mark your drafts and GitHub's threads. Drafts, open threads, resolved
 threads and outdated threads each have their own color. If `ui.virtual_text`
 is on, the text shows under the line instead, and fathom pads the other pane
-to keep the two aligned. `]n` and `[n` go to the next and previous draft or
-thread, across files.
+to keep the two aligned. Signs also show in ordinary file buffers.
+`]n` and `[n` go to the next and previous draft or thread, across files.
 
 A comment belongs to the commit under review, even if you have edited the
 file. fathom puts it on the line of that commit that matches the cursor's
@@ -204,7 +206,7 @@ heading, with the code it is about. fathom saves your edits as you make them.
 
 - `dd` on a heading moves the comment to the archive (|:Fathom-restore|), and
   |u| brings it back. You cannot edit a heading in any other way.
-- |za| folds a comment.
+- |za| folds a comment. |zM| and |zR| fold and unfold all of them.
 - `:w` saves. `:q` and `:wq` go back to the diff without sending.
 
     Key           Does ~
@@ -222,14 +224,16 @@ heading, with the code it is about. fathom saves your edits as you make them.
     `<leader>o`     Jump to the comment under the cursor in the diff
     `<leader>m`     Pick that comment to place with |:Fathom-move|
     `<leader>b`     Move it into the review body
-    `<leader>i`     Open a GitHub issue from it (pull requests only)
+    `<leader>i`     Open a GitHub issue from it (pull requests only). The
+                  issue links the lines and the pull request
     `<leader>q`     Pause: drafts, marks and edits stay
     `<leader>x`     Archive the drafts and end the review; refused while a
                   submit is unfinished
     `<leader>?`     List these keys
 
 GitHub accepts an approval with no text. A comment or a request for changes
-needs a body or at least one comment.
+needs a body or at least one comment. GitHub refuses an approval of your own
+pull request.
 
 The default destination depends on where you started the review:
 
@@ -320,7 +324,8 @@ NOTES ON ANY FILE                                               *fathom-notes*
 :'<,'>Fathom note           lines, in any file of the repository. You do not
                             need a diff open. The note joins the working
                             tree's review, and stays with its line when you
-                            edit and write the file.
+                            edit and write the file. Write a new line with
+                            `:w` before you add a note to it.
 
 ==============================================================================
 6. COMMANDS                                                  *fathom-commands*
@@ -625,6 +630,10 @@ The tests run on mini.test; the first `make` clones the dependencies into
 `make test-live` needs `gh auth`. It works only in the private sandbox
 repository tjmisko/fathom-sandbox, where it opens pull requests and reviews,
 then closes them and deletes their branches.
+
+Some end-to-end tests compare the screen with files in
+`tests/e2e/screenshots/`. After a deliberate UI change, delete the affected
+file and run the tests again to write a new one.
 
 ==============================================================================
  vim:tw=78:ts=8:ft=help:norl:
