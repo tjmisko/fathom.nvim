@@ -70,7 +70,7 @@ These are the main defaults during a review. `<leader>v?` lists them all.
 | `]n` / `[n` | Next / previous draft or thread |
 | `<leader>vr` | Mark the file reviewed and open the next one |
 | `]F` / `[F` | Next / previous unreviewed file |
-| `<leader>vo` | Pull request overview |
+| `<leader>vo` | Pull request description and conversation (`<leader>d` on the finish screen) |
 | `<leader>vf` | Move the review to the pull request's newest commit |
 | `<leader>vq` | Finish screen |
 

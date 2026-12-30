@@ -221,6 +221,8 @@ heading, with the code it is about. fathom saves your edits as you make them.
                   screen closes and the drafts go to the archive. If one
                   fails, the ones that succeeded switch off, and
                   `<leader><CR>` tries the rest again
+    `<leader>d`     Show the pull request's description and conversation
+                  (|fathom-pr-overview|); `q` comes back
     `<leader>o`     Jump to the comment under the cursor in the diff
     `<leader>m`     Pick that comment to place with |:Fathom-move|
     `<leader>b`     Move it into the review body

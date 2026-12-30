@@ -2532,6 +2532,13 @@ local function key_sections(screen)
   end })
   return {
     { title = "Review", keys = vim.list_extend(vim.list_extend(decide, send_to), {
+      { key = "<leader>d", desc = "Show the PR's description and conversation", hidden = not is_pr, fn = function()
+        if not is_pr then
+          notify("A local review has no pull request to show", vim.log.levels.WARN)
+          return
+        end
+        require("fathom.ui.overview").open()
+      end },
       { key = "<leader><CR>", desc = "Send", fn = function()
         send(screen)
       end },
@@ -2781,6 +2788,9 @@ local function screen_show(screen)
     { " :q", "FathomKey" }, { " back   ", "FathomMuted" },
     { "<leader>?", "FathomKey" }, { " all keys ", "FathomMuted" },
   }
+  if screen_is_pr(screen) then
+    footer = vim.list_extend({ { " <leader>d", "FathomKey" }, { " PR text  ", "FathomMuted" } }, footer)
+  end
   screen.frame = frame.frame_open({
     title = "Finish review",
     width = M.WIDTH,

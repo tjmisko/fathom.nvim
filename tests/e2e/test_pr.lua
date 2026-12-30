@@ -1239,6 +1239,18 @@ T["finish"]["should comment with a sentence of its own when nothing is written"]
   expect_match(log_read("submit.log"), "body=I have reviewed these changes and have no comments.", true)
 end
 
+T["finish"]["should show the PR's text on <leader>d and come back to the review on q"] = function()
+  start()
+  open_review()
+  finish_screen()
+  child.type_keys("\\d")
+  eq(child.bo.filetype, "fathom_overview")
+  child.type_keys("q")
+  E.wait_for(ON_FINISH, "the finish screen")
+  child.type_keys("i", "a summary", "<Esc>")
+  expect_match(finish_text(), "a summary", true)
+end
+
 T["finish"]["should keep the screen and the comments when gh fails"] = function()
   vim.fn.writefile({}, T_DIR .. "/submit.fail")
   start()
