@@ -89,10 +89,7 @@ function M.render(item, width, opts)
     table.insert(head, { frame.spaces(gap), nil })
     table.insert(head, { right, "FathomMuted" })
     local first = canvas.line(head)
-    local wrapped = frame.text_wrap(entry.body, text_width)
-    for _, text in ipairs(wrapped) do
-      canvas.line({ pad, { text, resolved and "FathomMuted" or nil } })
-    end
+    signs.body_render(canvas, entry.body, PAD, text_width, resolved)
     table.insert(canvas.entries, { first = first, last = #canvas.lines - 1, entry = entry })
   end
   return canvas
@@ -201,7 +198,7 @@ function M.reply_add(session, thread_id, body, now)
 end
 
 ---Change the text of a draft in the session's review file (a reply); empty
----text deletes it.
+---text deletes it, into the archive.
 ---@param session table a PR session, or a local one
 ---@param id string
 ---@param body string
@@ -211,29 +208,27 @@ end
 function M.draft_edit(session, id, body, now)
   local core_review = require("fathom.core.review")
   local drafts = require("fathom.drafts")
-  local review, err = drafts.review_load(drafts.target_of(session))
+  local target = drafts.target_of(session)
+  if type(body) ~= "string" or vim.trim(body) == "" then
+    local deleted, delete_err = drafts.draft_delete(id, target)
+    if not deleted then
+      return nil, delete_err
+    end
+    return "deleted"
+  end
+  local review, err = drafts.review_load(target)
   if not review then
     return nil, err or "no review file"
   end
-  local result
-  if type(body) ~= "string" or vim.trim(body) == "" then
-    local ok, delete_err = core_review.review_draft_delete(review, id, now)
-    if not ok then
-      return nil, delete_err
-    end
-    result = "deleted"
-  else
-    local ok, edit_err = core_review.review_draft_edit(review, id, { body = vim.trim(body) }, now)
-    if not ok then
-      return nil, edit_err
-    end
-    result = "edited"
+  local ok, edit_err = core_review.review_draft_edit(review, id, { body = vim.trim(body) }, now)
+  if not ok then
+    return nil, edit_err
   end
   local saved, save_err = core_review.review_save(review)
   if not saved then
     return nil, save_err
   end
-  return result
+  return "edited"
 end
 
 -- The float -----------------------------------------------------------------------
@@ -305,20 +300,16 @@ local function after_change(key, code_win)
   end
 end
 
----Write text in a float: :wq saves (`on_save(text)`), :q! cancels.
----@param opts { title: string, text: string|nil, name: string }
----@param on_save fun(text: string)
+---Write text in a float: :w saves, :wq saves and closes, :q! closes without
+---saving (the text comes back the next time on the same spot).
+---@param opts { title: string, text: string|nil, name: string, spot: string }
+---@param save fun(text: string): boolean|nil, string|nil store it, or say why not; the float then stays open
+---@param on_done fun(text: string) once it closed, with the text last saved
 ---@return integer win
-function M.compose(opts, on_save)
-  local buf = vim.api.nvim_create_buf(false, true)
-  pcall(vim.api.nvim_buf_set_name, buf, opts.name)
-  vim.bo[buf].buftype = "acwrite"
-  vim.bo[buf].bufhidden = "wipe"
+function M.compose(opts, save, on_done)
+  local writer = require("fathom.ui.compose").writer_new({ name = opts.name, spot = opts.spot, text = opts.text, save = save })
+  local buf = writer.buf
   vim.bo[buf].filetype = "markdown"
-  if opts.text and opts.text ~= "" then
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(opts.text, "\n", { plain = true }))
-  end
-  vim.bo[buf].modified = false
   local width = math.max(20, math.min(M.WIDTH_MAX, vim.o.columns - 8))
   local height = 8
   local win = vim.api.nvim_open_win(buf, true, {
@@ -338,17 +329,15 @@ function M.compose(opts, on_save)
   vim.wo[win].number = false
   vim.wo[win].relativenumber = false
   vim.wo[win].signcolumn = "no"
-  vim.api.nvim_create_autocmd("BufWriteCmd", {
-    buffer = buf,
+  vim.api.nvim_create_autocmd("WinClosed", {
+    pattern = tostring(win),
+    once = true,
     callback = function()
-      local text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
-      vim.bo[buf].modified = false
-      -- After :wq's quit, or at once for :w.
       vim.schedule(function()
-        if vim.api.nvim_win_is_valid(win) then
-          vim.api.nvim_win_close(win, true)
+        local text = writer.text_saved()
+        if text then
+          on_done(text)
         end
-        on_save(text)
       end)
     end,
   })
@@ -356,6 +345,63 @@ function M.compose(opts, on_save)
     vim.cmd("startinsert")
   end
   return win
+end
+
+---Write a reply in a float: a new one on `thread_id`, or `draft` again. The
+---first write adds the draft, later ones change it; no text deletes it.
+---@param session table a PR session, or a local one
+---@param thread_id string|nil
+---@param draft fathom.Draft|nil
+---@param title string
+---@param key string|nil the item to show again afterwards
+---@param code_win integer|nil
+local function reply_compose(session, thread_id, draft, title, key, code_win)
+  local drafts = require("fathom.drafts")
+  if drafts.frozen_say(drafts.review_load(drafts.target_of(session))) then
+    return
+  end
+  local review_name = session.number and ("pr-" .. session.number) or "local"
+  local about = draft and ("draft/" .. draft.id) or ("reply/" .. tostring(thread_id))
+  local id = draft and draft.id or nil
+  local result = nil
+  M.compose({
+    title = title,
+    text = draft and draft.body or nil,
+    name = string.format("fathom://%s/%s", review_name, about),
+    spot = table.concat({ session.repo.slug, review_name, about, tostring(draft and draft.created or "") }, "\0"),
+  }, function(text)
+    local err = nil
+    if id then
+      result, err = M.draft_edit(session, id, text)
+      if not result then
+        return nil, "Could not save the draft: " .. tostring(err)
+      end
+      if result == "deleted" then
+        id = nil
+      end
+      return true
+    end
+    if text == "" then
+      return true
+    end
+    if not thread_id then
+      return nil, "The draft was deleted"
+    end
+    local added
+    added, err = M.reply_add(session, thread_id, text)
+    if not added then
+      return nil, "Could not save the reply: " .. tostring(err)
+    end
+    id, result = added.id, "added"
+    return true
+  end, function()
+    if result == "deleted" then
+      notify("Draft deleted; :Fathom restore brings it back")
+    elseif result and not draft then
+      notify("Reply saved; it is sent with the review")
+    end
+    after_change(key, code_win)
+  end)
 end
 
 ---Reply to the thread the float shows (r), or edit your reply draft on it
@@ -386,22 +432,7 @@ local function reply(current)
   local author = first and first.author or nil
   local code_win, key = current.code_win, item.key
   M.close()
-  M.compose({
-    title = author and ("Reply to @" .. author) or "Reply",
-    name = string.format("fathom://pr-%d/reply/%s", session.number, item.thread.id),
-  }, function(text)
-    if vim.trim(text) == "" then
-      after_change(key, code_win)
-      return
-    end
-    local draft, err = M.reply_add(session, item.thread.id, text)
-    if not draft then
-      notify("Could not save the reply: " .. tostring(err), vim.log.levels.WARN)
-      return
-    end
-    notify("Reply saved; it is sent with the review")
-    after_change(key, code_win)
-  end)
+  reply_compose(session, item.thread.id, nil, author and ("Reply to @" .. author) or "Reply", key, code_win)
 end
 
 ---Edit one of your drafts: one on lines or a file in the comment popup (its
@@ -416,6 +447,9 @@ function M.draft_open(draft, key, code_win)
   if not target then
     return
   end
+  if drafts.frozen_say(drafts.review_load(target)) then
+    return
+  end
   if not draft.reply_to then
     drafts.draft_edit_open(draft, target, function()
       after_change(key, code_win)
@@ -425,21 +459,7 @@ function M.draft_open(draft, key, code_win)
   if not session then
     return
   end
-  M.compose({
-    title = "Edit reply",
-    text = draft.body,
-    name = string.format("fathom://%s/draft/%s", session.number and ("pr-" .. session.number) or "local", draft.id),
-  }, function(text)
-    local result, err = M.draft_edit(session, draft.id, text)
-    if not result then
-      notify("Could not save the draft: " .. tostring(err), vim.log.levels.WARN)
-      return
-    end
-    if result == "deleted" then
-      notify("Draft deleted")
-    end
-    after_change(key, code_win)
-  end)
+  reply_compose(session, draft.reply_to, draft, "Edit reply", key, code_win)
 end
 
 ---The draft e edits in the float: the one under the cursor, else the item's
@@ -505,12 +525,13 @@ show = function(item, code_win, line)
     return
   end
   frame.highlights_setup()
+  item = signs.item_placed(item, vim.api.nvim_win_get_buf(code_win))
   local session = require("fathom.pr").session
   local viewer = session and type(session.snapshot) == "table" and session.snapshot.viewer or nil
   local draft_label = signs.draft_label()
   if not line then
     local cursor = vim.api.nvim_win_get_cursor(code_win)[1]
-    line = (cursor >= item.line and cursor <= item.line_end) and cursor or item.line
+    line = (cursor >= item.at and cursor <= item.at_end) and cursor or item.at
   end
   local code_width = vim.api.nvim_win_get_width(code_win)
   -- Wide enough for the footer's keys, even past a narrow pane's edge.
@@ -607,8 +628,7 @@ function M.open()
     notify("Put the cursor on a line of the diff first", vim.log.levels.WARN)
     return
   end
-  local items = signs.session_items(session)
-  local here = signs.items_at(items, position.path, position.side, position.line)
+  local here = signs.items_under_cursor(session)
   if #here == 0 then
     notify("No thread or draft on this line; ]n goes to the next one")
     return
@@ -628,7 +648,7 @@ function M.edit_at_cursor()
   local session = require("fathom.pr").session
   local position = signs.cursor_position()
   if session and position.path then
-    for _, item in ipairs(signs.items_at(signs.session_items(session), position.path, position.side, position.line)) do
+    for _, item in ipairs(signs.items_under_cursor(session)) do
       local reply = item.drafts[#item.drafts]
       if reply then
         M.draft_open(reply, item.key, vim.api.nvim_get_current_win())

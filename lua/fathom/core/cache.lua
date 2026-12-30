@@ -28,6 +28,8 @@ M.VERSION = 1
 ---@field author string
 ---@field base string
 ---@field head string
+---@field is_cross_repository boolean|nil the head branch is a fork's; nil in a cache from before fathom asked
+---@field head_repo string|nil owner/name the head branch is in; nil when unknown or deleted
 ---@field checks table[]
 ---@field reviews table[]
 ---@field threads fathom.CacheThread[]
@@ -113,7 +115,7 @@ function M.cache_replace(repo, pr_number, snapshot, now)
   normalized.repo = repo
   normalized.pr = pr_number
   normalized.fetched_at = now or os.time()
-  local ok, err = storage.json_write(path, normalized, M.VERSION)
+  local ok, err = storage.json_write(path, normalized, M.VERSION, { corrupt_replace = true })
   if not ok then
     return nil, err
   end

@@ -350,4 +350,41 @@ T["agent_session_end"]["should stay open and say so when Neovim cannot quit"] = 
   expect_match(notes[1], ":qa %(not :cq%)")
 end
 
+T["prompt retry"] = MiniTest.new_set()
+
+T["prompt retry"]["should put the prompt back as it was when it cannot be saved"] = function()
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_buf_set_name(buf, vim.fn.tempname() .. "/missing/prompt.md")
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "draft" })
+  local ok, err = require("fathom.agent").agent_prompt_write({ buf = buf }, "the review")
+  eq(ok, nil)
+  expect_match(err, "^could not save the prompt: E%d+")
+  eq(err:find("\n", 1, true), nil)
+  eq(vim.api.nvim_buf_get_lines(buf, 0, -1, false), { "draft" })
+  vim.api.nvim_buf_delete(buf, { force = true })
+end
+
+T["review_on_disk"] = MiniTest.new_set()
+
+T["review_on_disk"]["should give the agent the lines its files have when the user edited above a comment"] = function()
+  local root = vim.fn.tempname()
+  vim.fn.mkdir(root, "p")
+  H.git(root, "init", "-q", "--initial-branch=main")
+  vim.fn.writefile({ "one", "two", "three" }, root .. "/a.lua")
+  H.git(root, "add", "-A")
+  H.git(root, "commit", "-q", "-m", "one")
+  local commit = vim.trim(H.git(root, "rev-parse", "HEAD"))
+  vim.fn.writefile({ "new", "one", "two", "three" }, root .. "/a.lua")
+  local function draft(fields)
+    return vim.tbl_extend("force", { id = "d", type = "note", body = "b", anchor = { path = "a.lua", side = "RIGHT", line = 2, line_end = 3, commit = commit } }, fields or {})
+  end
+  local review = { body = "", drafts = { draft(), draft({ outdated = true }) } }
+  local moved = agent.review_on_disk(review, { worktree = root })
+  eq({ moved.drafts[1].anchor.line, moved.drafts[1].anchor.line_end }, { 3, 4 })
+  eq(moved.drafts[2].anchor.line, 2)
+  eq(review.drafts[1].anchor.line, 2)
+  eq(agent.review_on_disk(review, { kind = "local", worktree = root }), review)
+  vim.fn.delete(root, "rf")
+end
+
 return T

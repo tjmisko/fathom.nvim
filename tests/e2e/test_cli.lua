@@ -86,7 +86,7 @@ T["prefetch"]["should fetch, create the worktree and write the cache"] = functio
   eq(vim.trim(result.stdout), wt)
   eq(vim.trim(git(wt, "branch", "--show-current")), "topic")
   eq(vim.trim(git(wt, "rev-parse", "--abbrev-ref", "@{u}")), "origin/topic")
-  eq(vim.trim(git(repo, "rev-parse", "origin/pr/5")), vim.trim(git(origin, "rev-parse", "topic")))
+  eq(vim.trim(git(repo, "rev-parse", "refs/fathom/origin/pr/5")), vim.trim(git(origin, "rev-parse", "topic")))
   local cached = vim.json.decode(table.concat(vim.fn.readfile(cache_file()), "\n"))
   eq(cached.title, "Topic")
   eq(cached.head, "topic")

@@ -223,7 +223,7 @@ T["should copy the drafts, close the tab and archive the review when the finish 
   -- A local review's finish screen has GitHub hidden and the clipboard on.
   child.type_keys("\\vq")
   E.wait_for([[vim.bo.filetype == "fathom_finish"]], "the finish screen")
-  child.type_keys("<CR>")
+  child.type_keys("\\<CR>")
   E.wait_for([[vim.fn.tabpagenr("$") == 1]], "the review tab closed")
 
   expect_match(child.fn.getreg("+"), "**[ISSUE]** `cache.lua:5`", true)

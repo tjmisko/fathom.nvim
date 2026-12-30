@@ -18,10 +18,14 @@ local function fake_new()
     threads = {}, -- { id, root, path }
     requests = {}, -- { kind, query, variables }
     fail_bodies = {}, -- body -> message: that alias is refused
+    fail_type = "NOT_FOUND", -- the type of that error
+    line_max = nil, -- a create with a line past this is refused, an alias makes nothing
     refuse_event = {}, -- event -> message
     lose_answer = {}, -- kind -> true: apply the request, answer as if the process died
     refuse_create = nil, -- message: GitHub answers the create with this error and makes nothing
     refuse_create_whole = nil, -- message: GitHub refuses the whole create request (no data)
+    page_size = 100,
+    check_errors = nil, -- errors the check comes back with
     next_id = 1,
   }
 end
@@ -57,10 +61,31 @@ local function review_node(review)
     commit = { oid = review.commit },
     comments = {
       nodes = vim.tbl_map(function(c)
-        return { id = c.id, body = c.body, path = c.path, replyTo = c.reply_to and { id = c.reply_to } or nil }
+        return {
+          id = c.id,
+          body = c.body,
+          path = c.path,
+          originalLine = c.line,
+          subjectType = c.subject,
+          replyTo = c.reply_to and { id = c.reply_to } or nil,
+        }
       end, review.comments),
     },
+    createdAt = review.created_at,
   }
+end
+
+-- The first page of `nodes`, or the one after cursor `after`.
+local function page_of(nodes, after)
+  local from = tonumber(after) or 0
+  local last = math.min(#nodes, from + fake.page_size)
+  return { pageInfo = { hasNextPage = last < #nodes, endCursor = tostring(last) }, nodes = vim.list_slice(nodes, from + 1, last) }
+end
+
+local function review_node_paged(review)
+  local node = review_node(review)
+  node.comments = page_of(node.comments.nodes)
+  return node
 end
 
 local function comment_add(review, fields)
@@ -98,36 +123,57 @@ local function answer(data, errors)
   return { code = (errors and #errors > 0) and 1 or 0, stdout = vim.json.encode({ data = data, errors = errors }), stderr = "" }
 end
 
-local function handle_check(variables)
-  local pending = {}
+local function handle_check(query, variables)
+  local submitted, pending = {}, {}
   for _, review in ipairs(fake.reviews) do
-    if review.state == "PENDING" and review.viewer then
-      table.insert(pending, review_node(review))
-      break
+    if review.state ~= "PENDING" then
+      table.insert(submitted, review_node_paged(review))
+    elseif review.viewer then
+      table.insert(pending, review_node_paged(review))
     end
   end
   local threads = vim.tbl_map(function(t)
-    return { id = t.id, comments = { nodes = { { id = t.root } } } }
+    return { id = t.id, diffSide = t.side, comments = { nodes = { { id = t.root } } } }
   end, fake.threads)
-  local data = { repository = { pullRequest = { id = "PR_1", pending = { nodes = pending }, reviewThreads = { nodes = threads } } } }
+  if query:find("node(id:$review){ ... on PullRequestReview{ comments(", 1, true) then
+    return answer({ node = { comments = page_of(review_node(review_find(variables.review)).comments.nodes, variables.after) } })
+  end
+  local pr = { id = "PR_1", pending = { nodes = pending }, reviewThreads = page_of(threads, variables.after) }
+  if query:find("  reviews(first", 1, true) then
+    pr.reviews = page_of(submitted, variables.after)
+  end
+  local data, errors = { repository = { pullRequest = pr } }, fake.check_errors or {}
   if variables.review then
     local ours = review_find(variables.review)
-    data.ours = ours and review_node(ours) or vim.NIL
+    data.ours = ours and review_node_paged(ours) or vim.NIL
+    if not ours then
+      table.insert(errors, { type = "NOT_FOUND", path = { "ours" }, message = "Could not resolve to a node" })
+    end
+    if fake.check_errors then
+      data.ours = vim.NIL
+    end
   end
-  return answer(data)
+  return answer(data, errors)
 end
 
 local function handle_create(query, variables)
   if fake.refuse_create then
-    return answer({ addPullRequestReview = vim.NIL }, { { path = { "addPullRequestReview" }, message = fake.refuse_create } })
+    return answer({ addPullRequestReview = vim.NIL }, { { type = "UNPROCESSABLE", path = { "addPullRequestReview" }, message = fake.refuse_create } })
   end
   if fake.refuse_create_whole then
-    return { code = 1, stdout = vim.json.encode({ errors = { { message = fake.refuse_create_whole } } }), stderr = "" }
+    return { code = 1, stdout = vim.json.encode({ errors = { { message = fake.refuse_create_whole, extensions = { problems = {} } } } }), stderr = "" }
   end
   for _, review in ipairs(fake.reviews) do
     if review.state == "PENDING" and review.viewer then
       return answer({ addPullRequestReview = vim.NIL }, {
-        { path = { "addPullRequestReview" }, message = "User can only have one pending review per pull request" },
+        { type = "UNPROCESSABLE", path = { "addPullRequestReview" }, message = "User can only have one pending review per pull request" },
+      })
+    end
+  end
+  for name, value in pairs(variables) do
+    if fake.line_max and name:match("^l%d") and value > fake.line_max then
+      return answer({ addPullRequestReview = vim.NIL }, {
+        { type = "UNPROCESSABLE", path = { "addPullRequestReview" }, message = "Pull request review thread line must be part of the diff" },
       })
     end
   end
@@ -149,7 +195,9 @@ local function handle_adds(query, variables)
       local body = variables["b" .. index]
       if fake.fail_bodies[body] then
         data[name] = vim.NIL
-        table.insert(errors, { path = { name }, message = fake.fail_bodies[body] })
+        table.insert(errors, { type = fake.fail_type, path = { name }, message = fake.fail_bodies[body] })
+      elseif fake.line_max and (variables["l" .. index] or 0) > fake.line_max then
+        data[name] = { thread = vim.NIL }
       elseif alias == "r" then
         local thread = thread_find(variables["t" .. index])
         local comment = comment_add(review, { body = body, path = thread.path, reply_to = thread.root })
@@ -157,6 +205,7 @@ local function handle_adds(query, variables)
       else
         local is_file = line:find("subjectType:FILE", 1, true) ~= nil
         local thread = thread_add(review, variables["p" .. index], body, not is_file and variables["l" .. index] or nil)
+        review.comments[#review.comments].subject = is_file and "FILE" or "LINE"
         data[name] = { thread = { id = thread.id } }
       end
     end
@@ -192,7 +241,7 @@ local function runner(cmd, _, on_exit)
   table.insert(fake.requests, { kind = kind, query = query, variables = variables })
   local result
   if kind == "check" then
-    result = handle_check(variables)
+    result = handle_check(query, variables)
   elseif kind == "create" then
     result = handle_create(query, variables)
   elseif kind == "adds" then
@@ -257,6 +306,10 @@ local function submit(plan, opts)
       on_review_id = function(id)
         record.review_id = id
       end,
+      on_review_gone = function()
+        record.review_id, record.create_sent = nil, nil
+      end,
+      since = record.since,
     }, nil, function(err, result, failure)
       if not err then
         record.submitting = false
@@ -739,6 +792,277 @@ T["submit_missing"]["should not count a reply as a thread or a thread as a reply
   eq(#missing.replies, 0)
   missing = github.submit_missing(plan, review, { ROOT = "T1" })
   eq(#missing.replies, 1)
+end
+
+T["proof"] = MiniTest.new_set()
+
+local function kinds()
+  return vim.tbl_map(function(r)
+    return r.kind
+  end, fake.requests)
+end
+
+T["proof"]["should stop when reading the recorded review fails, rather than take it as gone"] = function()
+  fake.lose_answer.submit = true
+  submit(plan_new())
+  eq(fake.reviews[1].state, "COMMENTED")
+  fake.check_errors = { { path = { "ours" }, message = "Something went wrong while executing your query" } }
+  local err = submit(plan_new())
+  expect_match(err, "could not check GitHub before submitting: Something went wrong", true)
+  eq(#fake.reviews, 1)
+  eq(record.review_id, fake.reviews[1].id)
+  fake.check_errors = nil
+  local _, result = submit(plan_new())
+  eq(result.already, true)
+  eq(#fake.reviews, 1)
+end
+
+T["proof"]["should stop when your pending review could not be read"] = function()
+  fake.check_errors = { { type = "NOT_FOUND", path = { "repository", "pullRequest", "pending" }, message = "hidden" } }
+  expect_match(submit(plan_new()), "could not check GitHub before submitting: hidden", true)
+  eq(kinds(), { "check" })
+end
+
+T["proof"]["should stop when the recorded review comes back null without a reason"] = function()
+  record = { submitting = true, review_id = "PRR_1" }
+  github.runner_set(function(cmd, _, on_exit)
+    table.insert(fake.requests, { kind = "check" })
+    local data = { repository = { pullRequest = { id = "PR_1", pending = { nodes = {} }, reviewThreads = { nodes = {} } } }, ours = vim.NIL }
+    on_exit({ code = 0, stdout = vim.json.encode({ data = data }), stderr = "" })
+  end)
+  expect_match(submit(plan_new()), "did not say what became of the review", true)
+  eq(#fake.requests, 1)
+end
+
+T["proof"]["should report what is missing when the pending review was submitted in the browser"] = function()
+  fake.fail_bodies["whole file"] = "flaky"
+  submit(plan_new({ event = "APPROVE" }))
+  fake.reviews[1].state = "COMMENTED"
+  fake.fail_bodies = {}
+  fake.requests = {}
+  local err, result, failure = submit(plan_new({ event = "APPROVE" }))
+  expect_match(err, "already submitted on GitHub, but 1 comment is not in it (b.lua); it is commented, not approved; its body is not", true)
+  eq(result, nil)
+  eq(failure.submitted.review_id, fake.reviews[1].id)
+  eq(kinds(), { "check" })
+  eq(#fake.reviews, 1)
+end
+
+T["proof"]["should find the review submitted in the browser when the create's answer was lost"] = function()
+  fake.lose_answer.create = true
+  submit(plan_new({ files = {} }))
+  fake.reviews[1].state, fake.reviews[1].body = "COMMENTED", "Review body"
+  local err, result = submit(plan_new({ files = {} }))
+  eq(err, nil)
+  eq(result.already, true)
+  eq(record.review_id, fake.reviews[1].id)
+  eq(#fake.reviews, 1)
+end
+
+T["proof"]["should find it past the first page of reviews"] = function()
+  fake.page_size = 2
+  for i = 1, 4 do
+    table.insert(fake.reviews, { id = "OTHER" .. i, state = "COMMENTED", commit = COMMIT, viewer = false, comments = {} })
+  end
+  fake.lose_answer.create = true
+  submit(plan_new({ files = {} }))
+  fake.reviews[5].state, fake.reviews[5].body = "COMMENTED", "Review body"
+  eq((submit(plan_new({ files = {} }))), nil)
+  eq(#fake.reviews, 5)
+end
+
+T["proof"]["should take an empty submitted review for the lost one only when it is newer than the submit"] = function()
+  local plan = plan_new({ event = "APPROVE", body = "", threads = {}, files = {} })
+  local now = os.time()
+  local function iso(at)
+    return os.date("!%Y-%m-%dT%H:%M:%SZ", at)
+  end
+  local earlier = { id = "EARLIER", state = "APPROVED", body = "", commit = COMMIT, viewer = true, comments = {}, created_at = iso(now - 86400) }
+  fake.reviews = { earlier }
+  record = { create_sent = true, since = now }
+  eq((submit(plan)), nil)
+  eq(#fake.reviews, 2)
+
+  earlier.created_at = iso(now + 5)
+  fake.reviews = { earlier }
+  record = { create_sent = true, since = now }
+  local err, result = submit(plan)
+  eq(err, nil)
+  eq(result.already, true)
+  eq(#fake.reviews, 1)
+end
+
+T["proof"]["should not take an earlier review of yours with other comments for the lost one"] = function()
+  local earlier = { id = "EARLIER", state = "COMMENTED", commit = COMMIT, viewer = true, comments = {} }
+  fake.reviews = { earlier }
+  thread_add(earlier, "a.lua", "on three", 30)
+  record = { create_sent = true, since = os.time() }
+  eq((submit(plan_new())), nil)
+  eq(#fake.reviews, 2)
+end
+
+T["proof"]["should add nothing twice when resuming with more comments than one page holds"] = function()
+  fake.page_size = 2
+  local threads = {}
+  for i = 1, 7 do
+    threads[i] = { key = "d" .. i, path = "a.lua", line = i, side = "RIGHT", body = "comment " .. i }
+  end
+  fake.fail_bodies["whole file"] = "flaky"
+  submit(plan_new({ threads = threads }))
+  eq(#fake.reviews[1].comments, 7)
+  fake.fail_bodies = {}
+  eq((submit(plan_new({ threads = threads }))), nil)
+  eq(#fake.reviews[1].comments, 8)
+end
+
+T["proof"]["should tell replies with the same text apart past the first page of threads"] = function()
+  fake.page_size = 1
+  local other = { id = "PRR_OTHER", state = "COMMENTED", commit = COMMIT, viewer = false, comments = {} }
+  local ours = { id = "PRR_OURS", state = "PENDING", commit = COMMIT, viewer = true, comments = {} }
+  fake.reviews = { other, ours }
+  local t1, t2 = thread_add(other, "a.lua", "x", 1), thread_add(other, "a.lua", "y", 2)
+  comment_add(ours, { path = "a.lua", body = "agreed", reply_to = t2.root })
+  record = { review_id = "PRR_OURS" }
+  local replies = { { key = "r1", thread_id = t1.id, body = "agreed" }, { key = "r2", thread_id = t2.id, body = "agreed" } }
+  eq((submit(plan_new({ threads = {}, files = {}, replies = replies }))), nil)
+  eq(vim.tbl_map(function(c)
+    return c.reply_to
+  end, ours.comments), { t2.root, t1.root })
+end
+
+T["proof"]["should adopt a second lost create after the recorded review was discarded"] = function()
+  record = { review_id = "PRR_DELETED", create_sent = true }
+  fake.lose_answer.create = true
+  submit(plan_new())
+  eq(record.review_id, nil)
+  eq((submit(plan_new())), nil)
+  eq(#fake.reviews, 1)
+end
+
+T["submit_missing"]["should send the draft whose own line has no comment when two have the same text"] = function()
+  local plan = plan_new({
+    threads = { { key = "a", path = "a.lua", line = 10, side = "RIGHT", body = "typo" }, { key = "b", path = "a.lua", line = 20, side = "RIGHT", body = "typo" } },
+    files = { { key = "c", path = "a.lua", body = "typo" } },
+  })
+  local review = { comments = { nodes = { { id = "C1", path = "a.lua", body = "typo", originalLine = 20, subjectType = "LINE" } } } }
+  local missing, extra, in_place = github.submit_missing(plan, review, {})
+  eq({ #missing.threads, missing.threads[1].key, #missing.files, extra, in_place }, { 1, "a", 1, 0, 1 })
+  -- The same line on the old side is another place.
+  review.comments.nodes[1].originalLine = 10
+  local on_old_side = { { key = "l", path = "a.lua", line = 10, side = "LEFT", body = "typo" }, plan.threads[1] }
+  missing = github.submit_missing(plan_new({ threads = on_old_side, files = {} }), review, {}, { C1 = "RIGHT" })
+  eq(vim.tbl_map(function(t)
+    return t.key
+  end, missing.threads), { "l" })
+end
+
+T["create outcome"] = MiniTest.new_set()
+
+T["create outcome"]["should keep the create as sent when a server error answers it, and adopt the review that landed"] = function()
+  local lost = true
+  github.runner_set(function(cmd, opts, on_exit)
+    if not lost or not command_parse(cmd):find("addPullRequestReview(input", 1, true) then
+      return runner(cmd, opts, on_exit)
+    end
+    lost = false
+    return runner(cmd, opts, function()
+      local message = "Something went wrong while executing your query. This may be the result of a timeout"
+      on_exit({ code = 1, stdout = vim.json.encode({ data = vim.NIL, errors = { { message = message } } }), stderr = "gh: HTTP 502" })
+    end)
+  end)
+  local err, _, failure = submit(plan_new())
+  expect_match(err, "could not create the review: GitHub: Something went wrong", true)
+  eq(failure, nil)
+  eq((submit(plan_new())), nil)
+  eq(#fake.reviews, 1)
+  eq(comment_bodies(fake.reviews[1]), ALL)
+end
+
+T["create outcome"]["should name the draft whose line GitHub refuses and post the others"] = function()
+  fake.line_max = 5
+  local err, _, failure = submit(plan_new())
+  expect_match(err, "1 of 3 comments did not post: a.lua:9 (GitHub did not place it); <leader>Enter retries", true)
+  eq(failure, { refused = { d2 = "GitHub did not place it" } })
+  eq(#fake.reviews, 1)
+  eq(comment_bodies(fake.reviews[1]), { "on three", "whole file" })
+  -- Without the refused one (moved to the body), it goes out.
+  local plan = plan_new()
+  table.remove(plan.threads, 2)
+  eq((submit(plan)), nil)
+  eq(comment_bodies(fake.reviews[1]), { "on three", "whole file" })
+end
+
+T["create outcome"]["should not call a draft refused when its error may come after it posted"] = function()
+  fake.fail_type = nil
+  fake.fail_bodies["whole file"] = "Something went wrong"
+  local err, _, failure = submit(plan_new())
+  expect_match(err, "did not post", true)
+  eq(failure, nil)
+end
+
+T["create outcome"]["should keep the mark when a pending review blocks a create sent after a lost one"] = function()
+  record = { create_sent = true }
+  fake.refuse_create = "User can only have one pending review per pull request"
+  local _, _, failure = submit(plan_new())
+  eq(failure, nil)
+end
+
+T["one at a time"] = MiniTest.new_set()
+
+T["one at a time"]["should refuse a second submit of the PR while one is running, and allow it after"] = function()
+  local held = {}
+  github.runner_set(function(cmd, opts, on_exit)
+    return runner(cmd, opts, function(result)
+      table.insert(held, function()
+        on_exit(result)
+      end)
+    end)
+  end)
+  local first
+  github.submit({ slug = "o/r", number = 18, plan = plan_new() }, nil, function(err)
+    first = err or "sent"
+  end)
+  eq(github.submit_running("O/R", 18), true)
+  eq(github.submit_running("o/r", 19), false)
+  local err, _, failure = submit(plan_new())
+  expect_match(err, "a submit of #18 is already running", true)
+  eq(failure, { in_flight = true })
+  eq(#fake.requests, 1)
+  vim.wait(1000, function()
+    local go = table.remove(held, 1)
+    if go then
+      go()
+    end
+    return first ~= nil
+  end, 5)
+  eq(first, "sent")
+  eq(github.submit_running("o/r", 18), false)
+  eq(#fake.reviews, 1)
+end
+
+T["one at a time"]["should give up on a create that never answers, keep it as sent, and adopt it on the next try"] = function()
+  local saved = github.WRITE_TIMEOUT_MS
+  github.WRITE_TIMEOUT_MS = 30
+  github.runner_set(function(cmd, opts, on_exit)
+    local hang = command_parse(cmd):find("addPullRequestReview(input", 1, true)
+    return runner(cmd, opts, hang and function() end or on_exit)
+  end)
+  local err, _, failure = submit(plan_new())
+  github.WRITE_TIMEOUT_MS = saved
+  github.runner_set(runner)
+  expect_match(err, "timed out", true)
+  eq(failure, nil)
+  eq(github.submit_running("o/r", 18), false)
+  eq((submit(plan_new())), nil)
+  eq(#fake.reviews, 1)
+end
+
+T["one at a time"]["should refuse a draft with a NUL before anything is sent"] = function()
+  local plan = plan_new()
+  plan.threads[1].body = "before\0after"
+  expect_match(submit(plan), "NUL byte", true)
+  eq(#fake.requests, 0)
+  eq(record.create_sent, nil)
 end
 
 return T

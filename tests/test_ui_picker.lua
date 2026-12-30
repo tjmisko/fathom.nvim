@@ -170,4 +170,23 @@ T["base_pick"]["should answer nil once however it is closed without a choice"] =
   eq(vim.api.nvim_win_get_config(0).relative, "")
 end
 
+T["revision_before"] = MiniTest.new_set()
+
+T["revision_before"]["should give the parent, and the empty tree for a history's first commit"] = function()
+  local root = vim.fn.tempname()
+  vim.fn.mkdir(root, "p")
+  H.git(root, "init", "-q", "--initial-branch=main")
+  for _, name in ipairs({ "first", "second" }) do
+    vim.fn.writefile({ name }, root .. "/a.txt")
+    H.git(root, "add", ".")
+    H.git(root, "commit", "-q", "-m", name)
+  end
+  local commits = repo.commits_list(root, 10)
+  local empty_tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+  eq({ picker.commit_range_revisions(commits, 1, 1, root) }, { commits[1].hash .. "^", commits[1].hash })
+  eq({ picker.commit_range_revisions(commits, 1, 2, root) }, { empty_tree, commits[1].hash })
+  eq(picker.revision_before(root, "no-such-rev"), "no-such-rev^")
+  vim.fn.delete(root, "rf")
+end
+
 return T

@@ -225,13 +225,13 @@ T["marking"]["should say every file is reviewed and stay when the last file is m
   E.wait_for([[vim.fn.execute("messages"):find("Reviewed marks dropped", 1, true) ~= nil]], "the clear message")
 end
 
-T["marking"]["should clear the marks when x on the finish screen ends a review with no drafts"] = function()
+T["marking"]["should clear the marks when <leader>x on the finish screen ends a review with no drafts"] = function()
   review_open()
   child.type_keys("\\vr")
   E.wait_ready("beta.lua")
   child.type_keys("\\vq")
   E.wait_for([[vim.bo.filetype == "fathom_finish"]], "the finish screen")
-  child.type_keys("x")
+  child.type_keys("\\x")
   E.wait_for([[vim.fn.tabpagenr("$") == 1]], "the review ended")
   eq(mark_count(), 0)
 

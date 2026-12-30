@@ -40,6 +40,24 @@ local M = {}
 ---@field binary boolean
 ---@field hunks fathom.DiffHunk[]
 
+-- The `git diff` options for text that anchors are checked against or carried
+-- through. Each settles what the user's git config would change: colors, an
+-- external diff or textconv (lines of another text), the a/ and b/ prefixes
+-- the parser strips, the context GitHub shows around a change, and following
+-- renames.
+M.DIFF_ARGS = {
+  "--no-color",
+  "--no-ext-diff",
+  "--no-textconv",
+  "--src-prefix=a/",
+  "--dst-prefix=b/",
+  "--unified=3",
+  "--inter-hunk-context=0",
+  "--submodule=short",
+  "--no-relative",
+  "-M",
+}
+
 local C_ESCAPES = { a = "\a", b = "\b", f = "\f", n = "\n", r = "\r", t = "\t", v = "\v", ["\\"] = "\\", ['"'] = '"' }
 
 ---Undo git's C-style quoting of a path ("\"caf\\303\\251.txt\"").
@@ -50,19 +68,30 @@ local function path_unquote(text)
     return text
   end
   local inner = text:sub(2, -2)
-  local unquoted = inner:gsub("\\(%d%d%d)", function(octal)
-    return string.char(tonumber(octal, 8))
-  end)
-  unquoted = unquoted:gsub("\\(.)", function(char)
-    return C_ESCAPES[char] or char
-  end)
-  return unquoted
+  -- One escape after the other: \\101 is a backslash and "101", not "A".
+  local out, at = {}, 1
+  while at <= #inner do
+    local octal = inner:match("^\\([0-3][0-7][0-7])", at)
+    local char = not octal and inner:match("^\\(.)", at)
+    if octal then
+      table.insert(out, string.char(tonumber(octal, 8)))
+      at = at + 4
+    elseif char then
+      table.insert(out, C_ESCAPES[char] or char)
+      at = at + 2
+    else
+      table.insert(out, inner:sub(at, at))
+      at = at + 1
+    end
+  end
+  return table.concat(out)
 end
 
----Path from a "--- a/x" or "+++ b/x" line; nil for /dev/null.
+---Path from a "--- a/x" or "+++ b/x" line, given what follows the marker; nil
+---for /dev/null.
 ---@param text string
 ---@return string|nil
-local function path_from_marker(text)
+function M.path_from_marker(text)
   text = text:gsub("\t.*$", "")
   if text == "/dev/null" then
     return nil
@@ -79,7 +108,7 @@ end
 local function paths_from_diff_git(rest)
   local quoted_old, quoted_new = rest:match('^(".-[^\\]") (".*")$')
   if quoted_old then
-    return path_from_marker(quoted_old), path_from_marker(quoted_new)
+    return M.path_from_marker(quoted_old), M.path_from_marker(quoted_new)
   end
   local half = (#rest - 1) / 2
   if half == math.floor(half) then
@@ -166,9 +195,9 @@ function M.diff_parse(diff_text)
       end
     elseif file and not hunk then
       if line:match("^%-%-%- ") then
-        file.old_path = path_from_marker(line:sub(5))
+        file.old_path = M.path_from_marker(line:sub(5))
       elseif line:match("^%+%+%+ ") then
-        file.new_path = path_from_marker(line:sub(5))
+        file.new_path = M.path_from_marker(line:sub(5))
       elseif line:match("^new file mode") then
         file.old_path = nil
         file.status = "added"
@@ -287,6 +316,22 @@ function M.anchor_classify(diff, anchor)
   return "line"
 end
 
+---The path GitHub lists an anchor's file under. An old-side anchor on a
+---renamed file has the old path, but the PR's files have only the new one.
+---(GitHub takes a thread on either, and keeps the path it was given.)
+---@param diff string|fathom.DiffFile[] `git diff base...commit` text or its parse
+---@param anchor fathom.Anchor
+---@return string
+function M.path_listed(diff, anchor)
+  local files = diff_files(diff)
+  local on_old_line = M.anchor_is_line(anchor) and anchor.side == "LEFT"
+  local file = on_old_line and file_by_side(files, anchor.path, "LEFT") or file_by_any_side(files, anchor.path)
+  if file and file.status == "renamed" and file.old_path == anchor.path and file.new_path then
+    return file.new_path
+  end
+  return anchor.path
+end
+
 ---Map one old-side line of `file` to its new-side number.
 ---@param file fathom.DiffFile
 ---@param line integer
@@ -337,6 +382,12 @@ local function carry_through(files, anchor, carried)
 
   if not M.anchor_is_line(anchor) then
     return carried
+  end
+
+  if file.binary then
+    -- "Binary files differ" (also for a text file marked -diff): no hunks to
+    -- tell where the lines went.
+    return nil, anchor.path .. " changed, and git shows no lines for it"
   end
 
   local first = anchor.line

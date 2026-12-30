@@ -1,4 +1,4 @@
-*fathom.txt*  Read an agent's work, fast, and send it precise feedback
+*fathom.txt*  Review pull requests and local changes in Neovim
 
 Author: Tristan Misko
 Credit: inspired by review.nvim by George Guimarães; built on codediff.nvim
@@ -25,35 +25,37 @@ CONTENTS                                                     *fathom-contents*
 ==============================================================================
 1. INTRODUCTION                                              *fathom-overview*
 
-fathom.nvim is for reading what an agent changed, quickly, and sending it
-precise feedback: into the agent's own prompt, to GitHub as a pull request
-review, to the clipboard, or as a PR comment or issue. It reviews GitHub
-pull requests and local changes (the working tree, commits, branches) in
-codediff.nvim's side-by-side diff.
+fathom.nvim is a plugin for reviewing code, especially code written by an
+agent. It opens GitHub pull requests and local changes (the working tree,
+commits, branches) in codediff.nvim's side-by-side diff. You comment on the
+diff, then send the review to the agent's prompt, to GitHub, or to the
+clipboard. You can also comment on the pull request itself, or open an issue
+from a review comment.
 
-A review starts in one of two places:
+There are two ways to start a review:
 
-- In the agent. Claude Code, Codex and pi open $EDITOR on their prompt at
-  Ctrl+G. `:Fathom` (a pull request) or `:Fathom open` (the working tree) in
-  that buffer starts the review; when it ends, the feedback is written into
-  the prompt and Neovim exits (|fathom-agent|).
-- In the shell. `nvim "+Fathom 18"` reviews pull request 18. A review
+- From an agent. Press Ctrl+G in Claude Code, Codex or pi to open the prompt
+  in $EDITOR. In that buffer, run `:Fathom` to review a pull request, or
+  `:Fathom open` to review the working tree. When you send the review, fathom
+  writes it into the prompt and exits Neovim (|fathom-agent|).
+- From the shell. `nvim "+Fathom 18"` reviews pull request 18. A review
   started from the command line quits Neovim when it ends.
 
-The review buffers are the real files and stay editable. You are mostly
-reading code nobody labored over, so when a line is wrong the quickest fix
-is often your own, made on the spot with `:w`; comments are for what the
-agent or a colleague should do. fathom therefore leaves Vim's keys alone in
-the diff: every review action is a key you can change (|fathom-keymaps|).
+When you review a pull request or the working tree, the right-hand side of
+the diff is the file in your checkout. You can edit it and save it with `:w`.
+If a line is wrong, you can fix it there instead of commenting on it. fathom
+does not override Vim's keys in the diff, and you can change the key of every
+review action (|fathom-keymaps|).
 
-Five rules hold everywhere:
+A comment is a draft until you send the review. These rules always apply:
 
-- Opening never waits on GitHub when there is a cache.
-- Your drafts are yours; nothing pulled from GitHub changes them.
-- fathom only creates on GitHub; it never edits or deletes what is there.
-- A review is pinned to the commit it was opened on. Each comment is a
-  draft until it is sent, anchored to a commit, path, side and lines.
-- A submit happens at most once (|fathom-submit|).
+- If a pull request is in the cache, opening it does not wait for GitHub.
+- Pulling from GitHub never changes your drafts.
+- fathom creates reviews, comments and issues on GitHub. It never edits or
+  deletes anything there.
+- A review stays on the commit you opened it on until you move it. Each draft
+  records its commit, path, side and lines.
+- fathom submits a review at most once (|fathom-submit|).
 
 ==============================================================================
 2. REQUIREMENTS                                          *fathom-requirements*
@@ -61,139 +63,188 @@ Five rules hold everywhere:
 - Neovim 0.10 or newer, and git
 - codediff.nvim: https://github.com/esmuellert/codediff.nvim
 - For pull requests, the gh CLI, logged in: https://cli.github.com/
+  For GitHub Enterprise: `gh auth login --hostname <server>`.
 - Optional: telescope.nvim, for the pull request picker
+
+`:checkhealth fathom` checks Neovim, git, codediff.nvim and where exports go.
 
 ==============================================================================
 3. PULL REQUESTS                                                   *fathom-pr*
 
                                                                      *:Fathom*
-:Fathom                     Choose an open pull request: Telescope when it
-                            is installed, else |vim.ui.select()|. Paused
-                            reviews come first. Last run's list shows at
-                            once while every PR head and a new list are
-                            fetched in the background.
+:Fathom                     Choose an open pull request, in Telescope if it
+                            is installed, else with |vim.ui.select()|.
+                            Paused reviews come first. Telescope shows the
+                            list from last time while fathom fetches a new
+                            one. fathom also fetches every PR head in the
+                            background.
 
 :Fathom {n}                 Review pull request {n}. `#`{n} and
 :Fathom {owner/repo#n}      {owner/repo#n} work too (|fathom-config-pr|).
 
-The pull request opens in the checkout that already has its branch, or else
-in a new worktree that is kept afterwards. A checkout where a Claude Code
-process runs is refused, unless that process started this Neovim.
+fathom opens the pull request in the checkout that already has its branch. If
+there is none, it makes a worktree and keeps it after the review. A branch
+with the same name is not enough: it must pull from the pull request's branch
+or have the pull request's commits. fathom uses a separate branch, `pr-{n}`,
+for a pull request from a fork, or when you use the branch name for something
+else. It refuses a checkout where a Claude Code process is running, unless
+that process started this Neovim.
 
-The diff draws from the cached snapshot while one GraphQL query refreshes
-it in the background (or on demand: |:Fathom-pull|, `R` in the overview).
-A pull request never opened before waits for `git fetch`, and at most
-`pr.first_open_wait_ms` for gh to name its branches.
+fathom draws the diff from the cache and refreshes it with one GraphQL query
+in the background. To refresh it yourself, use |:Fathom-pull|, or `R` in the
+overview. The first time you open a pull request, fathom waits for
+`git fetch`, and at most `pr.first_open_wait_ms` for gh to name its branches.
 
-A pull request that is already merged opens with a list of commits to compare
-it against: where it began, for the whole pull request, then its own commits,
-to see only what came after one. `<CR>` picks, `q` opens nothing.
+If the pull request is already merged, fathom asks which commit to compare it
+against. The first choice is the commit where the pull request began, which
+shows all of it. The others are its own commits, which show only what came
+after them. `<CR>` picks a commit and `q` cancels.
 
-The review is the tab with the two diff panes and the file panel. `:q` or
-`:wq` in its last window, `:qa` or `:wqa` anywhere in it, and `<leader>vq`
-lead to the finish screen (|fathom-finish|). In other windows, a fugitive
-or help window say, `:q` and `:wq` keep their meaning; `:qa!` still quits.
+The review tab has two diff panes and the file panel. These open the finish
+screen (|fathom-finish|):
+
+- `:q`, `:wq` or |ZZ| in the last review window
+- `:qa` or `:wqa` anywhere in the tab
+- `<leader>vq`
+
+`:wq` saves the file in its window, and `:wqa` saves every file. The finish
+screen does not open while a file has unsaved changes. In other windows, such
+as fugitive or help, `:q` and `:wq` work as usual. `:qa!` and |ZQ| quit
+without the finish screen.
 
 THE OVERVIEW                                              *fathom-pr-overview*
 
-`<leader>vo` or |:Fathom-overview| lays the pull request over the diff. Its
-pinned header has the title and state, author, base and head, commit,
-diffstat, checks, review state, open threads and the cache's age; below
-come the description and every comment, review and push, oldest first.
+`<leader>vo` or |:Fathom-overview| opens the overview in a window over the
+diff. The header shows the title, state, author, base and head, commit,
+diffstat, checks, review state, open threads and the age of the cache. Below
+it are the description and every comment, review and push, oldest first.
 
     Key       Does ~
     `]]` `[[`     Next, previous entry
     `c`         Write a PR comment. It posts at once and shows as
-              "posting" until GitHub answers; a failure keeps the text
-              for `c` to reopen
+              "posting" until GitHub answers. If posting fails, `c`
+              reopens your text, even after you restart Neovim
     `R`         Pull from GitHub again
     `gx`        Open the pull request in the browser
     `q`         Close
 
 THREADS IN THE DIFF                                           *fathom-threads*
 
-Signs mark your drafts and GitHub's threads, one color each for a draft, an
-open thread, a resolved thread and an outdated one. With `ui.virtual_text`
-on, the text shows under the line instead and the other pane is padded to
-stay aligned. `]n` and `[n` go to the next and previous draft or thread,
-across files.
+Signs mark your drafts and GitHub's threads. Drafts, open threads, resolved
+threads and outdated threads each have their own color. If `ui.virtual_text`
+is on, the text shows under the line instead, and fathom pads the other pane
+to keep the two aligned. Signs also show in ordinary file buffers.
+`]n` and `[n` go to the next and previous draft or thread, across files.
 
-`<leader>vt` opens the thread under the cursor in a float below the line
-(above it near the bottom of the window): the thread's state in the title,
-its comments, and your draft marked "draft, sent with the review".
+A comment belongs to the commit under review, even if you have edited the
+file. fathom puts it on the line of that commit that matches the cursor's
+line, and signs move with their code. A line that exists only in your edit
+has no matching line, so fathom refuses the comment and says why. Comment on
+a line of the commit instead, or on the file (`<leader>vF`). If the pull
+request has newer commits than the one you are reading, its threads show on
+the matching lines of your version.
+
+`<leader>vt` opens the thread under the cursor in a float below the line, or
+above it near the bottom of the window. The title shows the thread's state.
+The float shows the comments, and your draft marked "draft, sent with the
+review".
 
     Key       Does ~
-    `r`         Reply, as a draft sent with the review. With a reply draft
-              already on the thread, open that draft instead
+    `r`         Reply, as a draft sent with the review. If you already
+              have a reply draft on the thread, open that draft
     `e`         Edit your draft
     `]n` `[n`     Move the float to the next, previous thread
     `q` <Esc>     Close
 
-WHEN THE PULL REQUEST MOVES ON                                *fathom-forward*
+NEW COMMITS ON THE PULL REQUEST                               *fathom-forward*
 
-A pull that sees a new head says so ("#18 moved 2 commits ahead") and
-names the key that follows it. Following is local: each draft travels
-through the diff between the two commits to its new line, and one whose
-lines changed becomes outdated, to be fixed or dropped before GitHub takes
-the review. Not following sends against the commit you read.
+When a pull finds new commits, fathom tells you ("#18 moved 2 commits ahead")
+and names the key that moves your review to them. If you do not move it, the
+review is sent against the commit you read.
+
+Moving the review changes nothing on GitHub. fathom uses the diff between the
+two commits to find each draft's new line. If a draft's lines changed, the
+draft becomes outdated. You must fix or delete outdated drafts before you can
+send the review to GitHub.
 
                                                              *:Fathom-forward*
-:Fathom forward             Follow the pull request to its new head
-                            (`<leader>vf`). The worktree fast-forwards and
-                            the diff reopens there. Refused while the
-                            worktree has uncommitted changes, is on another
-                            commit than the review's, or has a submit
-                            recorded. A force-pushed head is followed with
-                            `git reset --keep` when the worktree has no
-                            commits of its own.
+:Fathom forward             Move the review to the pull request's new head
+                            (`<leader>vf`). This fast-forwards the worktree
+                            and reopens the diff. If the head was
+                            force-pushed and the worktree has no commits of
+                            its own, fathom uses `git reset --keep`.
 
-:Fathom forward force       Follow a force-pushed head although the
-                            worktree has commits of its own; they leave its
-                            branch.
+                            fathom refuses to move the review if:
+                            - the worktree has unsaved or uncommitted changes
+                            - the worktree is on a different branch or commit
+                              than the review
+                            - the new head has a file that is ignored or
+                              untracked in the worktree
+                            - a submit is recorded
+
+:Fathom forward force       Move to a force-pushed head even though the
+                            worktree has commits of its own. This removes
+                            those commits from its branch. fathom refuses if
+                            it cannot tell that the branch is the pull
+                            request's.
 
                                                                 *:Fathom-move*
-:Fathom move                Put the draft picked with `m` on the finish
-:'<,'>Fathom move           screen on the cursor's line, or on the selected
-                            lines (`<leader>vm`).
+:Fathom move                Move a draft to the cursor's line, or to the
+:'<,'>Fathom move           selected lines (`<leader>vm`). Pick the draft
+                            first, with `<leader>m` on the finish screen.
 
 ==============================================================================
 4. THE FINISH SCREEN                                           *fathom-finish*
 
-A box with a pinned header over a scrolling list. The header names the
-pull request, repository, commit and branch, the decision, where the review
-will go, and what <CR> will do; that line turns into progress while
-sending. The list holds the review body, then the drafts.
+The finish screen has a header and, below it, the review as editable text.
+The header shows the pull request, repository, commit, branch, decision and
+destinations. It also says what sending will do, and shows progress while
+fathom sends.
 
-    Key       Does ~
-    `c` `r` `a`     Decide: comment, request changes, approve
-    `p`         Agent prompt on or off (offered only when there is one)
-    `g`         GitHub on or off (pull requests only)
-    `y`         Clipboard on or off
-    <CR>      Send. Each destination shows a spinner, then a check mark,
-              or a cross and the reason. All good: the screen closes and
-              the drafts go to the archive. Otherwise what worked switches
-              off and <CR> tries the rest again
-    `e`         Write the review body
-    `j` `k` `G`     Move through the drafts
-    <Space>   Unfold a draft's code and full text
-    `o`         Jump to the draft in the diff
-    `m`         Pick a draft to place with |:Fathom-move|
-    `b`         Move the draft into the review body
-    `D`         Delete the draft, to the archive (|:Fathom-restore|)
-    `I`         Open a GitHub issue from the draft (pull requests only)
-    `q`         Pause: drafts, marks and edits stay
-    `x`         Archive the drafts and end the review; refused while a
-              submit is unfinished
-    <Esc>     Back to the diff
+The review body comes first and may stay empty. Each comment follows under a
+heading, with the code it is about. fathom saves your edits as you make them.
 
-Unless you change them: started from an agent's Ctrl+G, the agent prompt
-is on and nothing else; a pull request started otherwise goes to GitHub; a
-local review started otherwise goes to the clipboard.
+- `dd` on a heading moves the comment to the archive (|:Fathom-restore|), and
+  |u| brings it back. You cannot edit a heading in any other way.
+- |za| folds a comment. |zM| and |zR| fold and unfold all of them.
+- `:w` saves. `:q` and `:wq` go back to the diff without sending.
+
+    Key           Does ~
+    `<leader>c`     Decide: comment
+    `<leader>r`     Decide: request changes
+    `<leader>a`     Decide: approve
+    `<leader>p`     Agent prompt on or off (offered only when there is one)
+    `<leader>g`     GitHub on or off (pull requests only)
+    `<leader>y`     Clipboard on or off
+    `<leader><CR>`  Send. Each destination shows a spinner, then a check
+                  mark, or a cross and the reason. If all succeed, the
+                  screen closes and the drafts go to the archive. If one
+                  fails, the ones that succeeded switch off, and
+                  `<leader><CR>` tries the rest again
+    `<leader>o`     Jump to the comment under the cursor in the diff
+    `<leader>m`     Pick that comment to place with |:Fathom-move|
+    `<leader>b`     Move it into the review body
+    `<leader>i`     Open a GitHub issue from it (pull requests only). The
+                  issue links the lines and the pull request
+    `<leader>q`     Pause: drafts, marks and edits stay
+    `<leader>x`     Archive the drafts and end the review; refused while a
+                  submit is unfinished
+    `<leader>?`     List these keys
+
+GitHub accepts an approval with no text. A comment or a request for changes
+needs a body or at least one comment. GitHub refuses an approval of your own
+pull request.
+
+The default destination depends on where you started the review:
+
+- From an agent's Ctrl+G: the agent prompt.
+- A pull request from anywhere else: GitHub.
+- A local review from anywhere else: the clipboard.
 
 INTO THE AGENT'S PROMPT                                         *fathom-agent*
 
-`:Fathom` notes which buffer it was run from, and offers the agent prompt,
-switched on, only when that buffer is one:
+fathom offers the agent prompt only if you ran `:Fathom` in an agent's prompt
+buffer. It is then on by default. fathom recognizes the buffer by:
 
     Codex         its path, `~/.codex/editor/.tmp*.md`
     pi            its path, `*/pi-editor-*/prompt.md`, or `AI_AGENT=pi`
@@ -201,37 +252,44 @@ switched on, only when that buffer is one:
     Claude Code   `AI_AGENT=claude-code*` or `CLAUDECODE=1`
 
 The environment variables count only for a markdown buffer under a temp
-directory ($TMPDIR, /tmp). The export (|fathom-export|) is written into the
-prompt and Neovim exits with status 0, which agents need to keep the edit.
+directory ($TMPDIR, /tmp). fathom writes the export (|fathom-export|) into
+the prompt and exits Neovim with status 0. Agents discard the edit on any
+other status.
 
 ONTO GITHUB                                                    *fathom-submit*
 
-A submit is at most three requests: a pending review on the review's commit
-with the new threads, the replies, then the submission with the decision
-and body. First every anchor is checked against the diff, locally:
+fathom first checks each draft's position against the diff, locally. It then
+sends at most three requests: a pending review with the new threads, the
+replies, and the submission with your decision and body.
 
-- A line outside the diff becomes a file-level comment beginning
-  `path:line`; a file outside the diff goes into the body as `path:line`.
-- Drafts other than notes begin with their type, e.g. `**[ISSUE]**`.
-- If your checkout has commits the pull request lacks, the header says
-  `N unpushed`: the drafts are carried to the PR head and sent there, and
-  those on lines only your unpushed commits have go into the body.
+- If a line is outside the diff, the comment becomes a file-level comment
+  that begins with `path:line`. If the file is outside the diff, the comment
+  goes into the body as `path:line`.
+- Drafts other than notes begin with their type, for example `**[ISSUE]**`.
+- If your checkout has commits that the pull request lacks, the header says
+  `N unpushed`. fathom moves the drafts to the PR head and sends them there.
+  Drafts on lines that exist only in unpushed commits go into the body.
 
-"Submitting" is written to the review file before the first request. After
-an interruption the next <CR> asks GitHub what arrived and sends only the
-rest; until then the drafts are frozen, while the body and decision may
-still change. A pending review fathom did not start is reported and left
-alone: submit or discard it on GitHub, then try again. A draft GitHub keeps
-refusing stops the submit with an error that names it and `b`.
+fathom records the submit in the review file before the first request. If the
+submit is interrupted, the next `<leader><CR>` asks GitHub what arrived and
+sends only the rest, to the same commit and lines. Until then you cannot
+change the drafts, but you can change the body and decision.
+
+fathom does not touch a pending review that it did not start. Submit or
+discard that review on GitHub, then try again. If GitHub keeps refusing a
+draft, the submit stops with an error that names the draft. `<leader>b` moves
+that draft into the body. If you submit fathom's pending review in the browser
+yourself, the finish screen says what is missing from it. It keeps the drafts
+for you to copy or archive.
 
 ==============================================================================
 5. LOCAL REVIEWS                                                *fathom-local*
 
-Local reviews share the pull request machinery: drafts in a review file,
-signs, the thread float, `]n` and `[n`, `m` and |:Fathom-move|,
-|:Fathom-restore|, and the finish screen without GitHub. Reopened after the
-branch moved, a local review carries its drafts to the new commit; any that
-cannot be carried come back outdated.
+Local reviews have the same drafts, signs, thread float and keys as pull
+request reviews. |:Fathom-move| and |:Fathom-restore| work too. The finish
+screen does not offer GitHub. If the branch has moved when you reopen a local
+review, fathom moves the drafts to the new commit. Drafts it cannot move
+become outdated.
 
                                                                 *:Fathom-open*
 :Fathom open                The working tree: staged and unstaged changes
@@ -251,21 +309,23 @@ cannot be carried come back outdated.
                             its base.
 
 :Fathom branch {target} [{base}]
-                            {target} against {base}, or else `branch.base`,
-                            `origin/HEAD`, `main` or `master`. The checked-
-                            out branch is compared from where it left its
-                            base to the working tree, uncommitted edits
-                            included; any other branch commit to commit,
-                            without touching the checkout.
+                            Compare {target} with {base}. Without {base},
+                            fathom uses `branch.base`, `origin/HEAD`, `main`
+                            or `master`. For the checked-out branch, the diff
+                            runs from where it left its base to the working
+                            tree, with uncommitted edits. For any other
+                            branch, fathom compares commits and does not
+                            touch the checkout.
 
 NOTES ON ANY FILE                                               *fathom-notes*
 
                                                                 *:Fathom-note*
-:Fathom note                Comment on the cursor's line of any file in the
-:'<,'>Fathom note           repository, or on the selected lines; no diff
-                            needed. The note joins the working tree's
-                            review and keeps to its line when you edit and
-                            write the file.
+:Fathom note                Comment on the cursor's line, or on the selected
+:'<,'>Fathom note           lines, in any file of the repository. You do not
+                            need a diff open. The note joins the working
+                            tree's review, and stays with its line when you
+                            edit and write the file. Write a new line with
+                            `:w` before you add a note to it.
 
 ==============================================================================
 6. COMMANDS                                                  *fathom-commands*
@@ -279,20 +339,19 @@ local reviews: |:Fathom-open|, |:Fathom-commits|, |:Fathom-branch|,
 :Fathom overview            The pull request overview (|fathom-pr-overview|).
 
                                                                 *:Fathom-pull*
-:Fathom pull                Pull the open pull request from GitHub in the
-                            background, as `R` does in the overview: the
-                            cache, its age, and a new head announced as
-                            usual. Says when the pull lands or why it
-                            failed (`<leader>vp`).
+:Fathom pull                Refresh the pull request from GitHub in the
+                            background (`<leader>vp`), as `R` does in the
+                            overview. fathom tells you when the pull is
+                            done, why it failed, and if there is a new head.
 
                                                                *:Fathom-close*
 :Fathom close               The finish screen, as `<leader>vq`.
 
                                                              *:Fathom-restore*
 :Fathom restore             Bring back a deleted draft, or a review archived
-                            with `x`, into the review open now. A draft from
-                            a commit the review has since left comes back
-                            outdated.
+                            with `<leader>x`, into the open review. A draft
+                            from a commit that the review has moved past
+                            comes back outdated.
 
                                                                 *:Fathom-view*
 :Fathom view reset          Bring back the review's diff panes and file
@@ -319,18 +378,18 @@ local reviews: |:Fathom-open|, |:Fathom-commits|, |:Fathom-branch|,
 :Fathom clear               Archive every draft of the current review.
 
 Without a UI, `nvim -l lua/fathom/cli.lua prefetch 18` fetches pull request
-18, makes its worktree and fills its cache, so `:Fathom 18` opens at once.
+18, makes its worktree and fills its cache. `:Fathom 18` then opens from the
+cache.
 
 ==============================================================================
 7. KEYS                                                       *fathom-keymaps*
 
-The diff panes hold the real files and stay editable. fathom maps none of
-Vim's commands (|index|) or Neovim's |default-mappings| in them; a test
-checks every default against both. Its keys are local to the review's diff
-buffers (and the file panel, for marks and moving between files), under
-`<leader>v` plus `]n` `[n` and `]F` `[F`, and go away when the review closes.
-Single keys appear only in fathom's own windows: the finish screen, the
-overview, the thread float and the comment float.
+fathom does not map over Vim's commands (|index|) or Neovim's
+|default-mappings| in the diff panes. Its keys are under `<leader>v`, plus
+`]n` `[n` and `]F` `[F`. They exist only in the review's diff buffers, and in
+the file panel for marks and moving between files. fathom removes them when
+the review closes. The overview, the thread float and the comment float have
+single-key shortcuts. The finish screen's actions are under `<leader>`.
 
 Each action in `keymaps` takes a key, a list of keys, or `false` for none.
 
@@ -360,7 +419,7 @@ REVIEW BUFFERS                                         *fathom-keymaps-review*
     `thread_open`           `<leader>vt`    The thread or draft on this line
     `forward`               `<leader>vf`    Follow the PR to its new head
     `pull`                  `<leader>vp`    Pull the PR from GitHub
-    `move_draft`            `<leader>vm`    Put the draft picked with `m` here
+    `move_draft`            `<leader>vm`    Put the picked draft here
     `close`                 `<leader>vq`    Finish, as `:q` and `:wq`
     `show_help`             `<leader>v?`    List these keys
     `next_comment`          `]n`            Next draft or thread, any file
@@ -373,32 +432,39 @@ REVIEW BUFFERS                                         *fathom-keymaps-review*
 The `add_*` actions and `move_draft` work in Visual mode too, on the
 selected lines; the rest are Normal mode keys.
 
-codediff's own view keys, set in its config, work in a review too, except
-the ones that are Vim's or Neovim's: `q` `t` `gf` `]f` `[f` `-` `gc` `gm`
-and `g?` do there what they do anywhere else. To have one of those actions
-in a review, give it another key: >lua
+codediff's own view keys also work in a review, except those that replace
+Vim's or Neovim's keys: `q` `t` `gf` `]f` `[f` `-` `gc` `gm` and `g?`. To use
+one of those codediff actions in a review, give it another key: >lua
     require("codediff").setup({ keymaps = { view = {
       toggle_layout = "<leader>i",
       next_file = "<leader>j", -- every file, marked or not
     } } })
-<codediff's `]c` `[c` `do` and `dp` do what |diff-mode|'s do, and stay. So do
-its list keys in the file panel (<CR> opens a file, `i` switches between list
-and tree). A diff you open with `:CodeDiff` yourself keeps all its keys.
+<codediff's `]c` `[c` `do` and `dp` stay, because they do the same as in
+|diff-mode|. Its list keys in the file panel stay too: <CR> opens a file, and
+`i` switches between list and tree. A diff that you open with `:CodeDiff`
+keeps all of codediff's keys.
 
-Closing the review tab some other way, with |:tabclose| for example, skips
-the finish screen: the drafts stay and the next open resumes them.
+If you close the review tab another way, for example with |:tabclose|, the
+finish screen does not open. The drafts stay, and the review resumes the next
+time you open it.
 
-`]f` is also Vim's `gf` and <Tab> is CTRL-I, so neither is a fathom default;
-you may still map them.
+fathom does not use `]f` or <Tab> by default, because `]f` is also Vim's `gf`
+and <Tab> is CTRL-I. You can still map them.
 
 THE COMMENT FLOAT                                       *fathom-keymaps-popup*
 
 The comment float is a `markdown` buffer, so your markdown |FileType|
-autocommands run in it. `:w` keeps the text; `:wq` saves the comment.
+autocommands run in it. `:w` saves the comment, and `:wq` saves it and closes
+the float. If fathom cannot save the comment, the float stays open and says
+why.
+
+If you close the float with `q`, <Esc> or `:q!`, fathom keeps the unsaved text
+until you quit Neovim. The text comes back the next time you comment on the
+same lines, and |u| removes it.
 
     Option                  Default     Does ~
-    `popup_submit`            `<C-s>`       Save the comment         (i, n)
-    `popup_cancel`            `q` <Esc>     Cancel, in Normal mode   (n)
+    `popup_submit`            `<C-s>`       Save and close           (i, n)
+    `popup_cancel`            `q` <Esc>     Close, in Normal mode    (n)
     `popup_cycle_type`        `<Tab>`       Next type                (i, n)
     `popup_cycle_type_prev`   `<S-Tab>`     Previous type            (i, n)
 
@@ -418,8 +484,8 @@ autocommands run in it. `:w` keeps the text; `:wq` saves the comment.
     })
 <
 comment_order ~
-    The comment float's types in <Tab> order, the first being the default.
-    The types are issue, suggestion, question, note and praise.
+    The comment float's types, in <Tab> order. The first is the default. The
+    types are issue, suggestion, question, note and praise.
 
                                                             *fathom-config-ui*
 ui.virtual_text ~
@@ -432,15 +498,16 @@ pr.repo_dirs ~
     checkout of owner/repo. Default `{}`.
 
 pr.worktree_cmd ~
-    `function(branch, base)` returning a command that makes a worktree and
-    prints its path last. Default nil: `git worktree add` beside the
+    `function(branch, base)` that returns a command. The command must make a
+    worktree with {branch} started at the revision {base}, and print the
+    worktree's path last. Default nil: `git worktree add` beside the
     repository.
 
 pr.first_open_wait_ms ~
-    How long the first open of a pull request, with no cache, waits for
-    GitHub to name its base and head. Past it, only the PR head and the
-    default branch are fetched, and the diff reopens if GitHub later names
-    another base. Default 300.
+    How long to wait for GitHub to name the base and head when a pull request
+    has no cache. After that, fathom fetches only the PR head and the default
+    branch. If GitHub later names another base, the diff reopens once you are
+    in it and not typing. Default 300.
 
                                                         *fathom-config-branch*
 branch.base ~
@@ -448,20 +515,20 @@ branch.base ~
     then `main` or `master`.
 
 branch.pick_base ~
-    After the branch picker, ask for the base in a second one. Default
+    Ask for the base in a second picker, after the branch picker. Default
     false.
 
                                                          *fathom-config-focus*
 focus.enabled ~
-    Have `:Fathom {n}` read the pull request body's `## Review focus`
-    section (`### Core` and `### Peripheral` lists of `path` - intent
-    bullets) and list Core files first, then Peripheral, then the rest,
-    each with its intent. Default false.
+    Order the file panel by the `## Review focus` section of the pull
+    request's body. The section has `### Core` and `### Peripheral` lists of
+    `path` - intent bullets. The panel lists Core files first, then
+    Peripheral, then the rest, each with its intent. Default false.
 
 focus.file ~
-    A JSON file with `core` and `peripheral` lists of `{ path, intent }` to
-    read instead of the body. Paths may be globs; one ending in `/` stands
-    for its directory.
+    A JSON file to read instead of the body, with `core` and `peripheral`
+    lists of `{ path, intent }`. Paths may be globs. A path that ends in `/`
+    stands for its directory.
 
                                                         *fathom-config-export*
 export.header ~
@@ -478,8 +545,8 @@ export.on_export ~
 ==============================================================================
 9. HIGHLIGHTS                                              *fathom-highlights*
 
-Each group is a default link, so a colorscheme or your config that sets it
-first keeps its own.
+Each group is a default link. If your colorscheme or config sets a group,
+fathom keeps that setting.
 
   Group                   Links to           Used for ~
   `FathomIssue`             DiagnosticWarn     The issue type
@@ -501,7 +568,7 @@ first keeps its own.
 ==============================================================================
 10. THE EXPORT                                                 *fathom-export*
 
-The agent's prompt, the clipboard and `<leader>vy` all get one markdown
+The agent's prompt, the clipboard and `<leader>vy` all get the same markdown
 text: >markdown
     Here is my review of your changes. Work through each comment below.
 
@@ -512,38 +579,43 @@ text: >markdown
     2. **[SUGGESTION]** `lua/queue.lua:~8-~12` - the old loop read better
     3. **[NOTE]** `docs/queue.md` - still describes the old order
 <
-`~` marks the old (left) side, `start-end` a range, and a comment without
-a line is about the whole file. Outdated drafts carry "(outdated)".
+`~` marks the old (left) side, and `start-end` is a range. A comment without a
+line is about the whole file. Outdated drafts are marked "(outdated)".
 
 ==============================================================================
 11. FILES                                                     *fathom-storage*
 
-Plain JSON, each with a `version` field, written atomically. Under
-`stdpath("data")/fathom/{repo}/`: >
+fathom stores plain JSON. Each file has a `version` field and is written
+atomically. These are under `stdpath("data")/fathom/{repo}/`: >
     pr-{n}.json             a pull request's review
     local-{key}.json        a local review; {key} is the checked-out branch
                             (`:Fathom open`, notes), {branch}...{base}
                             (`:Fathom branch`) or {A}..{B} (`:Fathom commits`)
     {review}.reviewed.json  the review's reviewed marks
-    archive/                sent, `x`, `D` and `:Fathom clear`
+    archive/                sent, `<leader>x`, `dd` and `:Fathom clear`
 <
-A pull request's cache is `stdpath("cache")/fathom/{repo}/pr-{n}.json`,
-replaced whole by each pull. {repo} is owner/name from the upstream or
-origin remote, or `local/{name}-{hash}` without a remote. Comments saved by
-fathom before review files existed are not read, moved or deleted.
+A pull request's cache is `stdpath("cache")/fathom/{repo}/pr-{n}.json`. Each
+pull replaces the whole file. {repo} is owner/name from the upstream or
+origin remote, or `local/{name}-{hash}` without a remote. fathom does not
+read, move or delete comments from before review files existed.
+
+You can have the same review open in two Neovims. Each save merges with what
+the other one saved, and only one of them can submit the review. If both
+change the text of the same comment, fathom keeps the text saved last and
+moves the other to the archive.
 
 ==============================================================================
 12. REVIEWED MARKS                                           *fathom-reviewed*
 
-Done with a file? `<leader>vr` puts a check mark on it in the file panel
-and opens the next file without one; on a marked file it takes the mark
-off. `]F` and `[F` skip marked files; codediff's `next_file` and `prev_file`
-do not, once given keys of their own (|fathom-keymaps-review|).
-They work in the file panel too, unless codediff maps the same key there.
+`<leader>vr` marks the file as reviewed, with a check mark in the file panel,
+and opens the next unmarked file. On a marked file, it removes the mark. `]F`
+and `[F` skip marked files. codediff's `next_file` and `prev_file` do not skip
+them, if you give those actions keys (|fathom-keymaps-review|). These keys
+work in the file panel too, unless codediff maps the same key there.
 
-A mark holds for the exact contents of both sides of the diff; change
-either side and it lapses. Ending the review on the finish screen and
-`:Fathom clear` remove the marks.
+A mark applies to the exact contents of both sides of the diff. If either
+side changes, the mark is removed. Ending the review on the finish screen and
+`:Fathom clear` also remove the marks.
 
 ==============================================================================
 13. DEVELOPING                                                  *fathom-tests*
@@ -555,9 +627,13 @@ The tests run on mini.test; the first `make` clones the dependencies into
     make test-live   against GitHub, tests/live/; opt-in
     make bench       time :Fathom until the diff shows; never fails
 <
-`make test-live` needs `gh auth` and works only in the private sandbox
-repository tjmisko/fathom-ops, where it opens pull requests and reviews,
+`make test-live` needs `gh auth`. It works only in the private sandbox
+repository tjmisko/fathom-sandbox, where it opens pull requests and reviews,
 then closes them and deletes their branches.
+
+Some end-to-end tests compare the screen with files in
+`tests/e2e/screenshots/`. After a deliberate UI change, delete the affected
+file and run the tests again to write a new one.
 
 ==============================================================================
  vim:tw=78:ts=8:ft=help:norl:

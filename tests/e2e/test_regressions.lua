@@ -126,7 +126,7 @@ T["should keep the working tree's buffer editable during the review and after it
   eq(child.lua_get(string.format("{ vim.bo[%d].modifiable, vim.bo[%d].readonly }", buf_new, buf_new)), { true, false })
   child.type_keys("\\vq")
   E.wait_for([[vim.bo.filetype == "fathom_finish"]], "the finish screen")
-  child.type_keys("x")
+  child.type_keys("\\x")
   E.wait_for([[vim.fn.tabpagenr("$") == 1]], "the review ended")
   if child.api.nvim_buf_is_valid(buf_new) then
     eq(child.lua_get(string.format("{ vim.bo[%d].modifiable, vim.bo[%d].readonly }", buf_new, buf_new)), { true, false })

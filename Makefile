@@ -4,7 +4,7 @@
 #   make test-e2e    a real codediff.nvim in child Neovims
 #   make test-file   one file: make test-file FILE=tests/test_config.lua
 #   make test-all    unit and e2e
-#   make test-live   real GitHub, in the sandbox tjmisko/fathom-ops (needs gh)
+#   make test-live   real GitHub, in the sandbox tjmisko/fathom-sandbox (needs gh)
 #   make bench       how long :Fathom takes to show a diff; never fails
 
 SCRATCH := $(CURDIR)/.tests

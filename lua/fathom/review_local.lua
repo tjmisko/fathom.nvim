@@ -13,6 +13,8 @@
 -- A review reopened on another commit than it was pinned to (a branch that
 -- moved, or reviewed once checked out and once not) carries its drafts there
 -- with the core's anchor carrying, marking what cannot be carried outdated.
+-- The old side moves too (HEAD after a commit, the merge base after a merge):
+-- the review records its commit, and old-side drafts are carried the same way.
 --
 -- Git runs here synchronously and locally, like the rest of the local open
 -- path; nothing here touches the network.
@@ -148,7 +150,15 @@ function M.target_worktree(root)
     return nil, "No commit checked out in " .. root
   end
   return {
-    target = { kind = "local", repo = repo.slug, key = branch, commit = M.WORKTREE, base = "HEAD" },
+    target = {
+      kind = "local",
+      repo = repo.slug,
+      key = branch,
+      commit = M.WORKTREE,
+      base = "HEAD",
+      old_commit = commit_of(root, "HEAD"),
+      root = root,
+    },
     repo = repo,
     base = "HEAD",
     title = branch == "HEAD" and "working tree" or ("working tree of " .. branch),
@@ -166,13 +176,14 @@ function M.target_commits(root, rev_old, rev_new)
   if not repo then
     return nil, "Not in a git repository"
   end
-  local old = commit_of(root, rev_old)
+  -- A tree, not a commit: the empty one, before the first commit.
+  local old = commit_of(root, rev_old) or git_out(root, { "rev-parse", "--verify", "--quiet", rev_old .. "^{tree}" })
   local new = commit_of(root, rev_new)
   if not old or not new then
     return nil, string.format("No commit %s", not old and rev_old or rev_new)
   end
   return {
-    target = { kind = "local", repo = repo.slug, key = old .. ".." .. new, commit = new, base = old },
+    target = { kind = "local", repo = repo.slug, key = old .. ".." .. new, commit = new, base = old, old_commit = old, root = root },
     repo = repo,
     base = old,
     title = old:sub(1, 7) .. ".." .. new:sub(1, 7),
@@ -209,6 +220,7 @@ function M.target_branch(root, base, target)
     local merge_base = git_out(root, { "merge-base", base, "HEAD" })
     worktree.base = merge_base ~= "" and merge_base or base
     worktree.target.base = base
+    worktree.target.old_commit = commit_of(root, worktree.base)
     worktree.title = worktree.target.key .. " against " .. base
     worktree.target.key = M.key_branch(worktree.target.key, base)
     return worktree
@@ -218,10 +230,19 @@ function M.target_branch(root, base, target)
     return nil, "No branch " .. target
   end
   local merge_base = git_out(root, { "merge-base", base, commit })
+  local old_side = (merge_base and merge_base ~= "") and merge_base or base
   return {
-    target = { kind = "local", repo = repo.slug, key = M.key_branch(target, base), commit = commit, base = base },
+    target = {
+      kind = "local",
+      repo = repo.slug,
+      key = M.key_branch(target, base),
+      commit = commit,
+      base = base,
+      old_commit = commit_of(root, old_side),
+      root = root,
+    },
     repo = repo,
-    base = (merge_base and merge_base ~= "") and merge_base or base,
+    base = old_side,
     title = target .. " against " .. base,
   }
 end
@@ -283,14 +304,15 @@ end
 ---@param to string
 ---@return string|nil
 local function diff_between(root, from, to)
-  local args = { "diff", "--no-color", "--no-ext-diff", "-M" }
+  local args = vim.list_extend({ "diff" }, require("fathom.core.anchor").DIFF_ARGS)
   if from == M.WORKTREE and to == M.WORKTREE then
     return ""
   end
   if to == M.WORKTREE then
     table.insert(args, from)
   elseif from == M.WORKTREE then
-    vim.list_extend(args, { "-R", to })
+    -- -R swaps the prefixes as well; swapped twice they come out as usual.
+    vim.list_extend(args, { "-R", "--src-prefix=b/", "--dst-prefix=a/", to })
   else
     vim.list_extend(args, { from, to })
   end
@@ -306,22 +328,69 @@ local function diff_between(root, from, to)
   return result.stdout or ""
 end
 
----Bring a saved local review to the commit it is opened on: carry its drafts
----there, or mark them outdated when the diff cannot be read. Saves when it
----moved. A review with a submit recorded is left alone.
+---How the old side of a review moved to the commit `old_now`: the diff its
+---old-side drafts are carried through, nil when it did not move. When git
+---cannot tell (the old commit is gone) those drafts are marked outdated here.
+---@param root string
+---@param review fathom.Review
+---@param old_now string|nil
+---@return string|nil base_diff
+---@return boolean moved
+local function old_side_diff(root, review, old_now)
+  if not old_now or not review.old_commit or review.old_commit == old_now then
+    return nil, false
+  end
+  local base_diff = diff_between(root, review.old_commit, old_now)
+  for _, draft in ipairs(base_diff and {} or review.drafts) do
+    if draft.anchor and draft.anchor.line and draft.anchor.side == "LEFT" then
+      draft.outdated = true
+    end
+  end
+  return base_diff, true
+end
+
+---Before a draft is placed: carry the old-side drafts to the old side as it is
+---now, so all of them count from one commit. Only `:Fathom open` shows a HEAD
+---that moves while it is open; the others show the commit they opened with.
+---Changes `review`; the caller saves it.
+---@param review fathom.Review
+---@param target fathom.ReviewTarget
+function M.old_side_follow(review, target)
+  if target.kind ~= "local" or not target.root or review.submission then
+    return
+  end
+  local old_now = target.base == "HEAD" and commit_of(target.root, "HEAD") or target.old_commit
+  local base_diff, moved = old_side_diff(target.root, review, old_now)
+  if moved then
+    require("fathom.core.review").review_carry(review, review.commit, "", nil, { base_diff = base_diff })
+  end
+  review.old_commit = old_now or review.old_commit
+end
+
+---Bring a saved local review to the commits it is opened on, both sides:
+---carry its drafts there, or mark them outdated when the diff cannot be read.
+---Saves when it moved. A review with a submit recorded is left alone.
 ---@param root string
 ---@param target fathom.ReviewTarget
 ---@return string|nil message what happened, for a notification
 function M.review_carry_to(root, target)
   local core_review = require("fathom.core.review")
   local review = core_review.review_load_local(target.repo, target.key)
-  if not review or review.commit == target.commit or review.submission then
+  if not review or review.submission then
     return nil
   end
-  local diff = diff_between(root, review.commit, target.commit)
+  local base_diff, old_moved = old_side_diff(root, review, target.old_commit)
+  local new_moved = review.commit ~= target.commit
+  -- Not recorded by an earlier fathom: from here on it is.
+  local old_unknown = review.old_commit == nil and target.old_commit ~= nil
+  if not new_moved and not old_moved and not old_unknown then
+    return nil
+  end
+  review.old_commit = target.old_commit or review.old_commit
+  local diff = not new_moved and "" or diff_between(root, review.commit, target.commit)
   local result
   if diff then
-    result = core_review.review_carry(review, target.commit, diff)
+    result = core_review.review_carry(review, target.commit, diff, nil, { base_diff = base_diff })
   else
     -- The old commit is gone: nothing can be carried.
     result = { carried = {}, outdated = {} }
@@ -340,8 +409,11 @@ function M.review_carry_to(root, target)
   if not ok then
     return "Could not save the review: " .. tostring(err)
   end
-  if #result.outdated == 0 then
+  if #result.outdated == 0 or not (new_moved or old_moved) then
     return nil
+  end
+  if not new_moved then
+    return string.format("The old side moved to %s: %d outdated (the finish screen marks them)", target.old_commit:sub(1, 7), #result.outdated)
   end
   return string.format(
     "The review moved to %s: %d draft%s carried, %d outdated (the finish screen marks them)",
@@ -358,6 +430,7 @@ end
 ---@field prompt_buf integer|nil
 ---@field quit_after boolean
 ---@field at integer when it was asked for (vim.uv.now)
+---@field tabs_before table<integer, true>|nil the tabs open then; none of them is its tab
 
 ---A local review whose codediff tab has not opened yet.
 ---@type FathomLocalPending|nil
@@ -409,9 +482,10 @@ end
 
 ---Close the local review's tab and forget it. Quits Neovim when :Fathom ran
 ---from the command line.
-function M.session_close()
+---@param ended FathomLocalSession|nil the session to close; nothing happens when it is not the open one. nil closes the open one
+function M.session_close(ended)
   local session = M.session
-  if not session then
+  if not session or (ended ~= nil and ended ~= session) then
     return
   end
   M.session_forget()

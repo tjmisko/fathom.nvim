@@ -1,5 +1,5 @@
 -- Live tests of the GitHub submit against the private sandbox repository
--- tjmisko/fathom-ops (make test-live; never part of make test or test-e2e).
+-- tjmisko/fathom-sandbox (make test-live; never part of make test or test-e2e).
 -- They need `gh auth` for an account that can push there. Each case pushes
 -- its own base and head branches, opens a PR between them, and closes the PR
 -- and deletes both branches when done. Nothing else on GitHub is touched.
@@ -17,7 +17,7 @@ local core_storage = require("fathom.core.storage")
 local signs = require("fathom.ui.signs")
 local thread_view = require("fathom.ui.thread")
 
-local REPO = "tjmisko/fathom-ops"
+local REPO = "tjmisko/fathom-sandbox"
 local TIMEOUT_MS = 60000
 
 -- live.txt on the base branch: 40 lines. The head changes lines 5-7, so the
@@ -60,8 +60,9 @@ end
 
 ---Push a base and a head branch with unique names and open a PR between them.
 ---@param name string
+---@param renamed_to string|nil the head also renames live.txt to this
 ---@return { number: integer, base: string, head: string, head_oid: string, diff: string, id: string }
-local function pr_open(name)
+local function pr_open(name, renamed_to)
   local stamp = string.format("%s-%06d", os.date("%Y%m%d%H%M%S"), math.random(0, 999999))
   local base = "fathom-live/" .. stamp .. "-" .. name .. "-base"
   local head = "fathom-live/" .. stamp .. "-" .. name .. "-head"
@@ -79,7 +80,10 @@ local function pr_open(name)
   for i = 5, 7 do
     lines[i] = "changed " .. i
   end
-  vim.fn.writefile(lines, checkout .. "/live.txt")
+  if renamed_to then
+    run({ "git", "mv", "live.txt", renamed_to }, checkout)
+  end
+  vim.fn.writefile(lines, checkout .. "/" .. (renamed_to or "live.txt"))
   run({ "git", "commit", "-q", "-am", "live: change lines 5-7" }, checkout)
   run({ "git", "push", "-q", "origin", head }, checkout)
   table.insert(opened.branches, head)
@@ -99,7 +103,7 @@ local function pr_open(name)
     end)
   end)
   local data = graphql("query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ pullRequest(number:$number){ id headRefOid } } }", {
-    owner = "tjmisko", name = "fathom-ops", number = number,
+    owner = "tjmisko", name = "fathom-sandbox", number = number,
   })
   local pr = data.repository.pullRequest
   eq(pr.headRefOid, run({ "git", "rev-parse", "HEAD" }, checkout))
@@ -129,7 +133,7 @@ query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$
   reviewThreads(first:50){ nodes{ id path line startLine diffSide subjectType
     comments(first:20){ nodes{ body pullRequestReview{ id } } } } }
 } } }
-]], { owner = "tjmisko", name = "fathom-ops", number = number })
+]], { owner = "tjmisko", name = "fathom-sandbox", number = number })
   local pr = data.repository.pullRequest
   return { reviews = pr.reviews.nodes, threads = pr.reviewThreads.nodes }
 end
@@ -377,6 +381,24 @@ T["should surface GitHub's error on approving your own PR, then comment without 
   eq(#state.reviews, 1)
   eq(state.reviews[1].state, "COMMENTED")
   eq(#state.threads, 1)
+end
+
+T["should put comments on the old side of a renamed file on the file the pull request lists"] = function()
+  local pr = pr_open("rename", "moved.txt")
+  local review = review_new(pr)
+  draft(review, { body = "old line", anchor = { path = "live.txt", side = "LEFT", line = 6 } })
+  draft(review, { body = "old line outside", anchor = { path = "live.txt", side = "LEFT", line = 30 } })
+  draft(review, { body = "new line", anchor = { path = "moved.txt", side = "RIGHT", line = 6 } })
+  local err = submit(pr, assert(core_review.review_submit_plan(review, pr.diff)))
+  eq(err, nil)
+  local threads = pr_read(pr.number).threads
+  eq(#threads, 3)
+  local old = assert(thread_by_body(threads, "old line"))
+  eq({ old.path, old.line, old.diffSide, old.subjectType }, { "moved.txt", 6, "LEFT", "LINE" })
+  local outside = assert(thread_by_body(threads, "`live.txt:~30` old line outside"))
+  eq({ outside.path, outside.subjectType }, { "moved.txt", "FILE" })
+  local new = assert(thread_by_body(threads, "new line"))
+  eq({ new.path, new.line, new.diffSide }, { "moved.txt", 6, "RIGHT" })
 end
 
 return T

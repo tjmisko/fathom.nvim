@@ -170,4 +170,165 @@ T["unreviewed_neighbor"]["should give nil when there are no files or all of them
   eq(reviewed.unreviewed_neighbor(3, nil, -1, marked_at({ 1, 2, 3 })), nil)
 end
 
+-- Marks on a real repository, with a table standing in for codediff's panel.
+local repo, data_root, notified
+local notify_real, target_real, panel_real
+
+local function git(...)
+  return vim.trim(helpers.git(repo, ...))
+end
+
+local function file_write(name, lines)
+  vim.fn.writefile(lines, repo .. "/" .. name)
+end
+
+---A panel comparing `revision` with the disk, listing `names`.
+local function panel(revision, names)
+  local files = vim.tbl_map(function(name)
+    return { path = name }
+  end, names)
+  return { data = { git_root = repo, base_revision = revision, target_revision = "WORKING", status_result = { unstaged = files } } }
+end
+
+local function is_reviewed(explorer, name)
+  -- The keys are worked out once per tick; let the last tick's go.
+  vim.wait(20, function() return false end, 5)
+  return reviewed.file_is_reviewed(explorer, { path = name, group = "unstaged" })
+end
+
+local function mark(explorer, name)
+  vim.wait(20, function() return false end, 5)
+  reviewed.mark_toggle(explorer, { file = { path = name, group = "unstaged" }, stay = true, mark_only = true })
+end
+
+T["marks on disk"] = MiniTest.new_set({
+  hooks = {
+    pre_case = function()
+      data_root = vim.fn.tempname()
+      storage.roots_set(data_root .. "/data", data_root .. "/cache")
+      repo = vim.fn.tempname()
+      vim.fn.mkdir(repo, "p")
+      git("init", "-q", "--initial-branch=main")
+      notified = {}
+      notify_real = vim.notify
+      vim.notify = function(message)
+        table.insert(notified, message)
+      end
+      local drafts = require("fathom.drafts")
+      target_real = drafts.target_current
+      drafts.target_current = function()
+        return { kind = "local", repo = "o/r", key = "main", commit = "WORKTREE" }
+      end
+      panel_real = package.loaded["fathom.ui.panel"]
+      package.loaded["fathom.ui.panel"] = { redraw = function() end }
+      reviewed.reset()
+    end,
+    post_case = function()
+      vim.notify = notify_real
+      require("fathom.drafts").target_current = target_real
+      package.loaded["fathom.ui.panel"] = panel_real
+      storage.roots_set(nil, nil)
+      vim.fn.delete(data_root, "rf")
+      vim.fn.delete(repo, "rf")
+      reviewed.reset()
+    end,
+  },
+})
+
+T["marks on disk"]["should say so and keep the file when the marks file is corrupt"] = function()
+  file_write("a.lua", { "one" })
+  git("add", ".")
+  git("commit", "-q", "-m", "one")
+  file_write("a.lua", { "two" })
+  local path = reviewed.marks_path()
+  vim.fn.mkdir(vim.fs.dirname(path), "p")
+  vim.fn.writefile({ "{oops" }, path)
+  mark(panel("HEAD", { "a.lua" }), "a.lua")
+  helpers.expect_match(notified[1], "Could not save the reviewed marks: corrupt file")
+  eq(vim.fn.readfile(path), { "{oops" })
+end
+
+T["marks on disk"]["should drop a mark on a rewritten file when git cannot hash the file before it"] = function()
+  local names = { "a.bin", "b.lua", "c.lua" }
+  for _, name in ipairs(names) do
+    file_write(name, { "one" })
+  end
+  git("add", ".")
+  git("commit", "-q", "-m", "one")
+  for _, name in ipairs(names) do
+    file_write(name, { "two" })
+  end
+  -- As git-lfs leaves it when it is not installed.
+  file_write(".gitattributes", { "*.bin filter=gone" })
+  git("config", "filter.gone.clean", "no-such-filter-here")
+  git("config", "filter.gone.required", "true")
+  local explorer = panel("HEAD", names)
+  for _, name in ipairs(names) do
+    mark(explorer, name)
+    eq({ name, is_reviewed(explorer, name) }, { name, true })
+  end
+  for key in pairs(reviewed.marks_load(reviewed.marks_path())) do
+    helpers.expect_no_match(key, "missing")
+  end
+  for _, name in ipairs({ "a.bin", "c.lua" }) do
+    file_write(name, { "rewritten " .. name })
+  end
+  reviewed.reset() -- as another Neovim: marks read from the file
+  eq({ is_reviewed(explorer, "a.bin"), is_reviewed(explorer, "b.lua"), is_reviewed(explorer, "c.lua") }, { false, true, false })
+end
+
+T["marks on disk"]["should refuse to mark a file when it cannot be read"] = function()
+  file_write("a.lua", { "one" })
+  file_write("b.lua", { "one" })
+  git("add", ".")
+  git("commit", "-q", "-m", "one")
+  file_write("a.lua", { "two" })
+  file_write("b.lua", { "two" })
+  assert(vim.uv.fs_chmod(repo .. "/a.lua", 0))
+  if io.open(repo .. "/a.lua", "rb") then
+    MiniTest.skip("this user can read any file")
+  end
+  local explorer = panel("HEAD", { "a.lua", "b.lua" })
+  mark(explorer, "a.lua")
+  helpers.expect_match(notified[1], "Cannot mark a.lua reviewed")
+  mark(explorer, "b.lua")
+  eq({ is_reviewed(explorer, "a.lua"), is_reviewed(explorer, "b.lua") }, { false, true })
+end
+
+T["marks on disk"]["should keep the marks of another comparison and drop those of changed content when marking"] = function()
+  file_write("a.lua", { "one" })
+  file_write("b.lua", { "one" })
+  git("add", ".")
+  git("commit", "-q", "-m", "one")
+  file_write("a.lua", { "two" })
+  file_write("b.lua", { "two" })
+  git("commit", "-q", "-am", "two")
+  file_write("a.lua", { "three" })
+  file_write("b.lua", { "three" })
+  local names = { "a.lua", "b.lua" }
+  local since_first, since_second = panel("HEAD^", names), panel("HEAD", names)
+  mark(since_first, "a.lua")
+  mark(since_second, "b.lua")
+  mark(since_second, "a.lua")
+  eq({ is_reviewed(since_first, "a.lua"), is_reviewed(since_second, "a.lua") }, { true, true })
+  eq(reviewed.count(), 3)
+  file_write("a.lua", { "changed again" })
+  mark(since_second, "a.lua")
+  eq(is_reviewed(since_first, "a.lua"), false)
+  -- The old mark against HEAD went; the one against HEAD^ goes when seen there.
+  eq(reviewed.count(), 3)
+  mark(since_first, "b.lua")
+  eq(reviewed.count(), 3)
+end
+
+T["marks on disk"]["should keep its marks apart from the review of a branch when that branch is named like them"] = function()
+  local marks_path = reviewed.marks_path()
+  local review_path = storage.review_local_path("o/r", "main.reviewed")
+  eq(marks_path ~= review_path, true)
+  eq(vim.fs.basename(marks_path), "local-main.reviewed.json")
+  eq(vim.fs.basename(review_path), "local-main%2Ereviewed.json")
+  -- Nor does the encoding meet another branch's name.
+  eq(storage.review_local_path("o/r", "main%2Ereviewed") ~= review_path, true)
+end
+
 return T

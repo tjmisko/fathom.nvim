@@ -4,6 +4,7 @@ local helpers = dofile("tests/helpers.lua")
 local eq, expect_match, expect_no_match = helpers.eq, helpers.expect_match, helpers.expect_no_match
 
 local finish = require("fathom.ui.finish")
+local finish_list = require("fathom.ui.finish_list")
 local core_review = require("fathom.core.review")
 
 local function review_with(drafts, body)
@@ -18,6 +19,41 @@ end
 local function state_with(opts)
   opts = opts or {}
   return finish.state_new({ review = review_with(opts.drafts, opts.body), has_prompt = opts.has_prompt, agent = opts.agent })
+end
+
+-- The list as the screen shows it: its lines, and per line the text drawn at
+-- the right end and below it.
+local function list_of(state, code_read, frame_count)
+  local headings = {}
+  for _, draft in ipairs(state.review.drafts) do
+    headings[draft.id] = finish_list.heading(draft.id, finish.draft_label(state, draft))
+  end
+  local lines = finish_list.compose(finish.state_blocks(state), headings)
+  local shown = {}
+  for i, line in ipairs(lines) do
+    local _, size = finish_list.heading_id(line)
+    shown[i] = line:sub((size or 0) + 1)
+  end
+  local below = {}
+  local function text_of(chunks)
+    return table.concat(vim.tbl_map(function(chunk) return chunk[1] end, chunks))
+  end
+  for _, mark in ipairs(finish.render_marks(state, lines, code_read, frame_count)) do
+    if mark.opts.virt_text then
+      shown[mark.row + 1] = shown[mark.row + 1] .. "  " .. vim.trim(text_of(mark.opts.virt_text))
+    end
+    for _, chunks in ipairs(mark.opts.virt_lines or {}) do
+      table.insert(below, text_of(chunks))
+    end
+  end
+  local heads = {}
+  for i, line in ipairs(lines) do
+    local id = finish_list.heading_id(line)
+    if id then
+      heads[id] = shown[i]
+    end
+  end
+  return { lines = lines, shown = shown, heads = heads, below = below, headings = headings }
 end
 
 local T = MiniTest.new_set()
@@ -36,16 +72,9 @@ T["defaults"]["should send to GitHub and hide the agent prompt when opened from 
   eq(vim.tbl_map(function(d) return d.id end, finish.state_destinations(state)), { "github" })
 end
 
-T["defaults"]["should start on the first draft, expanded, when there are drafts"] = function()
-  local state = state_with({ drafts = 2 })
-  eq(state.cursor, 1)
-  eq(state.expanded, { [1] = true })
-end
-
-T["defaults"]["should start on the review body when there are no drafts"] = function()
-  local state = state_with({ drafts = 0 })
-  eq(state.cursor, 0)
-  eq(state.expanded, {})
+T["defaults"]["should start in the review body, with or without drafts"] = function()
+  eq(state_with({ drafts = 2 }).cursor, 0)
+  eq(state_with({ drafts = 0 }).cursor, 0)
 end
 
 T["toggle"] = MiniTest.new_set()
@@ -118,10 +147,10 @@ T["blocker"] = MiniTest.new_set()
 T["blocker"]["should ask where it goes when no destination is on"] = function()
   local state = state_with({ has_prompt = true, drafts = 1 })
   state.send.prompt = false
-  eq(finish.state_blocker(state), "Choose where it goes: p, g or y")
+  eq(finish.state_blocker(state), "Destination(s): <leader>p, <leader>g or <leader>y")
   state = state_with({ has_prompt = false, drafts = 1 })
   state.send.github = false
-  eq(finish.state_blocker(state), "Choose where it goes: g or y")
+  eq(finish.state_blocker(state), "Destination(s): <leader>g or <leader>y")
 end
 
 T["blocker"]["should need a body or a comment to comment or request changes on GitHub"] = function()
@@ -245,7 +274,7 @@ T["submit decisions"]["should refuse x while a submit is recorded as interrupted
   local state = state_with({ drafts = 1 })
   eq(finish.state_archive_blocker(state), nil)
   interrupted(state, { review_id = "PRR_1" })
-  expect_match(finish.state_archive_blocker(state), "resume it %(Enter%) or finish it")
+  expect_match(finish.state_archive_blocker(state), "resume it %(<leader>Enter%) or finish it")
   state.review.submission.state = "done"
   eq(finish.state_archive_blocker(state), nil)
 end
@@ -295,12 +324,12 @@ T["submit decisions"]["should name a refused draft and the key that moves it int
   assert(finish.state_send_begin(state))
   finish.state_submit_failed(state, { refused = { d2 = "Could not resolve to a node" } })
   finish.state_send_settle(state, "github", "1 of 1 comments did not post")
-  local line = finish.render_header(state, DECISIONS_INFO, 120).lines[5]
+  local line = finish.render_header(state, DECISIONS_INFO, 120).lines[7]
   expect_match(line, "Retry: comment on GitHub", true)
-  expect_match(line, "b moves issue a.lua:2 to the body", true)
-  local list = finish.render_list(state, 84)
-  expect_match(list.lines[list.items[2] + 1], "refused", true)
-  expect_no_match(list.lines[list.items[1] + 1], "refused", true)
+  expect_match(line, "<leader>b moves issue a.lua:2 to the body", true)
+  local list = list_of(state)
+  expect_match(list.heads.d2, "refused", true)
+  expect_no_match(list.heads.d1, "refused", true)
 end
 
 T["submit decisions"]["should move only a refused draft into the body while a submit is interrupted"] = function()
@@ -342,7 +371,7 @@ T["submit decisions"]["should delete a draft only when nothing is being submitte
   eq(select(2, finish.state_draft_delete(state, "d1")), "sending")
 end
 
-T["submit decisions"]["should say why D cannot delete before anything is archived"] = function()
+T["submit decisions"]["should say why a draft cannot be deleted before anything is archived"] = function()
   local state = state_with({ drafts = 1 })
   eq(finish.state_draft_delete_blocker(state, "d1"), nil)
   eq(finish.state_draft_delete_blocker(state, "d9"), "no draft d9")
@@ -369,7 +398,7 @@ end
 T["outdated"]["should block GitHub while a draft is outdated and say how to fix it"] = function()
   local state = outdated_state()
   eq(finish.state_outdated_count(state), 1)
-  expect_match(finish.state_blocker(state), "1 outdated draft blocks GitHub: m moves to a line, b to the body, D deletes", true)
+  expect_match(finish.state_blocker(state), "1 outdated draft blocks GitHub: <leader>m moves to a line, <leader>b to the body, dd deletes", true)
   eq(finish.state_send_begin(state), nil)
 end
 
@@ -411,12 +440,9 @@ end
 
 T["outdated"]["should mark outdated drafts in the list"] = function()
   local state = outdated_state()
-  local list = finish.render_list(state, 84)
-  expect_match(list.lines[list.items[2] + 1], "outdated%s+2$")
-  expect_no_match(list.lines[list.items[1] + 1], "outdated", true)
-  for _, line in ipairs(list.lines) do
-    eq(vim.fn.strdisplaywidth(line) <= 84, true)
-  end
+  local list = list_of(state)
+  expect_match(list.heads.d2, "a.lua:2%s+outdated$")
+  expect_no_match(list.heads.d1, "outdated", true)
 end
 
 T["clipboard"] = MiniTest.new_set()
@@ -455,18 +481,6 @@ T["clipboard"]["should report an error when the clipboard does not hold the revi
   expect_match(stdout, "ERR=the clipboard did not take the review")
 end
 
-T["cursor"] = MiniTest.new_set()
-
-T["cursor"]["should move by item and stay between the body and the last draft"] = function()
-  local state = state_with({ drafts = 2 })
-  finish.state_cursor_move(state, 1)
-  eq(state.cursor, 2)
-  finish.state_cursor_move(state, 5)
-  eq(state.cursor, 2)
-  finish.state_cursor_move(state, -10)
-  eq(state.cursor, 0)
-end
-
 T["local"] = MiniTest.new_set()
 
 local function local_state(opts)
@@ -501,10 +515,10 @@ end
 T["local"]["should name only the keys it offers when nothing is chosen"] = function()
   local state = local_state({ drafts = 1 })
   finish.state_toggle(state, "clipboard")
-  eq(finish.state_blocker(state), "Choose where it goes: y")
+  eq(finish.state_blocker(state), "Destination(s): <leader>y")
   local prompted = local_state({ drafts = 1, has_prompt = true })
   finish.state_toggle(prompted, "prompt")
-  eq(finish.state_blocker(prompted), "Choose where it goes: p or y")
+  eq(finish.state_blocker(prompted), "Destination(s): <leader>p or <leader>y")
 end
 
 T["local"]["should refuse to make an issue without a pull request"] = function()
@@ -513,7 +527,7 @@ T["local"]["should refuse to make an issue without a pull request"] = function()
 end
 
 T["local"]["should not send an empty review to the clipboard"] = function()
-  eq(finish.state_blocker(local_state()), "Nothing to send yet: write a review body (e) or add comments")
+  eq(finish.state_blocker(local_state()), "Nothing to send yet: write a review body or add comments")
 end
 
 T["local"]["should head the screen with what is reviewed and leave GitHub out of the destinations"] = function()
@@ -521,33 +535,60 @@ T["local"]["should head the screen with what is reviewed and leave GitHub out of
   local header = finish.render_header(state, { title = "working tree of main", repo = "app", commit = "working tree", branch = "main" }, 84)
   expect_match(header.lines[1], "Local review working tree of main", true)
   expect_match(header.lines[2], "app  working tree ← main", true)
-  expect_match(header.lines[2], "2 comments$")
   expect_no_match(header.lines[4], "GitHub", true)
-  expect_match(header.lines[4], "y ● Clipboard", true)
+  expect_match(table.concat(header.lines, "\n"), "● Clipboard (<leader>y)", true)
 end
 
 T["render"] = MiniTest.new_set()
 
 local INFO = { number = 18, title = "Run the fetch in the background", repo = "o/r", commit = "a1b2c3d4e5", branch = "feat/bg" }
 
-T["render"]["should show the decision key inside the chosen label and the send line"] = function()
+T["render"]["should show each choice with its key after it, the destinations and the send line"] = function()
   local state = state_with({ has_prompt = true, agent = "pi", drafts = 2 })
   finish.state_decide(state, "changes")
   local header = finish.render_header(state, INFO, 84)
-  eq(#header.lines, 5)
   expect_match(header.lines[1], "#18 Run the fetch in the background", true)
   expect_match(header.lines[2], "o/r  a1b2c3d ← feat/bg", true)
-  expect_match(header.lines[2], "2 comments$")
-  expect_match(header.lines[3], " r Request changes ", true)
-  expect_match(header.lines[4], "p ● Agent prompt", true)
-  expect_match(header.lines[4], "g ○ GitHub", true)
-  expect_match(header.lines[5], "⏎  Send to pi", true)
+  expect_match(header.lines[4], "Comment (<leader>c)     Request Changes (<leader>r)     Approve (<leader>a)", true)
+  expect_match(header.lines[5], "● Agent prompt (<leader>p)    ○ GitHub (<leader>g)    ○ Clipboard (<leader>y)", true)
+  expect_match(header.lines[7], "<leader>⏎  Send to pi", true)
 end
 
 T["render"]["should hide the agent prompt when it is not offered"] = function()
   local header = finish.render_header(state_with({ drafts = 1 }), INFO, 84)
   expect_no_match(header.lines[4], "Agent prompt", true)
-  expect_match(header.lines[4], "g ● GitHub", true)
+  expect_match(table.concat(header.lines, "\n"), "● GitHub (<leader>g)", true)
+end
+
+T["render"]["should put the decisions and destinations on one row where they fit, on two where they do not"] = function()
+  local state = state_with({})
+  local wide = finish.render_header(state, INFO, 140)
+  expect_match(wide.lines[4], "Approve %(<leader>a%)%s+● GitHub %(<leader>g%)    ○ Clipboard %(<leader>y%)$")
+  eq(#wide.lines, 6)
+  local usual = finish.render_header(state, INFO, finish.WIDTH)
+  expect_match(usual.lines[4], "Approve %(<leader>a%)%s*$")
+  expect_match(usual.lines[5], "^  ● GitHub %(<leader>g%)    ○ Clipboard %(<leader>y%)$")
+end
+
+T["render"]["should fit every choice in an 80 column editor"] = function()
+  local state = state_with({ has_prompt = true })
+  for _, line in ipairs(finish.render_header(state, INFO, 76).lines) do
+    eq(vim.fn.strdisplaywidth(line) <= 76, true)
+  end
+end
+
+T["render"]["should keep the choices in place when the decision changes"] = function()
+  local state = state_with({})
+  local before = finish.render_header(state, INFO, finish.WIDTH).lines[4]
+  finish.state_decide(state, "approve")
+  eq(finish.render_header(state, INFO, finish.WIDTH).lines[4], before)
+end
+
+T["render"]["should not count the comments"] = function()
+  for drafts = 0, 2 do
+    local header = finish.render_header(state_with({ drafts = drafts }), INFO, finish.WIDTH)
+    expect_no_match(table.concat(header.lines, "\n"), "%d comment")
+  end
 end
 
 T["render"]["should turn the send line into statuses while sending and a retry after a failure"] = function()
@@ -555,46 +596,41 @@ T["render"]["should turn the send line into statuses while sending and a retry a
   state.send.clipboard = true
   finish.state_send_begin(state)
   finish.state_send_settle(state, "clipboard", nil)
-  local line = finish.render_header(state, INFO, 84).lines[5]
+  local line = finish.render_header(state, INFO, finish.WIDTH).lines[7]
   expect_match(line, "comment on GitHub…", true)
   expect_match(line, "✓ copied", true)
   finish.state_send_settle(state, "github", "gh: offline")
-  line = finish.render_header(state, INFO, 84).lines[5]
+  line = finish.render_header(state, INFO, finish.WIDTH).lines[7]
   expect_match(line, "Retry: comment on GitHub", true)
-  expect_match(line, "gh: offline", true)
+  expect_match(finish.render_header(state, INFO, finish.WIDTH).lines[8], "gh: offline", true)
 end
 
-T["render"]["should list the body first, then each draft with type, path, range and first line"] = function()
+T["render"]["should list the body first, then each draft's full text under its heading"] = function()
   local state = state_with({ drafts = 2, body = "The body." })
   state.review.drafts[2].body = "First line\nsecond line"
   state.review.drafts[2].anchor.line_end = 9
-  state.expanded = {}
-  local list = finish.render_list(state, 84)
-  expect_match(list.lines[1], "review%s+Review body%s+e edit$")
-  expect_match(list.lines[2], "The body.", true)
-  expect_match(list.lines[list.items[1] + 1], "issue%s+a.lua%s+1$")
-  expect_match(list.lines[list.items[2] + 1], "a.lua%s+2–9$")
-  expect_match(list.lines[list.items[2] + 2], "First line$")
-  expect_no_match(table.concat(list.lines, "\n"), "second line", true)
+  eq(list_of(state).shown, {
+    "The body.", "",
+    "issue  a.lua:1", "", "Draft 1", "",
+    "issue  a.lua:2–9", "", "First line", "second line", "",
+  })
 end
 
-T["render"]["should show the code and the full text of an expanded draft"] = function()
+T["render"]["should draw the code a draft is about below its heading, numbered"] = function()
   local state = state_with({ drafts = 1 })
-  state.review.drafts[1].body = "Line one\n\nLine two"
-  local list = finish.render_list(state, 84, function()
-    return { lines = { "local x = 1" }, lang = "lua" }
+  local list = list_of(state, function()
+    return { lines = { "local x = 1", "\treturn x" }, lang = "lua" }
   end)
-  local text = table.concat(list.lines, "\n")
-  expect_match(text, "1  local x = 1", true)
-  expect_match(text, "Line one", true)
-  expect_match(text, "Line two", true)
-  eq(#list.snippets, 1)
-  eq(list.snippets[1].lang, "lua")
+  eq(list.below, { "1  local x = 1", "2    return x" })
 end
 
-T["render"]["should say there is no review body when it is empty"] = function()
-  local list = finish.render_list(state_with({}), 84)
-  expect_match(list.lines[2], "No review body.", true)
+T["render"]["should leave an empty body empty, with a hint that is not text"] = function()
+  local list = list_of(state_with({}))
+  eq(list.lines, { "" })
+  eq(list.shown, { "  Summary (optional)" })
+  expect_no_match(list_of(state_with({ body = "Written." })).shown[1], "optional", true)
+  -- Also over drafts.
+  expect_match(list_of(state_with({ drafts = 1 })).shown[1], "Summary (optional)", true)
 end
 
 T["render"]["should keep every line within the width when paths and titles are long"] = function()
@@ -602,11 +638,12 @@ T["render"]["should keep every line within the width when paths and titles are l
   state.review.drafts[1].anchor.path = string.rep("very/long/directory/", 8) .. "file.lua"
   state.review.drafts[1].body = string.rep("word ", 60)
   local info = vim.tbl_extend("force", INFO, { title = string.rep("Title ", 30), branch = string.rep("b", 120) })
-  for _, canvas in ipairs({ finish.render_header(state, info, 84), finish.render_list(state, 84) }) do
-    for _, line in ipairs(canvas.lines) do
-      eq(vim.fn.strdisplaywidth(line) <= 84, true)
+  for _, width in ipairs({ 84, finish.WIDTH }) do
+    for _, line in ipairs(finish.render_header(state, info, width).lines) do
+      eq(vim.fn.strdisplaywidth(line) <= width, true)
     end
   end
+  eq(vim.fn.strdisplaywidth(finish.draft_label(state, state.review.drafts[1])) <= 84, true)
 end
 
 T["unpushed"] = MiniTest.new_set()
@@ -637,13 +674,12 @@ T["unpushed"]["should show N unpushed next to the commit in the header"] = funct
   local state = unpushed_state({ count = 2 })
   local line = finish.render_header(state, INFO, 84).lines[2]
   expect_match(line, "o/r  a1b2c3d  2 unpushed ← feat/bg", true)
-  expect_match(line, "2 comments$")
 end
 
 T["unpushed"]["should name the commit it submits against and how many drafts move to the body"] = function()
   local state = unpushed_state({ drafts = 3, to_body = { "d1", "d3" } })
   eq(finish.state_sentence(state), "Comment on GitHub at e4f5a6b (2 drafts move to the body)")
-  local send_line = finish.render_header(state, INFO, 84).lines[5]
+  local send_line = finish.render_header(state, INFO, finish.WIDTH).lines[7]
   expect_match(send_line, "Comment on GitHub at e4f5a6b (2 drafts move to the body)", true)
   eq(finish.state_verb(state, "github", true), "commented on GitHub at e4f5a6b")
 end
@@ -660,10 +696,9 @@ end
 
 T["unpushed"]["should mark the drafts that move to the body in the list"] = function()
   local state = unpushed_state({ drafts = 2, to_body = { "d2" } })
-  state.expanded = {}
-  local list = finish.render_list(state, 84)
-  expect_no_match(list.lines[list.items[1] + 1], "body", true)
-  expect_match(list.lines[list.items[2] + 1], "unpushed → body  2$")
+  local list = list_of(state)
+  expect_no_match(list.heads.d1, "body", true)
+  expect_match(list.heads.d2, "a.lua:2  unpushed → body$")
 end
 
 T["unpushed"]["should not mention the body when GitHub is off"] = function()
@@ -671,9 +706,7 @@ T["unpushed"]["should not mention the body when GitHub is off"] = function()
   eq(state.send.github, false)
   eq(finish.state_sentence(state), "Send to pi")
   eq(finish.state_body_count(state), 0)
-  state.expanded = {}
-  local list = finish.render_list(state, 84)
-  expect_no_match(table.concat(list.lines, "\n"), "body  2", true)
+  expect_no_match(list_of(state).heads.d2, "body", true)
   -- The header still says the commits are unpushed.
   expect_match(finish.render_header(state, INFO, 84).lines[2], "1 unpushed", true)
 end
@@ -747,11 +780,12 @@ T["unpushed"]["should keep every line within the width with the unpushed marks"]
   local state = unpushed_state({ drafts = 1, to_body = { "d1" }, count = 123 })
   state.review.drafts[1].anchor.path = string.rep("very/long/directory/", 8) .. "file.lua"
   local info = vim.tbl_extend("force", INFO, { branch = string.rep("b", 120) })
-  for _, canvas in ipairs({ finish.render_header(state, info, 84), finish.render_list(state, 84) }) do
-    for _, line in ipairs(canvas.lines) do
-      eq(vim.fn.strdisplaywidth(line) <= 84, true)
+  for _, width in ipairs({ 84, finish.WIDTH }) do
+    for _, line in ipairs(finish.render_header(state, info, width).lines) do
+      eq(vim.fn.strdisplaywidth(line) <= width, true)
     end
   end
+  eq(vim.fn.strdisplaywidth(finish.draft_label(state, state.review.drafts[1])) <= 84, true)
 end
 
 T["issues"] = MiniTest.new_set()
@@ -827,8 +861,7 @@ T["issues"]["should mark the draft while GitHub works and block sending, pausing
   expect_match(finish.state_archive_blocker(state), "Creating an issue", true)
   local _, again = finish.state_issue_begin(state, "d1")
   expect_match(again, "already", true)
-  local list = finish.render_list(state, 84, nil, 2)
-  expect_match(list.lines[list.items[1] + 1], "⠹ creating issue", true)
+  expect_match(list_of(state, nil, 2).heads.d1, "⠹ creating issue", true)
 end
 
 T["issues"]["should take the draft out of the review and list it as issue #N on success"] = function()
@@ -842,7 +875,7 @@ T["issues"]["should take the draft out of the review and list it as issue #N on 
   eq(finish.state_issue_busy(state), false)
   eq(finish.state_blocker(state), nil)
   eq(#state.issued, 1)
-  local text = table.concat(finish.render_list(state, 84).lines, "\n")
+  local text = table.concat(list_of(state).below, "\n")
   expect_match(text, "issue #42%s+a.lua")
   expect_match(text, "Draft 2", true)
   -- Not sent anywhere: the agent export and the submit only see the review.
@@ -855,10 +888,9 @@ T["issues"]["should keep a draft GitHub refused, show why and how to retry, then
   eq(finish.state_issue_settle(state, "d1", "HTTP 410:\nIssues are disabled", nil), nil)
   eq(#state.review.drafts, 1)
   eq(finish.state_issue_busy(state), false)
-  local list = finish.render_list(state, 84)
-  local text = table.concat(list.lines, "\n")
-  expect_match(list.lines[list.items[1] + 1], "issue not created", true)
-  expect_match(text, "✗ not created: HTTP 410: Issues are disabled, I to retry", true)
+  local list = list_of(state)
+  expect_match(list.heads.d1, "issue not created", true)
+  eq(list.below, { "✗ not created: HTTP 410: Issues are disabled, <leader>i to retry" })
   eq(finish.state_issue_begin(state, "d1").id, "d1")
   finish.state_issue_settle(state, "d1", nil, { number = 7, url = "u" })
   eq(#state.review.drafts, 0)
@@ -885,16 +917,330 @@ T["issues"]["should refuse while sending, while a submit is recorded and for an 
   expect_match(err, "frozen", true)
 end
 
-T["issues"]["should keep the list within the width with a long failure and issued drafts"] = function()
+T["edit"] = MiniTest.new_set()
+
+-- Apply the list's lines after `change`, as the screen does.
+local function edit(state, change, opts)
+  opts = opts or {}
+  local list = opts.list or list_of(state)
+  local lines = vim.deepcopy(opts.from or list.lines)
+  change(lines)
+  local archived = {}
+  local blocks, removed = finish_list.edit_read(opts.from or list.lines, lines, list.headings, {
+    inserting = opts.inserting == true,
+    texts = vim.tbl_map(function(taken) return taken.draft.body end, state.taken),
+  })
+  if not blocks then
+    return { refused = true }
+  end
+  local ok, err = finish.state_edit_apply(state, blocks, removed, function(draft)
+    table.insert(archived, draft.id)
+    if opts.archive_fails then
+      return nil, "disk full"
+    end
+    return vim.fn.tempname()
+  end)
+  return { ok = ok, err = err, archived = archived, lines = finish_list.compose(blocks, list.headings), list = list }
+end
+
+local function draft_ids(state)
+  return vim.tbl_map(function(draft) return draft.id end, state.review.drafts)
+end
+
+T["edit"]["should take text typed in the body and under a heading"] = function()
+  local state = state_with({ drafts = 1 })
+  local result = edit(state, function(lines)
+    lines[1] = "Looks good."
+    table.insert(lines, 6, "More.")
+  end)
+  eq(result.ok, true)
+  eq(state.review.body, "Looks good.")
+  eq(state.review.drafts[1].body, "Draft 1\nMore.")
+end
+
+T["edit"]["should delete the draft and its text when its heading line is deleted, and archive it first"] = function()
+  local state = state_with({ drafts = 2, body = "Body." })
+  local result = edit(state, function(lines)
+    table.remove(lines, 3)
+  end)
+  eq(result.archived, { "d1" })
+  eq(draft_ids(state), { "d2" })
+  eq(state.review.body, "Body.")
+  eq(result.lines, { "Body.", "", result.list.headings.d2, "", "Draft 2", "" })
+end
+
+T["edit"]["should delete every draft whose heading goes when scattered lines are deleted at once"] = function()
+  local state = state_with({ drafts = 3, body = "Body." })
+  local result = edit(state, function(lines) -- :g/a.lua/d
+    for i = #lines, 1, -1 do
+      if finish_list.heading_id(lines[i]) then
+        table.remove(lines, i)
+      end
+    end
+  end)
+  eq(draft_ids(state), {})
+  eq(state.review.body, "Body.")
+  eq(result.lines, { "Body.", "" })
+end
+
+T["edit"]["should keep the draft when the archive cannot take it"] = function()
+  local state = state_with({ drafts = 1 })
+  local result = edit(state, function(lines) table.remove(lines, 3) end, { archive_fails = true })
+  expect_match(result.err, "disk full", true)
+  eq(draft_ids(state), { "d1" })
+end
+
+T["edit"]["should bring a deleted draft back, with its id, when its lines come back"] = function()
+  local state = state_with({ drafts = 2 })
+  local before = list_of(state)
+  local result = edit(state, function(lines) table.remove(lines, 3) end)
+  eq(draft_ids(state), { "d2" })
+  edit(state, function(lines)
+    for i = #lines, 1, -1 do lines[i] = nil end
+    vim.list_extend(lines, before.lines)
+  end, { list = before, from = result.lines })
+  eq(draft_ids(state), { "d1", "d2" })
+  eq(state.review.drafts[1].body, "Draft 1")
+  eq(state.taken, {})
+end
+
+T["edit"]["should move a draft, text and all, when its heading is pasted elsewhere"] = function()
+  local state = state_with({ drafts = 2 })
+  local result = edit(state, function(lines) table.remove(lines, 3) end)
+  edit(state, function(lines) table.insert(lines, result.list.headings.d1) end, { list = result.list, from = result.lines })
+  eq(draft_ids(state), { "d2", "d1" })
+  eq(state.review.drafts[2].body, "Draft 1")
+end
+
+T["edit"]["should refuse an edit that damages a heading"] = function()
+  local cases = {
+    { "typed into", function(lines) lines[3] = lines[3] .. "x" end },
+    { "joined to the line above", function(lines) lines[2] = lines[2] .. " " .. table.remove(lines, 3) end },
+    { "its id cut", function(lines) lines[3] = lines[3]:sub(4) end },
+    { "copied", function(lines) table.insert(lines, lines[3]) end },
+    { "replaced", function(lines) lines[3] = "something else" end },
+  }
+  for _, case in ipairs(cases) do
+    local state = state_with({ drafts = 1 })
+    eq({ case[1], edit(state, case[2]).refused }, { case[1], true })
+    eq(draft_ids(state), { "d1" })
+  end
+  -- cc empties the line, or takes several lines, in insert mode.
+  eq(edit(state_with({ drafts = 1 }), function(lines) table.remove(lines, 3) end, { inserting = true }).refused, true)
+end
+
+T["edit"]["should keep a draft's last text and hold back sending while its text is empty"] = function()
+  local state = state_with({ drafts = 1 })
+  edit(state, function(lines) lines[5] = "" end)
+  eq(state.review.drafts[1].body, "Draft 1")
+  expect_match(finish.state_blocker(state), "A comment has no text", true)
+  edit(state, function(lines) lines[5] = "Again" end)
+  eq(state.review.drafts[1].body, "Again")
+  eq(finish.state_blocker(state), nil)
+end
+
+T["edit"]["should take the body but not the drafts while a submit is interrupted"] = function()
+  local state = state_with({ drafts = 2 })
+  state.review.submission = { state = "submitting", commit = "A", at = 1 }
+  eq(edit(state, function(lines) lines[1] = "Summary" end).ok, true)
+  eq(state.review.body, "Summary")
+  expect_match(edit(state, function(lines) lines[5] = "changed" end).err, "frozen", true)
+  expect_match(edit(state, function(lines) table.remove(lines, 3) end).err, "frozen", true)
+  eq(state.review.drafts[1].body, "Draft 1")
+  eq(draft_ids(state), { "d1", "d2" })
+end
+
+T["edit"]["should not delete a draft while an issue is made from it"] = function()
+  local state = state_with({ drafts = 1 })
+  finish.state_issue_begin(state, "d1")
+  expect_match(edit(state, function(lines) table.remove(lines, 3) end).err, "an issue is being created", true)
+  eq(draft_ids(state), { "d1" })
+end
+
+T["edit"]["should bring a comment's own text along when its heading is pasted between another's heading and text"] = function()
+  local state = state_with({ drafts = 2, body = "Body." })
+  local result = edit(state, function(lines) table.remove(lines, 3) end)
+  -- p right after dd: the cursor is on the next heading (ddp).
+  result = edit(state, function(lines) table.insert(lines, 4, result.list.headings.d1) end, { list = result.list, from = result.lines })
+  eq(vim.tbl_map(function(d) return d.id .. " " .. d.body end, state.review.drafts), { "d2 Draft 2", "d1 Draft 1" })
+  eq(state.review.body, "Body.")
+end
+
+T["edit"]["should leave the body whole when a heading is pasted above it"] = function()
+  local state = state_with({ drafts = 2, body = "Body." })
+  local result = edit(state, function(lines) table.remove(lines, 3) end)
+  edit(state, function(lines) table.insert(lines, 1, result.list.headings.d1) end, { list = result.list, from = result.lines })
+  eq(state.review.body, "Body.")
+  eq(vim.tbl_map(function(d) return d.id .. " " .. d.body end, state.review.drafts), { "d1 Draft 1", "d2 Draft 2" })
+end
+
+T["edit"]["should take an earlier state as it is when undo removes a pasted heading"] = function()
+  local headings = { d1 = finish_list.heading("d1", "one"), d2 = finish_list.heading("d2", "two") }
+  local lines = { headings.d1, "body", headings.d2, "beta" }
+  local blocks, removed = finish_list.edit_read(lines, { "body", headings.d2, "beta" }, headings, { history = true })
+  eq(removed, { "d1" })
+  eq(blocks, { body = { "body" }, drafts = { { id = "d2", lines = { "beta" } } } })
+end
+
+T["edit"]["should refuse to move a heading away from its text"] = function()
+  local state = state_with({ drafts = 2 })
+  eq(edit(state, function(lines) table.insert(lines, table.remove(lines, 3)) end).refused, true)
+  eq(edit(state, function(lines) table.sort(lines) end).refused, true)
+end
+
+T["edit"]["should move a whole comment with its text"] = function()
+  local state = state_with({ drafts = 2 })
+  local result = edit(state, function(lines)
+    for _ = 1, 4 do table.insert(lines, table.remove(lines, 3)) end
+  end)
+  eq(result.ok, true)
+  eq(vim.tbl_map(function(d) return d.id .. " " .. d.body end, state.review.drafts), { "d2 Draft 2", "d1 Draft 1" })
+end
+
+T["edit"]["should allow a lone separator character in a comment"] = function()
+  local state = state_with({ drafts = 1 })
+  state.review.drafts[1].body = "x" .. finish_list.SEPARATOR .. "y"
+  eq(edit(state, function(lines) lines[1] = "Summary" end).ok, true)
+  eq(state.review.body, "Summary")
+end
+
+T["edit"]["should keep the first line's indentation"] = function()
+  local state = state_with({ drafts = 1 })
+  state.review.drafts[1].body = "    code()\n    more()"
+  edit(state, function(lines) table.insert(lines, 7, "    last()") end)
+  eq(state.review.drafts[1].body, "    code()\n    more()\n    last()")
+end
+
+T["edit"]["should keep the whole text, not its last letter, when a comment is backspaced away"] = function()
+  local state = state_with({ drafts = 1 })
+  state.text_before.d1 = "Draft 1"
+  edit(state, function(lines) lines[5] = "D" end, { inserting = true })
+  eq(state.review.drafts[1].body, "D")
+  edit(state, function(lines) lines[5] = "" end, { inserting = true })
+  eq(state.review.drafts[1].body, "Draft 1")
+  expect_match(finish.state_blocker(state), "no text", true)
+end
+
+T["edit"]["should not send a comment's deleted text as an issue or into the body"] = function()
+  local state = state_with({ drafts = 1 })
+  edit(state, function(lines) lines[5] = "" end)
+  expect_match(select(2, finish.state_issue_begin(state, "d1")), "no text", true)
+  expect_match(select(2, finish.state_draft_body_move(state, "d1")), "no text", true)
+  eq(state.review.body, "")
+end
+
+T["edit"]["should freeze a comment while an issue is made from it"] = function()
   local state = state_with({ drafts = 2 })
   finish.state_issue_begin(state, "d1")
-  finish.state_issue_settle(state, "d1", string.rep("bad ", 50), nil)
-  finish.state_issue_begin(state, "d2")
-  state.review.drafts[2].anchor.path = string.rep("deep/", 30) .. "x.lua"
-  finish.state_issue_settle(state, "d2", nil, { number = 123456, url = "u" })
-  for _, line in ipairs(finish.render_list(state, 84).lines) do
-    eq(vim.fn.strdisplaywidth(line) <= 84, true)
+  expect_match(edit(state, function(lines) lines[5] = "Draft 1 and more" end).err, "an issue is being created", true)
+  expect_match(select(2, finish.state_draft_body_move(state, "d1")), "an issue is being created", true)
+  eq(edit(state, function(lines) lines[9] = "Changed" end).ok, true)
+end
+
+T["edit"]["should delete none of several comments when one cannot be archived"] = function()
+  local state = state_with({ drafts = 2 })
+  local list = list_of(state)
+  local blocks, removed = finish_list.edit_read(list.lines, { "" }, list.headings, {})
+  local calls = 0
+  local ok = finish.state_edit_apply(state, blocks, removed, function()
+    calls = calls + 1
+    if calls == 2 then return nil, "disk full" end
+    return vim.fn.tempname()
+  end)
+  eq(ok, nil)
+  eq(draft_ids(state), { "d1", "d2" })
+end
+
+T["unpushed"]["should use what the check found while sending once the send failed"] = function()
+  local state = unpushed_state({ drafts = 1 })
+  local found = state.unpushed
+  state.unpushed = nil
+  assert(finish.state_send_begin(state))
+  eq(finish.state_unpushed_set(state, found), false)
+  eq(state.unpushed, nil)
+  finish.state_send_settle(state, "github", "offline")
+  eq(state.unpushed, found)
+end
+
+T["render"]["should show the whole reason of a failure, wrapped"] = function()
+  local state = state_with({ drafts = 1 })
+  assert(finish.state_send_begin(state))
+  local reason = "you already have a pending review on #18 (2 comments) that fathom did not start; GitHub allows one, so submit or discard it on GitHub, then retry"
+  finish.state_send_settle(state, "github", reason)
+  local lines = finish.render_header(state, INFO, finish.WIDTH).lines
+  local text = vim.trim(table.concat(vim.list_slice(lines, 8), " "):gsub("%s+", " "))
+  eq(text, "✗ " .. reason)
+  for _, line in ipairs(lines) do
+    eq(vim.fn.strdisplaywidth(line) <= finish.WIDTH, true)
   end
+end
+
+T["resume"] = MiniTest.new_set()
+
+local function resumable(fields)
+  local state = state_with({ drafts = 3 })
+  state.review.body = "Now this"
+  state.review.decision = "approve"
+  interrupted(state, vim.tbl_extend("force", {
+    review_id = "PRR_1",
+    plan = {
+      commit = "OLD",
+      threads = { { key = "d1", path = "a.lua", line = 40, side = "RIGHT", body = "as sent" } },
+      files = { { key = "d2", path = "a.lua", body = "`a.lua:35` far away" } },
+      replies = {},
+      in_body = { "d3" },
+      body_entries = "- **[NOTE]** `c.lua:1` - kept",
+    },
+  }, fields or {}))
+  return state
+end
+
+T["resume"]["should keep the recorded commit and places, with the body and decision of now"] = function()
+  local plan = finish.state_submit_resumed(resumable())
+  eq(plan.commit, "OLD")
+  eq(plan.threads[1].line, 40)
+  eq(plan.files[1].body, "`a.lua:35` far away")
+  eq(plan.event, "APPROVE")
+  eq(plan.body, "Now this\n\n- **[NOTE]** `c.lua:1` - kept")
+end
+
+T["resume"]["should not send a refused draft again after it moved into the body"] = function()
+  local state = resumable()
+  state.refused = { d2 = "GitHub did not place it" }
+  assert(finish.state_draft_body_move(state, "d2"))
+  local plan = finish.state_submit_resumed(state)
+  eq(plan.files, {})
+  eq(#plan.threads, 1)
+  expect_match(plan.body, "^Now this\n\n%- .*%- %*%*%[NOTE%]%*%* `c.lua:1`")
+end
+
+T["resume"]["should give no plan when none is recorded, it is damaged, or it lacks a draft"] = function()
+  eq(finish.state_submit_resumed(state_with({ drafts = 1 })), nil)
+  local state = resumable()
+  state.review.submission.plan = nil
+  eq(finish.state_submit_resumed(state), nil)
+  state = resumable()
+  state.review.submission.plan.files = nil
+  eq(finish.state_submit_resumed(state), nil)
+  state = resumable()
+  state.review.submission.plan.in_body = {}
+  eq(finish.state_submit_resumed(state), nil)
+end
+
+T["resume"]["should leave the record alone when another submit of the PR is running"] = function()
+  local state = resumable()
+  state.review.submission.review_id = nil
+  eq(finish.state_submit_failed(state, { in_flight = true }), false)
+  eq(state.review.submission.state, "submitting")
+end
+
+T["resume"]["should mark a review submitted without some comments as done, keeping the drafts and what it lacks"] = function()
+  local state = resumable()
+  eq(finish.state_submit_failed(state, { submitted = { review_id = "PRR_1", lacks = "1 comment is not in it (b.lua)" } }), true)
+  eq(state.review.submission.state, "done")
+  eq(state.review.submission.lacks, "1 comment is not in it (b.lua)")
+  eq(#state.review.drafts, 3)
+  eq(finish.state_archive_blocker(state), nil)
 end
 
 return T

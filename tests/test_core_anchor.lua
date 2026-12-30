@@ -466,4 +466,29 @@ T["anchor_carry"]["should refuse a range whose end is before its start"] = funct
   eq(anchor.anchor_carry(DIFF_MODIFY, line_anchor("a.lua", 5, 2), "B"), nil)
 end
 
+T["diff_parse"]["should read a quoted path when a backslash comes before digits"] = function()
+  local files = anchor.diff_parse(table.concat({
+    [[diff --git "a/back\\101 caf\303\251\t\"q\".txt" "b/back\\101 caf\303\251\t\"q\".txt"]],
+    [[--- "a/back\\101 caf\303\251\t\"q\".txt"]],
+    [[+++ "b/back\\101 caf\303\251\t\"q\".txt"]],
+    "@@ -1 +1 @@",
+    "-x",
+    "+y",
+  }, "\n"))
+  eq(files[1].new_path, 'back\\101 caf\195\169\t"q".txt')
+  eq(files[1].old_path, files[1].new_path)
+end
+
+T["anchor_carry"]["should not carry a line when git shows the file's change as binary"] = function()
+  local diff = lines({
+    "diff --git a/x.lock b/x.lock",
+    "index 1111111..2222222 100644",
+    "Binary files a/x.lock and b/x.lock differ",
+  })
+  local carried, reason = anchor.anchor_carry(diff, { commit = "A", path = "x.lock", side = "RIGHT", line = 4 }, "B")
+  eq(carried, nil)
+  expect_match(reason, "no lines")
+  eq(anchor.anchor_carry(diff, { commit = "A", path = "x.lock" }, "B"), { commit = "B", path = "x.lock" })
+end
+
 return T

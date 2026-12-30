@@ -1,8 +1,15 @@
 -- The compose float for a draft: a row of type chips above a markdown buffer
--- for the text. It is a file-like buffer: :w keeps the text, :wq (or :q
--- after :w) saves the draft, :q! drops it, and :q on unwritten text is
--- refused (E37). popup_submit saves at once; popup_cycle_type moves between
--- the types. A window of fathom's own, so plain keys are fine in it.
+-- for the text. It is a file-like buffer: :w saves the draft, :wq saves it
+-- and closes, and :q on unwritten text is refused (E37). A write that fails
+-- leaves the float open with the text in it. popup_submit is :wq;
+-- popup_cycle_type moves between the types. A window of fathom's own, so
+-- plain keys are fine in it.
+--
+-- <Esc>, popup_cancel, :q! or a tab closed under the float leave without
+-- saving, and the unsaved text is kept: it is put back when the float opens
+-- on the same spot, until Neovim quits.
+--
+-- writer_new is that buffer alone; the reply and PR comment floats use it too.
 local M = {}
 
 local config = require("fathom.config")
@@ -15,6 +22,12 @@ M.HEIGHT_DEFAULT = 12
 -- Rows of the type window, borders included.
 local TYPE_ROWS = 3
 
+---@param message string
+---@param level integer|nil
+local function notify(message, level)
+  vim.notify(message, level or vim.log.levels.INFO, { title = "fathom.nvim" })
+end
+
 ---@type integer how many compose buffers were made, for unique names
 local compose_count = 0
 
@@ -23,6 +36,109 @@ local compose_count = 0
 ---@field col integer
 ---@field width integer
 ---@field height integer outer size, borders included
+
+-- The buffer ----------------------------------------------------------------------
+
+---Unsaved text of closed floats, by spot.
+---@type table<string, { text: string, label: string|nil }>
+local kept = {}
+
+---@class fathom.ComposeWriterOpts
+---@field name string the buffer's name; a number is added, so two never clash
+---@field spot string|nil what the text is about; unsaved text comes back there
+---@field text string|nil the text to start from
+---@field save fun(text: string): boolean|nil, string|nil store the text (trailing whitespace dropped), or say why not
+---@field label (fun(): string)|nil something to keep beside unsaved text: the comment's type
+
+---@class fathom.ComposeWriter
+---@field buf integer
+---@field text_read fun(): string the text now, without trailing whitespace
+---@field write fun(): boolean save it; false, after saying why, when it could not be
+---@field text_saved fun(): string|nil what the last write saved
+---@field label_kept string|nil the label of text put back
+
+---A markdown buffer whose writes go to `opts.save`. Whatever unloads it, text
+---not saved is kept for the next writer on the same spot.
+---@param opts fathom.ComposeWriterOpts
+---@return fathom.ComposeWriter
+function M.writer_new(opts)
+  local buf = vim.api.nvim_create_buf(false, true)
+  compose_count = compose_count + 1
+  vim.api.nvim_buf_set_name(buf, opts.name .. "/" .. compose_count)
+  vim.bo[buf].buftype = "acwrite"
+  -- With 'hidden', :q would otherwise hide a modified buffer without a word.
+  vim.bo[buf].bufhidden = "wipe"
+  vim.bo[buf].swapfile = false
+  if opts.text and opts.text ~= "" then
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(opts.text, "\n", { plain = true }))
+  end
+  vim.bo[buf].modified = false
+
+  local writer = { buf = buf }
+  ---@type string|nil
+  local saved = nil
+
+  function writer.text_read()
+    local text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+    return (text:gsub("%s+$", ""))
+  end
+
+  function writer.text_saved()
+    return saved
+  end
+
+  function writer.write()
+    local text = writer.text_read()
+    local ok, err = opts.save(text)
+    if not ok then
+      notify(tostring(err or "Could not save the text") .. ". The text is still here", vim.log.levels.ERROR)
+      return false
+    end
+    saved = text
+    vim.bo[buf].modified = false
+    return true
+  end
+
+  local kept_here = opts.spot and kept[opts.spot]
+  if kept_here then
+    kept[opts.spot] = nil
+    writer.label_kept = kept_here.label
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(kept_here.text, "\n", { plain = true }))
+    notify("The text you left unsaved here is back; u in Normal mode takes it out")
+  end
+
+  vim.api.nvim_create_autocmd("BufWriteCmd", {
+    buffer = buf,
+    callback = function()
+      writer.write()
+    end,
+  })
+  vim.api.nvim_create_autocmd("BufUnload", {
+    buffer = buf,
+    once = true,
+    callback = function()
+      if not opts.spot or not vim.bo[buf].modified then
+        return
+      end
+      local text = writer.text_read()
+      if text == "" then
+        return
+      end
+      kept[opts.spot] = { text = text, label = opts.label and opts.label() or nil }
+      vim.schedule(function()
+        notify("Not saved; the text comes back when you write here again")
+      end)
+    end,
+  })
+  return writer
+end
+
+---Forget all unsaved text (tests).
+function M.kept_clear()
+  kept = {}
+end
+
+-- The box ---------------------------------------------------------------------------
 
 ---Where the box goes: centered over both diff panes in a review tab, wider
 ---than one pane; else centered in the editor.
@@ -117,46 +233,76 @@ local function window_open(box, row_offset, rows, title, enter, buf)
     title = " " .. title .. " ",
     title_pos = "center",
     zindex = 60,
+    -- The types are chosen from the text window.
+    focusable = enter,
   })
 end
 
----Open the compose float. `on_done` gets the type and the text (trailing
----whitespace dropped), or nil and nil when it was cancelled or left empty.
+---@class fathom.ComposeOpts
+---@field spot string|nil what the comment is on (see fathom.ComposeWriterOpts)
+---@field save (fun(comment_type: string, text: string): boolean|nil, string|nil)|nil store the comment, on every write; nil: on_done does
+
+---Open the compose float. `on_done` runs once it has closed, with the type
+---and the text last saved (trailing whitespace dropped), or nil and nil when
+---nothing was: cancelled, or left empty.
 ---@param type_initial string|nil the type chosen at first; default the first of comment_order
 ---@param text_initial string|nil
 ---@param on_done fun(comment_type: string|nil, text: string|nil)
-function M.open(type_initial, text_initial, on_done)
+---@param opts fathom.ComposeOpts|nil
+function M.open(type_initial, text_initial, on_done, opts)
+  opts = opts or {}
   local cfg = config.get()
   local type_names = cfg.comment_order
   local type_chosen = 1
-  for index, name in ipairs(type_names) do
-    if name == type_initial then
-      type_chosen = index
-      break
+  local function type_choose(name)
+    for index, each in ipairs(type_names) do
+      if each == name then
+        type_chosen = index
+        return
+      end
     end
   end
+  type_choose(type_initial)
 
   local win_previous = vim.api.nvim_get_current_win()
   local box = M.box_place()
 
   local type_buf = vim.api.nvim_create_buf(false, true)
   vim.bo[type_buf].bufhidden = "wipe"
-  local text_buf = vim.api.nvim_create_buf(false, true)
-  compose_count = compose_count + 1
-  vim.api.nvim_buf_set_name(text_buf, "fathom://comment/" .. compose_count)
-  vim.bo[text_buf].buftype = "acwrite"
-  -- With 'hidden', :q would otherwise hide a modified buffer without a word.
-  vim.bo[text_buf].bufhidden = "wipe"
-  vim.bo[text_buf].swapfile = false
-  if text_initial and text_initial ~= "" then
-    vim.api.nvim_buf_set_lines(text_buf, 0, -1, false, vim.split(text_initial, "\n"))
-  end
-  vim.bo[text_buf].modified = false
+  ---@type string|nil the type the text was last saved with
+  local type_saved = nil
+  local writer = M.writer_new({
+    name = "fathom://comment",
+    spot = opts.spot,
+    text = text_initial,
+    label = function()
+      return type_names[type_chosen]
+    end,
+    save = function(text)
+      -- An empty comment is no comment: there is nothing to store.
+      if text == "" and (type_saved or text_initial) then
+        notify("An empty comment is not saved: the draft keeps its text")
+      end
+      if text ~= "" and opts.save then
+        local ok, err = opts.save(type_names[type_chosen], text)
+        if not ok then
+          return nil, err
+        end
+      end
+      type_saved = type_names[type_chosen]
+      return true
+    end,
+  })
+  local text_buf = writer.buf
+  type_choose(writer.label_kept)
 
   local type_win = window_open(box, 0, TYPE_ROWS, "Type", false, type_buf)
   local text_win = window_open(box, TYPE_ROWS, math.max(box.height - TYPE_ROWS, 3), "Comment", true, text_buf)
 
   local function types_paint()
+    if not vim.api.nvim_buf_is_valid(type_buf) then
+      return
+    end
     local line, chips = M.chips_line(type_names, type_chosen)
     vim.bo[type_buf].modifiable = true
     vim.api.nvim_buf_set_lines(type_buf, 0, -1, false, { line })
@@ -180,57 +326,40 @@ function M.open(type_initial, text_initial, on_done)
   end
 
   local finished = false
-  ---@type string|nil the text as of the last :w
-  local text_written = nil
 
-  local function text_read()
-    local text = table.concat(vim.api.nvim_buf_get_lines(text_buf, 0, -1, false), "\n")
-    return (text:gsub("%s+$", ""))
-  end
-
-  ---@param text string|nil nil: cancelled
-  local function finish(text)
+  local function finish()
     if finished then
       return
     end
     finished = true
+    local tabpage = vim.api.nvim_get_current_tabpage()
     for _, win in ipairs({ text_win, type_win }) do
       if vim.api.nvim_win_is_valid(win) then
         pcall(vim.api.nvim_win_close, win, true)
       end
     end
+    -- Before on_done, which may open a window of its own.
+    if vim.api.nvim_win_is_valid(win_previous) and vim.api.nvim_win_get_tabpage(win_previous) == tabpage then
+      vim.api.nvim_set_current_win(win_previous)
+    end
+    vim.cmd("stopinsert")
+    local text = writer.text_saved()
     if text and text ~= "" then
-      on_done(type_names[type_chosen], text)
+      on_done(type_saved, text)
     else
       on_done(nil, nil)
     end
-    vim.defer_fn(function()
-      if vim.api.nvim_win_is_valid(win_previous) then
-        vim.api.nvim_set_current_win(win_previous)
-      end
-      vim.cmd("stopinsert")
-    end, 10)
   end
 
-  vim.api.nvim_create_autocmd("BufWriteCmd", {
-    buffer = text_buf,
+  -- :wq, :q after :w, :q!, or the window closed some other way. The row of
+  -- types going first takes no text with it.
+  vim.api.nvim_create_autocmd("WinClosed", {
+    pattern = tostring(text_win),
+    once = true,
     callback = function()
-      text_written = text_read()
-      vim.bo[text_buf].modified = false
+      vim.schedule(finish)
     end,
   })
-  -- :wq, :q after :w, :q!, or either window closed some other way.
-  for _, win in ipairs({ text_win, type_win }) do
-    vim.api.nvim_create_autocmd("WinClosed", {
-      pattern = tostring(win),
-      once = true,
-      callback = function()
-        vim.schedule(function()
-          finish(text_written)
-        end)
-      end,
-    })
-  end
 
   types_paint()
   -- After the window has the cursor, so FileType autocmds (setlocal spell)
@@ -244,6 +373,10 @@ function M.open(type_initial, text_initial, on_done)
     return function()
       type_chosen = (type_chosen - 1 + delta) % #type_names + 1
       types_paint()
+      -- Another type is a change like any other once there is text.
+      if writer.text_read() ~= "" then
+        vim.bo[text_buf].modified = true
+      end
     end
   end
   local function map(modes, key, fn)
@@ -254,14 +387,12 @@ function M.open(type_initial, text_initial, on_done)
   map({ "i", "n" }, cfg.keymaps.popup_cycle_type, type_step(1))
   map({ "i", "n" }, cfg.keymaps.popup_cycle_type_prev, type_step(-1))
   map({ "i", "n" }, cfg.keymaps.popup_submit, function()
-    finish(text_read())
+    if writer.write() then
+      finish()
+    end
   end)
-  map("n", "<Esc>", function()
-    finish(nil)
-  end)
-  map("n", cfg.keymaps.popup_cancel, function()
-    finish(nil)
-  end)
+  map("n", "<Esc>", finish)
+  map("n", cfg.keymaps.popup_cancel, finish)
 end
 
 return M

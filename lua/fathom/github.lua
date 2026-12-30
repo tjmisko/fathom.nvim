@@ -43,7 +43,7 @@ query($owner:String!,$name:String!,$number:Int!){
   rateLimit{cost remaining}
   viewer{login}
   repository(owner:$owner,name:$name){ id pullRequest(number:$number){
-    id title body headRefOid baseRefOid headRefName baseRefName state author{login}
+    id title body headRefOid baseRefOid headRefName baseRefName isCrossRepository headRepository{nameWithOwner} state author{login}
 ]] .. OVERVIEW_FIELDS .. [[
 
     files(first:100){ totalCount pageInfo{hasNextPage endCursor} nodes{ ]] .. FILE_NODE .. [[ } }
@@ -84,7 +84,9 @@ M.PAGED_CONNECTIONS = {
 M.PAGES_MAX = 50
 
 ---@class fathom.GithubOpts
+---@field host string|nil the GitHub server; nil for github.com
 ---@field timeout integer|nil ms per request
+---@field partial_ok (fun(data: table, errors: fathom.GraphqlError[]): boolean)|nil M.graphql: take data that came back with errors
 
 ---@class fathom.GraphqlMeta
 ---@field cost integer|nil
@@ -94,9 +96,14 @@ M.PAGES_MAX = 50
 ---(typed), so a repo named "123" stays a string.
 ---@param query string
 ---@param variables table<string, string|number|boolean>
+---@param host string|nil the GitHub server; nil leaves it to gh
 ---@return string[]
-function M.graphql_command(query, variables)
-  local cmd = { "gh", "api", "graphql", "-f", "query=" .. query }
+function M.graphql_command(query, variables, host)
+  local cmd = { "gh", "api", "graphql" }
+  if host then
+    vim.list_extend(cmd, { "--hostname", host })
+  end
+  vim.list_extend(cmd, { "-f", "query=" .. query })
   local names = vim.tbl_keys(variables or {})
   table.sort(names)
   for _, name in ipairs(names) do
@@ -107,23 +114,85 @@ function M.graphql_command(query, variables)
   return cmd
 end
 
+---The items of a list in an answer; one GitHub could not read is null there
+---and left out.
 ---@param value any
 ---@return table
 local function list(value)
-  return type(value) == "table" and value or {}
+  if type(value) ~= "table" then
+    return {}
+  end
+  return vim.tbl_filter(function(item)
+    return item ~= vim.NIL
+  end, value)
 end
 
----@param errors any
----@return string|nil
-local function graphql_errors_describe(errors)
-  if type(errors) ~= "table" or #errors == 0 then
-    return nil
-  end
-  local messages = {}
+---@class fathom.GraphqlError
+---@field message string
+---@field type string|nil GitHub's error type, e.g. "NOT_FOUND"
+---@field path (string|integer)[] the field that failed; empty for the whole request
+---@field invalid boolean GitHub found a variable invalid, so nothing ran
+
+---@param response table
+---@return fathom.GraphqlError[]
+local function graphql_errors(response)
+  return vim.tbl_map(function(e)
+    if type(e) ~= "table" then
+      return { message = tostring(e), path = {}, invalid = false }
+    end
+    return {
+      message = tostring(e.message or "?"),
+      type = type(e.type) == "string" and e.type or nil,
+      path = list(e.path),
+      invalid = type(e.extensions) == "table" and type(e.extensions.problems) == "table",
+    }
+  end, list(response.errors))
+end
+
+-- Errors that say GitHub did not do what was asked. Any other (a timeout, a
+-- server error, one without a type) may come after it did.
+local ERRORS_DEFINITE = { NOT_FOUND = true, FORBIDDEN = true, UNPROCESSABLE = true, INSUFFICIENT_SCOPES = true }
+
+---@param errors fathom.GraphqlError[]
+---@return boolean false for no errors
+local function errors_definite(errors)
   for _, e in ipairs(errors) do
-    table.insert(messages, type(e) == "table" and tostring(e.message or "?") or tostring(e))
+    if not e.invalid and not ERRORS_DEFINITE[e.type] then
+      return false
+    end
   end
-  return table.concat(messages, "; ")
+  return #errors > 0
+end
+
+---What an answer says went wrong: its errors, or the message GitHub sends
+---instead of them (bad credentials, rate limits).
+---@param response table
+---@return string|nil
+local function graphql_errors_describe(response)
+  local messages = vim.tbl_map(function(e)
+    return e.message
+  end, graphql_errors(response))
+  if #messages > 0 then
+    return table.concat(messages, "; ")
+  end
+  return type(response.message) == "string" and response.message ~= "" and response.message or nil
+end
+
+-- A process argument ends at a NUL, so text after one would be lost.
+local NUL_ERROR = "the text holds a NUL byte, which cannot be sent; delete it"
+
+---@param value any
+---@return boolean
+local function has_nul(value)
+  if type(value) == "table" then
+    for _, item in pairs(value) do
+      if has_nul(item) then
+        return true
+      end
+    end
+    return false
+  end
+  return type(value) == "string" and value:find("\0", 1, true) ~= nil
 end
 
 ---Run one GraphQL request and decode what came back, whatever gh's exit
@@ -135,9 +204,15 @@ end
 ---@param opts fathom.GithubOpts|nil
 ---@param callback fun(err: string|nil, response: table|nil, result: vim.SystemCompleted)
 local function graphql_response(query, variables, opts, callback)
-  local cmd = M.graphql_command(query, variables)
+  if has_nul(variables) then
+    vim.schedule(function()
+      callback(NUL_ERROR, nil, { code = 1, signal = 0, stdout = "", stderr = "" })
+    end)
+    return
+  end
+  local cmd = M.graphql_command(query, variables, opts and opts.host)
   process.process_run(runner, cmd, { timeout = opts and opts.timeout }, function(result)
-    local ok, response = pcall(vim.json.decode, result.stdout, { luanil = { object = true, array = true } })
+    local ok, response = pcall(vim.json.decode, result.stdout, { luanil = { object = true } })
     if ok and type(response) == "table" then
       callback(nil, response, result)
       return
@@ -163,8 +238,11 @@ function M.graphql(query, variables, opts, callback)
       return
     end
     ---@cast response table
-    local graphql_err = graphql_errors_describe(response.errors)
-    if result.code ~= 0 then
+    local graphql_err = graphql_errors_describe(response)
+    local partial_ok = opts and opts.partial_ok
+    if partial_ok and type(response.data) == "table" and partial_ok(response.data, graphql_errors(response)) then
+      graphql_err = nil
+    elseif result.code ~= 0 then
       local process_err = process.process_error("gh api graphql", result)
       if vim.trim(result.stderr) == "" and graphql_err then
         process_err = "gh api graphql failed: " .. graphql_err
@@ -189,37 +267,34 @@ end
 ---mutations). `callback(nil, data, field_errors)` with whatever data came
 ---back and each failed field's message by alias; an error only when there is
 ---no data at all (the process failed, or GitHub refused the whole request).
----`answered` is true when GitHub's answer was read (so a refusal is
----definite); false when the process failed or its output was unreadable, and
----the request may or may not have reached GitHub.
+---`errors` holds every error of the answer (see errors_definite); it is empty
+---when no answer was read, and the request may or may not have reached GitHub.
 ---@param query string
 ---@param variables table<string, string|number|boolean>
 ---@param opts fathom.GithubOpts|nil
----@param callback fun(err: string|nil, data: table|nil, field_errors: table<string, string>|nil, answered: boolean)
+---@param callback fun(err: string|nil, data: table|nil, field_errors: table<string, string>, errors: fathom.GraphqlError[])
 function M.graphql_partial(query, variables, opts, callback)
-  graphql_response(query, variables, opts, function(err, response)
+  graphql_response(query, variables, opts, function(err, response, result)
     if err then
-      callback(err, nil, nil, false)
+      callback(err, nil, {}, {})
       return
     end
     ---@cast response table
+    local errors = graphql_errors(response)
     local field_errors = {}
-    local general = {}
-    for _, e in ipairs(list(response.errors)) do
-      local message = type(e) == "table" and tostring(e.message or "?") or tostring(e)
-      local path = type(e) == "table" and type(e.path) == "table" and e.path[1] or nil
-      if type(path) == "string" then
-        field_errors[path] = field_errors[path] and (field_errors[path] .. "; " .. message) or message
-      else
-        table.insert(general, message)
+    for _, e in ipairs(errors) do
+      local field = e.path[1]
+      if type(field) == "string" then
+        field_errors[field] = field_errors[field] and (field_errors[field] .. "; " .. e.message) or e.message
       end
     end
     if type(response.data) ~= "table" then
-      local reason = #general > 0 and table.concat(general, "; ") or graphql_errors_describe(response.errors)
-      callback("GitHub: " .. (reason or "no data in the answer"), nil, nil, true)
+      local stderr = vim.trim(result.stderr)
+      local reason = graphql_errors_describe(response) or (stderr ~= "" and stderr) or "no data in the answer"
+      callback("GitHub: " .. reason, nil, field_errors, errors)
       return
     end
-    callback(nil, response.data, field_errors, true)
+    callback(nil, response.data, field_errors, errors)
   end)
 end
 
@@ -227,6 +302,15 @@ end
 ---@return string
 local function text(value)
   return type(value) == "string" and value or ""
+end
+
+---@param value any
+---@return boolean|nil
+local function boolean(value)
+  if type(value) ~= "boolean" then
+    return nil
+  end
+  return value
 end
 
 ---@param actor any
@@ -499,6 +583,9 @@ function M.snapshot_from_pull_request(pr, extra)
     author = login(pr.author),
     base = text(pr.baseRefName),
     head = text(pr.headRefName),
+    -- Whether the head branch is a fork's, and whose; nil when not said.
+    is_cross_repository = boolean(pr.isCrossRepository),
+    head_repo = type(pr.headRepository) == "table" and text(pr.headRepository.nameWithOwner) or nil,
     additions = additions,
     deletions = deletions,
     changed_files = tonumber(pr.changedFiles) or #file_list,
@@ -511,21 +598,56 @@ function M.snapshot_from_pull_request(pr, extra)
   }
 end
 
+---A repository's parts: "owner/name", or "host:owner/name" on a server other
+---than github.com.
 ---@param slug string
 ---@return string|nil owner
 ---@return string|nil name
+---@return string|nil host nil for github.com
 local function slug_split(slug)
   if type(slug) ~= "string" then
     return nil
   end
-  return slug:match("^([^/]+)/([^/]+)$")
+  local host, rest = slug:match("^([^/:]+):(.+)$")
+  local owner, name = (rest or slug):match("^([^/]+)/([^/]+)$")
+  return owner, name, owner and host or nil
+end
+
+---@param slug string
+---@return string|nil host nil for github.com
+function M.slug_host(slug)
+  return (select(3, slug_split(slug)))
+end
+
+---The repository's page.
+---@param slug string
+---@return string
+function M.slug_url(slug)
+  local owner, name, host = slug_split(slug)
+  return string.format("https://%s/%s", host or "github.com", owner and (owner .. "/" .. name) or slug)
+end
+
+---The repository as gh's -R takes it.
+---@param slug string
+---@return string
+function M.slug_gh(slug)
+  local owner, name, host = slug_split(slug)
+  return host and string.format("%s/%s/%s", host, owner, name) or slug
+end
+
+---`opts` for requests to the server `host`.
+---@param opts fathom.GithubOpts|nil
+---@param host string|nil
+---@return fathom.GithubOpts
+local function opts_for(opts, host)
+  return vim.tbl_extend("force", opts or {}, { host = host })
 end
 
 ---Fetch the remaining pages of one connection into `pr[connection]`, one
 ---request at a time.
 ---@param variables table
----@param pr table
----@param connection { name: string, query: string }
+---@param pr table the pull request, or whatever `connection.holder` reads
+---@param connection { name: string, query: string, holder: (fun(data: table): table|nil)|nil }
 ---@param opts fathom.GithubOpts|nil
 ---@param meta { cost: integer, requests: integer, remaining: integer|nil }
 ---@param callback fun(err: string|nil)
@@ -557,7 +679,12 @@ local function connection_pages_fetch(variables, pr, connection, opts, meta, cal
       meta.requests = meta.requests + 1
       meta.cost = meta.cost + (page_meta.cost or 0)
       meta.remaining = page_meta.remaining or meta.remaining
-      local page_pr, missing = pull_request_of(data, variables.owner .. "/" .. variables.name, variables.number)
+      local page_pr, missing
+      if connection.holder then
+        page_pr = connection.holder(data)
+      else
+        page_pr, missing = pull_request_of(data, variables.owner .. "/" .. variables.name, variables.number)
+      end
       local page = page_pr and page_pr[connection.name]
       if type(page) ~= "table" then
         callback(missing or (connection.name .. " page missing from the response"))
@@ -577,6 +704,24 @@ local function connection_pages_fetch(variables, pr, connection, opts, meta, cal
   next_page()
 end
 
+---Take a pull that came back with errors when only permissions kept fields
+---back (a token that may not read checks) and none of what every review needs.
+---@param data table
+---@param errors fathom.GraphqlError[]
+---@return boolean
+local function pull_partial_ok(data, errors)
+  local pr = type(data.repository) == "table" and data.repository.pullRequest or nil
+  if type(pr) ~= "table" or not errors_definite(errors) then
+    return false
+  end
+  for _, connection in ipairs(M.PAGED_CONNECTIONS) do
+    if type(pr[connection.name]) ~= "table" then
+      return false
+    end
+  end
+  return true
+end
+
 ---@class fathom.PullMeta
 ---@field cost integer total query cost
 ---@field remaining integer|nil rate limit left after the last request
@@ -584,12 +729,13 @@ end
 
 ---Read a PR from GitHub into the cache shape. One query; one more per page
 ---of a connection that has more than its first 100.
----@param slug string owner/name
+---@param slug string owner/name, or host:owner/name off github.com
 ---@param number integer
 ---@param opts fathom.GithubOpts|nil
 ---@param callback fun(err: string|nil, snapshot: table|nil, meta: fathom.PullMeta|nil)
 function M.pull(slug, number, opts, callback)
-  local owner, name = slug_split(slug)
+  local owner, name, host = slug_split(slug)
+  opts = opts_for(opts, host)
   if not owner then
     vim.schedule(function()
       callback(string.format("not a GitHub repository: %s", tostring(slug)))
@@ -603,7 +749,8 @@ function M.pull(slug, number, opts, callback)
     return
   end
   local variables = { owner = owner, name = name, number = number }
-  M.graphql(M.PULL_QUERY, variables, opts, function(err, data, first_meta)
+  local first_opts = vim.tbl_extend("force", opts or {}, { partial_ok = pull_partial_ok })
+  M.graphql(M.PULL_QUERY, variables, first_opts, function(err, data, first_meta)
     if err then
       callback(err)
       return
@@ -654,6 +801,8 @@ end
 --      review id, that review too.
 --   1. addPullRequestReview with commitOID, no event, and the line threads;
 --      its id is handed to `on_review_id` to be recorded before anything else.
+--      When GitHub refuses it over a line, it is made without threads and
+--      they go with the next request, which names each one refused.
 --   2. one aliased request with every file-level thread (subjectType FILE)
 --      and every reply, each alias mapped back to its draft.
 --   3. submitPullRequestReview with the event and the body.
@@ -669,32 +818,65 @@ end
 -- over. With fathom's own review, the check
 -- compares its comments with the plan and only what is missing is sent:
 -- this is how an interrupted submit resumes and how a partial failure is
--- retried. A recorded review that is already submitted is done.
+-- retried. When a create was sent and its id never recorded, your submitted
+-- reviews are read too: you may have submitted fathom's in the browser.
+-- A review that is already submitted takes no more comments: it is done when
+-- it holds the whole plan, and an error says what it lacks when it does not.
+--
+-- A review is created only on proof that there is none: every part of the
+-- check was read, and a recorded review is gone only when GitHub says
+-- NOT_FOUND for it.
 
-local REVIEW_NODE = [[id state viewerDidAuthor body commit{oid}
-      comments(first:100){ nodes{ id body path replyTo{id} } }]]
+local REVIEW_COMMENT_NODE = "id body path line originalLine subjectType replyTo{id}"
+local REVIEW_NODE = "id state viewerDidAuthor createdAt body commit{oid} comments(first:100){ pageInfo{hasNextPage endCursor} nodes{ "
+  .. REVIEW_COMMENT_NODE
+  .. " } }"
+local THREAD_ROOT_NODE = "id diffSide comments(first:1){ nodes{ id } }"
 
----The check query; with `with_review` it also reads the review `$review`.
+local THREAD_ROOTS = { name = "reviewThreads", query = page_query("reviewThreads", THREAD_ROOT_NODE) }
+local REVIEWS = { name = "reviews", query = page_query("reviews", REVIEW_NODE) }
+local REVIEW_COMMENTS = {
+  name = "comments",
+  query = [[
+query($review:ID!,$after:String!){
+  node(id:$review){ ... on PullRequestReview{ comments(first:100, after:$after){ pageInfo{hasNextPage endCursor} nodes{ ]]
+    .. REVIEW_COMMENT_NODE
+    .. [[ } } } }
+}
+]],
+  holder = function(data)
+    return type(data.node) == "table" and data.node or nil
+  end,
+}
+
+---The check query; with `with_review` it also reads the review `$review`,
+---with `with_submitted` the reviews already submitted on the PR.
 ---@param with_review boolean
+---@param with_submitted boolean|nil
 ---@return string
-function M.submit_check_query(with_review)
+function M.submit_check_query(with_review, with_submitted)
   return string.format(
     [[
 query($owner:String!,$name:String!,$number:Int!%s){
   repository(owner:$owner,name:$name){ pullRequest(number:$number){ id
-    pending: reviews(first:1, states:[PENDING]){ nodes{ %s } }
-    reviewThreads(first:100){ nodes{ id comments(first:1){ nodes{ id } } } }
+    pending: reviews(first:1, states:[PENDING]){ nodes{ %s } }%s
+    reviewThreads(first:100){ pageInfo{hasNextPage endCursor} nodes{ %s } }
   } }%s
 }
 ]],
     with_review and ",$review:ID!" or "",
     REVIEW_NODE,
+    with_submitted
+        and ("\n    reviews(first:100, states:[APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]){ pageInfo{hasNextPage endCursor} nodes{ " .. REVIEW_NODE .. " } }")
+      or "",
+    THREAD_ROOT_NODE,
     with_review and ("\n  ours: node(id:$review){ ... on PullRequestReview{ " .. REVIEW_NODE .. " } }") or ""
   )
 end
 
 local SIDES = { LEFT = true, RIGHT = true }
 local EVENTS = { COMMENT = true, APPROVE = true, REQUEST_CHANGES = true }
+local EVENT_STATES = { COMMENT = "COMMENTED", APPROVE = "APPROVED", REQUEST_CHANGES = "CHANGES_REQUESTED" }
 
 ---@param text string|nil
 ---@return string
@@ -707,56 +889,77 @@ end
 ---@field files fathom.SubmitThread[]
 ---@field replies fathom.SubmitReply[]
 
----What of `plan` is not yet in a pending review: each comment there stands
----for at most one draft, matched by path and text (a reply also by the thread
----it is in, when `roots` knows it).
+---Is `comment` where the draft `item` goes: its line and side, or its file?
+---@param comment table
+---@param item fathom.SubmitThread
+---@param side string|nil the side of the comment's thread, when known
+---@return boolean
+local function comment_in_place(comment, item, side)
+  if not item.line then
+    return comment.subjectType == "FILE" or (comment.subjectType == nil and comment.originalLine == nil and comment.line == nil)
+  end
+  if comment.subjectType == "FILE" or (side and item.side and side ~= item.side) then
+    return false
+  end
+  return (comment.originalLine or comment.line) == item.line
+end
+
+---What of `plan` is not yet in a review: each comment there stands for at
+---most one draft, matched by path, text and place (a reply by its thread);
+---then, for comments left over, by path and text alone, so a comment GitHub
+---puts elsewhere is not sent again.
 ---@param plan fathom.SubmitPlan
 ---@param review_node table the review as the check query reads it
 ---@param roots table<string, string> root comment id -> thread id
+---@param sides table<string, string>|nil root comment id -> side of its thread
 ---@return fathom.SubmitMissing
 ---@return integer extra comments in the review that match no draft
-function M.submit_missing(plan, review_node, roots)
+---@return integer in_place line threads found where the plan puts them
+function M.submit_missing(plan, review_node, roots, sides)
   local comments = type(review_node.comments) == "table" and list(review_node.comments.nodes) or {}
-  local used = {}
-  local function take(matches)
+  local used, found = {}, {}
+  local function take(item, matches)
+    if found[item] then
+      return
+    end
     for index, comment in ipairs(comments) do
-      if not used[index] and matches(comment) then
-        used[index] = true
-        return true
+      if not used[index] and body_normalize(comment.body) == body_normalize(item.body) and matches(comment) then
+        used[index], found[item] = true, true
+        return
       end
     end
-    return false
   end
-  local missing = { threads = {}, files = {}, replies = {} }
-  for _, group in ipairs({ "threads", "files" }) do
-    for _, thread in ipairs(plan[group]) do
-      local found = take(function(comment)
-        return comment.replyTo == nil and comment.path == thread.path and body_normalize(comment.body) == body_normalize(thread.body)
+  local in_place = 0
+  for _, by_place in ipairs({ true, false }) do
+    for _, group in ipairs({ "threads", "files" }) do
+      for _, thread in ipairs(plan[group]) do
+        take(thread, function(comment)
+          return comment.replyTo == nil
+            and comment.path == thread.path
+            and (not by_place or comment_in_place(comment, thread, sides and sides[comment.id]))
+        end)
+        if by_place and group == "threads" and found[thread] then
+          in_place = in_place + 1
+        end
+      end
+    end
+    for _, reply in ipairs(plan.replies) do
+      take(reply, function(comment)
+        if type(comment.replyTo) ~= "table" then
+          return false
+        end
+        local thread_id = roots[comment.replyTo.id]
+        return thread_id == reply.thread_id or (not by_place and thread_id == nil)
       end)
-      if not found then
-        table.insert(missing[group], thread)
-      end
     end
   end
-  for _, reply in ipairs(plan.replies) do
-    local found = take(function(comment)
-      if type(comment.replyTo) ~= "table" or body_normalize(comment.body) ~= body_normalize(reply.body) then
-        return false
-      end
-      local thread_id = roots[comment.replyTo.id]
-      return thread_id == nil or thread_id == reply.thread_id
-    end)
-    if not found then
-      table.insert(missing.replies, reply)
-    end
+  local missing = {}
+  for _, group in ipairs({ "threads", "files", "replies" }) do
+    missing[group] = vim.tbl_filter(function(item)
+      return not found[item]
+    end, plan[group])
   end
-  local extra = 0
-  for index in ipairs(comments) do
-    if not used[index] then
-      extra = extra + 1
-    end
-  end
-  return missing, extra
+  return missing, #comments - vim.tbl_count(used), in_place
 end
 
 ---@class fathom.SubmitMutation
@@ -897,17 +1100,22 @@ mutation($review:ID!,$body:String!){
 end
 
 ---@class fathom.SubmitRequest
----@field slug string owner/name
+---@field slug string owner/name, or host:owner/name off github.com
 ---@field number integer
 ---@field plan fathom.SubmitPlan
 ---@field review_id string|nil fathom's pending review, as recorded
 ---@field create_sent boolean|nil an earlier try recorded sending the create (see on_create_sent); only then may an unrecorded pending review be fathom's
 ---@field on_create_sent (fun(): boolean|nil, string|nil)|nil runs just before the create is sent; record it here, and return nil and a reason to stop without sending
+---@field since integer|nil when this submit began, epoch seconds
+---@field on_review_gone fun()|nil runs when GitHub says the recorded review is gone, before another create; forget its id and the "create sent" mark
 ---@field on_review_id fun(review_id: string)|nil runs as soon as fathom's pending review is known, before any further request; record it here
 
 ---@class fathom.SubmitFailure
----@field create_refused boolean|nil GitHub answered the create and refused it: no review was made, so the "create sent" mark can be cleared
----@field refused table<string, string>|nil drafts GitHub answered and refused, by draft id (plan key), with its reason
+---@field create_refused boolean|nil GitHub definitely refused the create (errors_definite): no review was made, so the "create sent" mark can be cleared
+---@field refused table<string, string>|nil drafts GitHub definitely refused, by draft id (plan key), with its reason
+
+---@field in_flight boolean|nil another submit of this PR is running; this one did nothing, so leave the record as it is
+---@field submitted { review_id: string, lacks: string }|nil the review is already submitted, and lacks part of the plan; nothing more can be added to it
 
 ---@class fathom.SubmitResult
 ---@field review_id string
@@ -928,6 +1136,39 @@ local function entry_describe(entry)
   return tostring(item.path)
 end
 
+---What a submitted review lacks of the plan, for a message; nil when it is
+---all there.
+---@param plan fathom.SubmitPlan
+---@param review_node table
+---@param missing fathom.SubmitMissing
+---@return string|nil
+local function submitted_lacks(plan, review_node, missing)
+  local places = {}
+  for kind, group in pairs({ thread = missing.threads, file = missing.files, reply = missing.replies }) do
+    for _, item in ipairs(group) do
+      table.insert(places, entry_describe({ kind = kind, item = item }))
+    end
+  end
+  table.sort(places)
+  local lacks = {}
+  if #places > 0 then
+    table.insert(lacks, string.format("%d comment%s not in it (%s)", #places, #places == 1 and " is" or "s are", table.concat(places, ", ")))
+  end
+  if review_node.state ~= EVENT_STATES[plan.event] then
+    local function words(name)
+      return (name:lower():gsub("_", " "))
+    end
+    table.insert(lacks, string.format("it is %s, not %s", words(text(review_node.state)), words(EVENT_STATES[plan.event])))
+  end
+  if body_normalize(text(review_node.body)) ~= body_normalize(plan.body) then
+    table.insert(lacks, "its body is not the one here")
+  end
+  return #lacks > 0 and table.concat(lacks, "; ") or nil
+end
+
+-- How far this machine's clock may be ahead of GitHub's.
+local CLOCK_SLACK_S = 300
+
 ---@param data any
 ---@param field string
 ---@return string|nil
@@ -937,11 +1178,34 @@ local function review_id_of(data, field)
   return type(review) == "table" and type(review.id) == "string" and review.id ~= "" and review.id or nil
 end
 
+-- How long gh may take for each request that writes. GitHub gives up on a
+-- query after about 10 seconds, so by then the outcome is settled there.
+M.WRITE_TIMEOUT_MS = 30000
+
+---@type table<string, boolean> PRs being submitted from this Neovim
+local submits_running = {}
+
+---@param slug string
+---@param number integer
+---@return string
+local function submit_key(slug, number)
+  return string.format("%s#%d", slug:lower(), number)
+end
+
+---Is a submit of this PR running in this Neovim?
+---@param slug string
+---@param number integer
+---@return boolean
+function M.submit_running(slug, number)
+  return submits_running[submit_key(slug, number)] == true
+end
+
 ---Submit a review (see the section comment). `callback(nil, result)` once it
 ---is submitted, or was already; an error naming what failed otherwise, with
 ---a `failure` saying what GitHub definitely refused when it did. A failure
 ---after the pending review exists leaves it on GitHub, recorded through
----`on_review_id`; calling again with that id resumes it.
+---`on_review_id`; calling again with that id resumes it. One submit runs per
+---PR. A request that gives no answer in time is one whose outcome is unknown.
 ---@param request fathom.SubmitRequest
 ---@param opts fathom.GithubOpts|nil
 ---@param callback fun(err: string|nil, result: fathom.SubmitResult|nil, failure: fathom.SubmitFailure|nil)
@@ -954,7 +1218,8 @@ function M.submit(request, opts, callback)
   if type(request) ~= "table" then
     return fail_soon("submit needs a request")
   end
-  local owner, name = slug_split(request.slug)
+  local owner, name, host = slug_split(request.slug)
+  opts = opts_for(opts, host)
   if not owner then
     return fail_soon(string.format("not a GitHub repository: %s", tostring(request.slug)))
   end
@@ -970,8 +1235,25 @@ function M.submit(request, opts, callback)
     return fail_soon("unknown review event: " .. tostring(plan.event))
   end
   plan.threads, plan.files, plan.replies = plan.threads or {}, plan.files or {}, plan.replies or {}
+  if has_nul(plan) then
+    return fail_soon(NUL_ERROR)
+  end
+  if M.submit_running(request.slug, number) then
+    vim.schedule(function()
+      callback(string.format("a submit of #%d is already running; wait for it to finish", number), nil, { in_flight = true })
+    end)
+    return
+  end
+  local key = submit_key(request.slug, number)
+  submits_running[key] = true
+  local answer = callback
+  callback = function(...)
+    submits_running[key] = nil
+    answer(...)
+  end
+  opts = vim.tbl_extend("keep", opts or {}, { timeout = M.WRITE_TIMEOUT_MS })
 
-  local requests = 0
+  local meta = { cost = 0, requests = 0 }
   local recorded = request.review_id
   local create_sent = request.create_sent == true
 
@@ -987,7 +1269,7 @@ function M.submit(request, opts, callback)
 
   local function finish(review_id)
     local query, variables = M.submit_finish_mutation(review_id, plan.event, plan.body)
-    requests = requests + 1
+    meta.requests = meta.requests + 1
     M.graphql_partial(query, variables, opts, function(err, data, field_errors)
       if err then
         callback("could not submit the review: " .. err)
@@ -997,7 +1279,7 @@ function M.submit(request, opts, callback)
         callback("GitHub did not submit the review: " .. (field_errors.submitPullRequestReview or "no answer"))
         return
       end
-      callback(nil, { review_id = review_id, already = false, requests = requests })
+      callback(nil, { review_id = review_id, already = false, requests = meta.requests })
     end)
   end
 
@@ -1007,11 +1289,19 @@ function M.submit(request, opts, callback)
       finish(review_id)
       return
     end
-    requests = requests + 1
-    M.graphql_partial(mutation.query, mutation.variables, opts, function(err, data, field_errors)
+    meta.requests = meta.requests + 1
+    M.graphql_partial(mutation.query, mutation.variables, opts, function(err, data, field_errors, errors)
       if err then
         callback("could not add the comments: " .. err)
         return
+      end
+      local alias_errors = {}
+      for _, e in ipairs(errors) do
+        local alias = e.path[1]
+        if alias then
+          alias_errors[alias] = alias_errors[alias] or {}
+          table.insert(alias_errors[alias], e)
+        end
       end
       local failed = {}
       local refused = {}
@@ -1020,15 +1310,22 @@ function M.submit(request, opts, callback)
         local ok = type(payload) == "table" and (type(payload.thread) == "table" or type(payload.comment) == "table")
         if not ok then
           local entry = mutation.aliases[alias]
-          table.insert(failed, string.format("%s (%s)", entry_describe(entry), field_errors[alias] or "no answer"))
-          if field_errors[alias] and type(entry.item.key) == "string" then
-            refused[entry.item.key] = field_errors[alias]
+          local reason = field_errors[alias]
+          local definite = errors_definite(alias_errors[alias] or {})
+          if not reason and type(payload) == "table" then
+            -- It ran and made nothing: how GitHub answers for a line that is
+            -- not in its diff.
+            reason, definite = "GitHub did not place it", true
+          end
+          table.insert(failed, string.format("%s (%s)", entry_describe(entry), reason or "no answer"))
+          if definite and type(entry.item.key) == "string" then
+            refused[entry.item.key] = reason
           end
         end
       end
       if #failed > 0 then
         callback(
-          string.format("%d of %d comments did not post: %s; Enter retries only those", #failed, #mutation.order, table.concat(failed, "; ")),
+          string.format("%d of %d comments did not post: %s; <leader>Enter retries only those", #failed, #mutation.order, table.concat(failed, "; ")),
           nil,
           next(refused) and { refused = refused } or nil
         )
@@ -1040,7 +1337,12 @@ function M.submit(request, opts, callback)
 
   local check
 
-  local function create(pr_id)
+  -- A create may have landed that no answer told about.
+  local create_unknown = create_sent and not recorded
+
+  ---Create the pending review with `threads`: the plan's line threads, or
+  ---none, to add them one by one, after GitHub refused the review over one.
+  local function create(pr_id, threads)
     if request.on_create_sent then
       local marked, mark_err = request.on_create_sent()
       if not marked then
@@ -1049,95 +1351,223 @@ function M.submit(request, opts, callback)
       end
     end
     create_sent = true
-    local query, variables = M.submit_create_mutation(pr_id, plan.commit, plan.threads)
-    requests = requests + 1
-    M.graphql_partial(query, variables, opts, function(err, data, field_errors, answered)
-      -- GitHub answered and made no review (e.g. one pending review per PR):
-      -- a definite refusal, so no pending review can be from this create.
-      -- A process that failed may still have reached GitHub: not definite.
-      if err then
-        callback("could not create the review: " .. err, nil, answered and { create_refused = true } or nil)
-        return
-      end
+    local query, variables = M.submit_create_mutation(pr_id, plan.commit, threads)
+    meta.requests = meta.requests + 1
+    M.graphql_partial(query, variables, opts, function(err, data, field_errors, errors)
       local review_id = review_id_of(data, "addPullRequestReview")
-      if not review_id then
-        local refusal = field_errors.addPullRequestReview
-        callback("GitHub did not create the review: " .. (refusal or "no answer"), nil, refusal and { create_refused = true } or nil)
+      if review_id then
+        record(review_id)
+        if #errors > 0 then
+          -- Created, but not cleanly: read it back and send only what is missing.
+          check()
+          return
+        end
+        adds(review_id, { threads = #threads == 0 and plan.threads or {}, files = plan.files, replies = plan.replies })
         return
       end
-      record(review_id)
-      if next(field_errors) then
-        -- Created, but not cleanly: read it back and send only what is missing.
-        check()
+      local reason = err or ("GitHub did not create the review: " .. (field_errors.addPullRequestReview or "no answer"))
+      local message = err and ("could not create the review: " .. err) or reason
+      if not errors_definite(errors) then
+        -- It may have been made all the same: the mark stays, and the next
+        -- try looks for it.
+        callback(message)
         return
       end
-      adds(review_id, { threads = {}, files = plan.files, replies = plan.replies })
+      local pending_exists = reason:lower():find("pending review", 1, true) ~= nil
+      if #threads > 0 and errors[1].type == "UNPROCESSABLE" and not pending_exists then
+        create(pr_id, {})
+        return
+      end
+      -- A pending review in the way may be from the create nobody answered.
+      local refused = not (pending_exists and create_unknown)
+      callback(message, nil, refused and { create_refused = true } or nil)
+    end)
+  end
+
+  local function check_failed(reason)
+    callback("could not check GitHub before submitting: " .. reason)
+  end
+
+  ---Read the rest of a review's comments and of the PR's threads, then
+  ---compare the review with the plan.
+  local function compare(pr, review, done)
+    if type(review.comments) ~= "table" or type(pr.reviewThreads) ~= "table" then
+      check_failed("the review's comments are missing from the answer")
+      return
+    end
+    connection_pages_fetch({ review = review.id }, review, REVIEW_COMMENTS, opts, meta, function(comments_err)
+      if comments_err then
+        check_failed(comments_err)
+        return
+      end
+      connection_pages_fetch({ owner = owner, name = name, number = number }, pr, THREAD_ROOTS, opts, meta, function(threads_err)
+        if threads_err then
+          check_failed(threads_err)
+          return
+        end
+        local roots, sides = {}, {}
+        for _, thread in ipairs(list(pr.reviewThreads.nodes)) do
+          local first = type(thread.comments) == "table" and list(thread.comments.nodes)[1] or nil
+          if type(first) == "table" and type(first.id) == "string" then
+            roots[first.id], sides[first.id] = thread.id, thread.diffSide
+          end
+        end
+        done(M.submit_missing(plan, review, roots, sides))
+      end)
+    end)
+  end
+
+  ---Fathom's review is submitted already: done, or an error saying what of
+  ---the plan it lacks.
+  local function submitted(pr, review)
+    record(review.id)
+    compare(pr, review, function(missing)
+      local lacks = submitted_lacks(plan, review, missing)
+      if lacks then
+        callback("the review is already submitted on GitHub, but " .. lacks, nil, { submitted = { review_id = review.id, lacks = lacks } })
+        return
+      end
+      callback(nil, { review_id = review.id, already = true, requests = meta.requests })
+    end)
+  end
+
+  ---The submitted review that came from a create whose answer was lost: yours,
+  ---on this commit, with one of the plan's comments in place; or, for a plan
+  ---without line comments, one with no comments made since this submit began.
+  local function submitted_find(pr, done)
+    if type(pr.reviews) ~= "table" then
+      check_failed("your reviews are missing from the answer")
+      return
+    end
+    connection_pages_fetch({ owner = owner, name = name, number = number }, pr, REVIEWS, opts, meta, function(err)
+      if err then
+        check_failed(err)
+        return
+      end
+      local since = os.date("!%Y-%m-%dT%H:%M:%SZ", (request.since or 0) - CLOCK_SLACK_S)
+      for _, review in ipairs(list(pr.reviews.nodes)) do
+        if review.viewerDidAuthor == true and review.state ~= "PENDING" and oid(review.commit) == plan.commit then
+          local _, _, in_place = M.submit_missing(plan, review, {})
+          local empty = type(review.comments) == "table" and #list(review.comments.nodes) == 0
+          if in_place > 0 or (#plan.threads == 0 and empty and text(review.createdAt) >= since) then
+            done(review)
+            return
+          end
+        end
+      end
+      done(nil)
+    end)
+  end
+
+  local function pending_foreign(pending)
+    local comments = type(pending.comments) == "table" and #list(pending.comments.nodes) or 0
+    callback(string.format(
+      "you already have a pending review on #%d (%d comment%s) that fathom did not start; GitHub allows one, so submit or discard it on GitHub, then retry",
+      number,
+      comments,
+      comments == 1 and "" or "s"
+    ))
+  end
+
+  local function resume(review, missing)
+    record(review.id)
+    adds(review.id, missing)
+  end
+
+  ---No recorded review: take over the pending one when it is from a create
+  ---whose answer was lost, else make a new one.
+  local function unrecorded(pr)
+    local pending = list(pr.pending.nodes)[1]
+    if pending and pending.viewerDidAuthor == false then
+      pending = nil
+    end
+    if not create_sent then
+      if pending then
+        pending_foreign(pending)
+        return
+      end
+      create(pr.id, plan.threads)
+      return
+    end
+    local function submitted_or_create()
+      submitted_find(pr, function(review)
+        if review then
+          submitted(pr, review)
+          return
+        end
+        if pending then
+          pending_foreign(pending)
+          return
+        end
+        create(pr.id, plan.threads)
+      end)
+    end
+    if not pending or oid(pending.commit) ~= plan.commit or body_normalize(text(pending.body)) ~= "" then
+      submitted_or_create()
+      return
+    end
+    compare(pr, pending, function(missing, extra)
+      if extra > 0 then
+        submitted_or_create()
+        return
+      end
+      resume(pending, missing)
     end)
   end
 
   check = function()
-    local variables = { owner = owner, name = name, number = number }
-    if recorded then
-      variables.review = recorded
-    end
-    requests = requests + 1
-    M.graphql_partial(M.submit_check_query(recorded ~= nil), variables, opts, function(err, data, field_errors)
+    local variables = { owner = owner, name = name, number = number, review = recorded }
+    local query = M.submit_check_query(recorded ~= nil, create_sent and not recorded)
+    meta.requests = meta.requests + 1
+    M.graphql_partial(query, variables, opts, function(err, data, _, errors)
       if err then
-        callback("could not check GitHub before submitting: " .. err)
+        check_failed(err)
         return
       end
-      local repository = type(data.repository) == "table" and data.repository or nil
-      local pr = repository and repository.pullRequest
-      if type(pr) ~= "table" or type(pr.id) ~= "string" then
-        callback(field_errors.repository or string.format("no pull request #%d in %s", number, request.slug))
-        return
-      end
-      local roots = {}
-      for _, thread in ipairs(type(pr.reviewThreads) == "table" and list(pr.reviewThreads.nodes) or {}) do
-        local first = type(thread.comments) == "table" and list(thread.comments.nodes)[1] or nil
-        if type(first) == "table" and type(first.id) == "string" then
-          roots[first.id] = thread.id
-        end
-      end
-      local ours = type(data.ours) == "table" and data.ours or nil
-      if ours and ours.viewerDidAuthor ~= false and ours.state ~= nil and ours.state ~= "PENDING" then
-        callback(nil, { review_id = ours.id, already = true, requests = requests })
-        return
-      end
-      local pending = type(pr.pending) == "table" and list(pr.pending.nodes)[1] or nil
-      if type(pending) == "table" and pending.viewerDidAuthor == false then
-        pending = nil
-      end
-      local existing, missing = nil, nil
-      if ours and ours.state == "PENDING" then
-        existing = ours
-        missing = M.submit_missing(plan, existing, roots)
-      elseif type(pending) == "table" then
-        local extra
-        missing, extra = M.submit_missing(plan, pending, roots)
-        local adoptable = create_sent
-          and not recorded
-          and oid(pending.commit) == plan.commit
-          and body_normalize(type(pending.body) == "string" and pending.body or "") == ""
-          and extra == 0
-        if not adoptable then
-          local comments = type(pending.comments) == "table" and #list(pending.comments.nodes) or 0
-          callback(string.format(
-            "you already have a pending review on #%d (%d comment%s) that fathom did not start; GitHub allows one, so submit or discard it on GitHub, then retry",
-            number,
-            comments,
-            comments == 1 and "" or "s"
-          ))
+      local gone = false
+      for _, e in ipairs(errors) do
+        if recorded and e.type == "NOT_FOUND" and #e.path == 1 and e.path[1] == "ours" then
+          gone = true
+        else
+          check_failed(e.message)
           return
         end
-        existing = pending
       end
-      if not existing then
-        create(pr.id)
+      local pr, missing_err = pull_request_of(data, request.slug, number)
+      if not pr then
+        callback(missing_err)
         return
       end
-      record(existing.id)
-      adds(existing.id, missing)
+      if type(pr.id) ~= "string" or type(pr.pending) ~= "table" then
+        check_failed("the pull request is incomplete in the answer")
+        return
+      end
+      if not recorded then
+        unrecorded(pr)
+        return
+      end
+      if gone then
+        -- You discarded it on GitHub. What a later create leaves is told
+        -- from this one by forgetting this one's marks.
+        recorded, create_sent = nil, false
+        if request.on_review_gone then
+          request.on_review_gone()
+        end
+        unrecorded(pr)
+        return
+      end
+      local ours = type(data.ours) == "table" and data.ours or {}
+      if type(ours.id) ~= "string" or type(ours.state) ~= "string" then
+        check_failed("GitHub did not say what became of the review this submit started")
+        return
+      end
+      if ours.state ~= "PENDING" then
+        submitted(pr, ours)
+        return
+      end
+      compare(pr, ours, function(missing)
+        resume(ours, missing)
+      end)
     end)
   end
 
@@ -1148,6 +1578,8 @@ end
 --
 -- Posted at once, one request each (an issue needs the repository's id; one
 -- more request when the caller does not have it). Creating only (rule 3).
+-- When the answer to a post is lost it may be on GitHub all the same, so
+-- posting the same text there again first looks for it.
 
 M.COMMENT_MUTATION = [[
 mutation($subject:ID!,$body:String!){
@@ -1160,6 +1592,79 @@ mutation($repo:ID!,$title:String!,$body:String!){
   createIssue(input:{repositoryId:$repo, title:$title, body:$body}){ issue{ id number url } }
 }
 ]]
+
+M.COMMENTS_RECENT_QUERY = [[
+query($id:ID!){ node(id:$id){
+  ... on PullRequest{ comments(last:50){ nodes{ id body createdAt author{login} url viewerDidAuthor } } }
+  ... on Issue{ comments(last:50){ nodes{ id body createdAt author{login} url viewerDidAuthor } } } } }
+]]
+
+M.ISSUES_RECENT_QUERY = [[
+query($id:ID!){ node(id:$id){ ... on Repository{
+  issues(first:50, orderBy:{field:CREATED_AT, direction:DESC}){ nodes{ id number url title body createdAt viewerDidAuthor } } } } }
+]]
+
+---@type table<string, integer> when a post whose outcome is unknown was first sent, by what it says and where
+local posts_unknown = {}
+
+---@class fathom.Post
+---@field subject string node id of what it is posted on
+---@field title string|nil an issue's title
+---@field body string
+---@field mutation string
+---@field variables table<string, string>
+---@field node_of fun(data: table): table|nil the node GitHub made
+---@field recent { query: string, connection: string } where the newest ones are listed
+
+---Send a post at most once. `callback(nil, node)`; `callback(nil, nil)` when
+---GitHub answered without saying what it made; an error otherwise.
+---@param post fathom.Post
+---@param opts fathom.GithubOpts|nil
+---@param callback fun(err: string|nil, node: table|nil)
+local function post_send(post, opts, callback)
+  opts = vim.tbl_extend("keep", opts or {}, { timeout = M.WRITE_TIMEOUT_MS })
+  local key = vim.json.encode({ post.subject, post.title or "", post.body })
+  local function send()
+    local sent_at = posts_unknown[key] or os.time()
+    M.graphql_partial(post.mutation, post.variables, opts, function(err, data, _, errors)
+      local node = data and post.node_of(data)
+      local settled = node ~= nil or errors_definite(errors)
+      posts_unknown[key] = not settled and sent_at or nil
+      if node or (not err and #errors == 0) then
+        callback(nil, node)
+        return
+      end
+      callback(err or ("GitHub: " .. table.concat(vim.tbl_map(function(e)
+        return e.message
+      end, errors), "; ")))
+    end)
+  end
+  if not posts_unknown[key] then
+    send()
+    return
+  end
+  M.graphql(post.recent.query, { id = post.subject }, opts, function(err, data)
+    local connection = not err and type(data.node) == "table" and data.node[post.recent.connection] or nil
+    if type(connection) ~= "table" then
+      callback("the last try may have posted, and looking for it failed: " .. (err or "no answer"))
+      return
+    end
+    local since = os.date("!%Y-%m-%dT%H:%M:%SZ", posts_unknown[key] - CLOCK_SLACK_S)
+    for _, node in ipairs(list(connection.nodes)) do
+      if
+        node.viewerDidAuthor == true
+        and text(node.createdAt) >= since
+        and body_normalize(node.body) == body_normalize(post.body)
+        and (post.title == nil or vim.trim(text(node.title)) == vim.trim(post.title))
+      then
+        posts_unknown[key] = nil
+        callback(nil, node)
+        return
+      end
+    end
+    send()
+  end)
+end
 
 M.REPOSITORY_ID_QUERY = [[
 query($owner:String!,$name:String!){ repository(owner:$owner,name:$name){ id } }
@@ -1198,15 +1703,23 @@ function M.comment_post(subject_id, body, opts, callback)
     end)
     return
   end
-  M.graphql(M.COMMENT_MUTATION, { subject = subject_id, body = body }, opts, function(err, data)
+  post_send({
+    subject = subject_id,
+    body = body,
+    mutation = M.COMMENT_MUTATION,
+    variables = { subject = subject_id, body = body },
+    recent = { query = M.COMMENTS_RECENT_QUERY, connection = "comments" },
+    node_of = function(data)
+      local payload = type(data.addComment) == "table" and data.addComment or {}
+      local edge = type(payload.commentEdge) == "table" and payload.commentEdge or {}
+      return type(edge.node) == "table" and nonempty(edge.node.id) and edge.node or nil
+    end,
+  }, opts, function(err, node)
     if err then
       callback(err)
       return
     end
-    local payload = type(data.addComment) == "table" and data.addComment or {}
-    local edge = type(payload.commentEdge) == "table" and payload.commentEdge or {}
-    local node = type(edge.node) == "table" and edge.node or nil
-    if not node or not nonempty(node.id) then
+    if not node then
       callback("GitHub did not return the comment")
       return
     end
@@ -1217,7 +1730,7 @@ function M.comment_post(subject_id, body, opts, callback)
 end
 
 ---@class fathom.IssueRequest
----@field slug string owner/name
+---@field slug string owner/name, or host:owner/name off github.com
 ---@field repository_id string|nil the repository's node id; looked up when nil
 ---@field title string
 ---@field body string
@@ -1240,7 +1753,8 @@ function M.issue_create(request, opts, callback)
   if type(request) ~= "table" then
     return fail_soon("issue_create needs a request")
   end
-  local owner, name = slug_split(request.slug)
+  local owner, name, host = slug_split(request.slug)
+  opts = opts_for(opts, host)
   if not owner then
     return fail_soon(string.format("not a GitHub repository: %s", tostring(request.slug)))
   end
@@ -1252,20 +1766,27 @@ function M.issue_create(request, opts, callback)
   end
 
   local function create(repository_id)
-    local variables = { repo = repository_id, title = request.title, body = request.body }
-    M.graphql(M.ISSUE_MUTATION, variables, opts, function(err, data)
+    post_send({
+      subject = repository_id,
+      title = request.title,
+      body = request.body,
+      mutation = M.ISSUE_MUTATION,
+      variables = { repo = repository_id, title = request.title, body = request.body },
+      recent = { query = M.ISSUES_RECENT_QUERY, connection = "issues" },
+      node_of = function(data)
+        local payload = type(data.createIssue) == "table" and data.createIssue or {}
+        return type(payload.issue) == "table" and tonumber(payload.issue.number) and payload.issue or nil
+      end,
+    }, opts, function(err, issue)
       if err then
         callback(err)
         return
       end
-      local payload = type(data.createIssue) == "table" and data.createIssue or {}
-      local issue = type(payload.issue) == "table" and payload.issue or nil
-      local number = issue and tonumber(issue.number)
-      if not issue or not number then
+      if not issue then
         callback("GitHub did not return the issue")
         return
       end
-      callback(nil, { id = text(issue.id), number = number, url = text(issue.url) })
+      callback(nil, { id = text(issue.id), number = tonumber(issue.number), url = text(issue.url) })
     end)
   end
 

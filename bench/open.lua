@@ -148,8 +148,8 @@ local function bench_cached()
   local f = fixture()
   vim.env.PATH = f.dir .. "/bin:" .. saved_path
   -- A previous open left the worktree, the PR ref and the cache behind.
-  E.git(f.repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/remotes/origin/pr/7")
-  E.git(f.repo, "worktree", "add", "-q", f.dir .. "/repo-feature", "-b", "feature", "origin/pr/7")
+  E.git(f.repo, "fetch", "-q", "origin", "+refs/pull/7/head:refs/fathom/origin/pr/7")
+  E.git(f.repo, "worktree", "add", "-q", f.dir .. "/repo-feature", "-b", "feature", "refs/fathom/origin/pr/7")
   local slug = require("fathom.pr").slug_of(f.origin)
   local times = {}
   for _ = 1, RUNS_CACHED do

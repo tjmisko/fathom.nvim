@@ -25,7 +25,7 @@ local SUBCOMMANDS = {
     name = "exit",
     desc = "Finish the pull request review (:q and :wq in the last review window run this)",
     run = function(args)
-      require("fathom.pr").exit(args[1] == "write")
+      require("fathom.pr").exit(args[1] == "write", args[2] == "all")
     end,
   },
   {
@@ -51,7 +51,7 @@ local SUBCOMMANDS = {
   },
   {
     name = "move",
-    desc = "Put the draft picked with m on the finish screen on the cursor line (or :'<,'>Fathom move)",
+    desc = "Put the draft picked with <leader>m on the finish screen on the cursor line (or :'<,'>Fathom move)",
     run = function(_, command)
       local lines = command.range > 0 and { command.line1, command.line2 } or nil
       require("fathom.pr").draft_move(lines)
@@ -73,7 +73,7 @@ local SUBCOMMANDS = {
   },
   {
     name = "restore",
-    desc = "Bring back a draft deleted, or a review archived with x, in the review open now",
+    desc = "Bring back a draft deleted, or a review archived with <leader>x, in the review open now",
     run = function()
       require("fathom.pr").restore()
     end,

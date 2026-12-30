@@ -121,4 +121,18 @@ T["canvas"]["should paint into a buffer and leave it unmodifiable"] = function()
   vim.api.nvim_buf_delete(buf, { force = true })
 end
 
+T["text_wrap"] = MiniTest.new_set()
+
+T["text_wrap"]["should break a word too long for the line, by display width"] = function()
+  eq(frame.text_wrap("see abcdefghijkl end", 5), { "see", "abcde", "fghij", "kl", "end" })
+  -- Two cells each.
+  eq(frame.text_wrap("漢字漢字漢", 5), { "漢字", "漢字", "漢" })
+  eq(frame.text_wrap("漢字", 1), { "漢", "字" })
+end
+
+T["text_wrap"]["should take text with a NUL byte in it"] = function()
+  eq(frame.text_wrap("a\0b c", 10), { "ab c" })
+  eq(frame.text_width("a\0b"), 2)
+end
+
 return T
