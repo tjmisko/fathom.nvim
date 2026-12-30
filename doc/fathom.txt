@@ -231,9 +231,10 @@ heading, with the code it is about. fathom saves your edits as you make them.
                   submit is unfinished
     `<leader>?`     List these keys
 
-GitHub accepts an approval with no text. A comment or a request for changes
-needs a body or at least one comment. GitHub refuses an approval of your own
-pull request.
+You can send a review without writing anything. fathom then sends a sentence
+for your decision, such as "I am requesting changes.", and the header shows it
+before you send. GitHub gets an approval without text. GitHub refuses an
+approval of your own pull request.
 
 The default destination depends on where you started the review:
 
@@ -581,6 +582,9 @@ text: >markdown
 <
 `~` marks the old (left) side, and `start-end` is a range. A comment without a
 line is about the whole file. Outdated drafts are marked "(outdated)".
+
+When you send from the finish screen, an approval or a request for changes
+adds a first line that says so, for example "I approve these changes."
 
 ==============================================================================
 11. FILES                                                     *fathom-storage*

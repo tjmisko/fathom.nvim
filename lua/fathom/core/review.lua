@@ -543,6 +543,14 @@ end
 -- GitHub's review events, by decision.
 M.EVENTS = { comment = "COMMENT", changes = "REQUEST_CHANGES", approve = "APPROVE" }
 
+-- Each decision as a sentence: what a review with no text of its own says,
+-- so that a decision alone can always be sent.
+M.DECISION_TEXT = {
+  comment = "I have reviewed these changes and have no comments.",
+  changes = "I am requesting changes.",
+  approve = "I approve these changes.",
+}
+
 ---@class fathom.SubmitThread
 ---@field key string the draft id
 ---@field path string
@@ -717,17 +725,29 @@ function M.review_submit_plan(review, pr_diff, unpushed)
       end
     end
   end
-  local parts = {}
-  local body = vim.trim(review.body or "")
-  if body ~= "" then
-    table.insert(parts, body)
-  end
-  if #entries > 0 then
-    table.insert(parts, table.concat(entries, "\n"))
-  end
-  plan.body = table.concat(parts, "\n\n")
   plan.body_entries = table.concat(entries, "\n")
+  plan.body = M.review_submit_body(review, plan)
   return plan
+end
+
+---The body GitHub gets: the review's own and the entries of the drafts it
+---cannot place. With neither, the decision's sentence where GitHub refuses an
+---empty body: a request for changes, or a comment with nothing in it.
+---@param review fathom.Review
+---@param plan fathom.SubmitPlan its body is not read
+---@return string
+function M.review_submit_body(review, plan)
+  local parts = vim.tbl_filter(function(part)
+    return part ~= ""
+  end, { vim.trim(review.body or ""), plan.body_entries or "" })
+  if #parts > 0 then
+    return table.concat(parts, "\n\n")
+  end
+  local has_comments = #plan.threads + #plan.files + #plan.replies > 0
+  if review.decision == "changes" or (review.decision == "comment" and not has_comments) then
+    return M.DECISION_TEXT[review.decision]
+  end
+  return ""
 end
 
 ---Can the review be submitted? Not while a draft is outdated, a draft is

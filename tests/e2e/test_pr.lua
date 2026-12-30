@@ -1217,18 +1217,26 @@ T["finish"]["should approve with an empty body when there are no comments"] = fu
   expect_match(log_read("submit.log"), "-f body= ", true)
 end
 
-T["finish"]["should not request changes or comment without a body or comments"] = function()
+T["finish"]["should request changes with a sentence of its own when nothing is written"] = function()
   start()
   open_review()
   finish_screen()
-  child.type_keys("\\r", "\\<CR>")
-  expect_match(finish_text(), "Requesting changes needs a review body or a comment")
-  child.type_keys("\\c", "\\<CR>")
-  expect_match(finish_text(), "Commenting needs a review body or a comment")
-  vim.uv.sleep(200)
-  eq(child.lua_get(ON_FINISH), true)
-  eq(log_read("check.log"), "")
-  eq(log_read("submit.log"), "")
+  child.type_keys("\\r")
+  expect_match(finish_text(), 'Request changes on GitHub: "I am requesting changes."', true)
+  child.type_keys("\\<CR>")
+  E.wait_for(NO_SESSION, "the review to end")
+  expect_match(log_read("submit.log"), "event:REQUEST_CHANGES", true)
+  expect_match(log_read("submit.log"), "body=I am requesting changes.", true)
+end
+
+T["finish"]["should comment with a sentence of its own when nothing is written"] = function()
+  start()
+  open_review()
+  finish_screen()
+  child.type_keys("\\<CR>")
+  E.wait_for(NO_SESSION, "the review to end")
+  expect_match(log_read("submit.log"), "event:COMMENT", true)
+  expect_match(log_read("submit.log"), "body=I have reviewed these changes and have no comments.", true)
 end
 
 T["finish"]["should keep the screen and the comments when gh fails"] = function()

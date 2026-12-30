@@ -42,13 +42,12 @@ end
 ---@field pill string
 ---@field verb string
 ---@field done string
----@field needs string what the blocker says it needs
 
 ---@type fathom.FinishDecision[]
 M.DECISIONS = {
-  { id = "comment", key = "c", label = "Comment", pill = "FathomPillComment", verb = "comment on GitHub", done = "commented on GitHub", needs = "Commenting" },
-  { id = "changes", key = "r", label = "Request Changes", pill = "FathomPillChanges", verb = "request changes on GitHub", done = "requested changes on GitHub", needs = "Requesting changes" },
-  { id = "approve", key = "a", label = "Approve", pill = "FathomPillApprove", verb = "approve on GitHub", done = "approved on GitHub", needs = "Approving" },
+  { id = "comment", key = "c", label = "Comment", pill = "FathomPillComment", verb = "comment on GitHub", done = "commented on GitHub" },
+  { id = "changes", key = "r", label = "Request Changes", pill = "FathomPillChanges", verb = "request changes on GitHub", done = "requested changes on GitHub" },
+  { id = "approve", key = "a", label = "Approve", pill = "FathomPillApprove", verb = "approve on GitHub", done = "approved on GitHub" },
 }
 
 ---@class fathom.FinishDestination
@@ -306,15 +305,22 @@ function M.state_blocker(state)
       outdated == 1 and " blocks" or "s block"
     )
   end
+  return nil
+end
+
+---The sentence that stands in for a review with no text and no comments, as
+---the send line quotes it; nil when none is sent. GitHub takes an approval
+---without one.
+---@param state fathom.FinishState
+---@return string|nil
+local function state_stand_in(state)
   if state_has_content(state) then
     return nil
   end
-  if state.send.github and state.review.decision ~= "approve" then
-    return decision_of(state.review.decision).needs .. " needs a review body or a comment"
-  end
-  for _, destination in ipairs(destinations) do
-    if destination.id ~= "github" then
-      return "Nothing to send yet: write a review body or add comments"
+  local decision = decision_of(state.review.decision).id
+  for _, destination in ipairs(M.state_destinations(state)) do
+    if destination.id ~= "github" or decision ~= "approve" then
+      return core_review.DECISION_TEXT[decision]
     end
   end
   return nil
@@ -331,6 +337,10 @@ function M.state_sentence(state)
   local sentence = M.sentence(parts)
   if state.send.github and M.state_submit_interrupted(state) then
     sentence = sentence .. " (resumes the interrupted submit)"
+  end
+  local stand_in = state_stand_in(state)
+  if stand_in then
+    sentence = sentence .. ': "' .. stand_in .. '"'
   end
   local moved = M.state_body_count(state)
   if moved == 0 then
@@ -436,9 +446,7 @@ function M.state_submit_resumed(state)
       return nil
     end
   end
-  plan.body = table.concat(vim.tbl_filter(function(part)
-    return part ~= ""
-  end, { vim.trim(review.body or ""), saved.body_entries }), "\n\n")
+  plan.body = core_review.review_submit_body(review, plan)
   return plan
 end
 
@@ -1134,7 +1142,11 @@ local function status_line(state, canvas, frame_count, width)
     end
     return
   end
-  return canvas.line({ pad, { "<leader>⏎", "FathomKey" }, { "  " .. M.state_sentence(state), "FathomAction" } })
+  local key = "<leader>⏎"
+  local indent = frame.text_width(key) + 2
+  for index, text in ipairs(frame.text_wrap(M.state_sentence(state), width - indent)) do
+    canvas.line({ pad, { index == 1 and key .. "  " or frame.spaces(indent), "FathomKey" }, { text, "FathomAction" } })
+  end
 end
 
 ---@class fathom.FinishHeaderInfo
@@ -2199,7 +2211,7 @@ local function send(screen)
   if screen.unsaved then
     review_save(screen)
   end
-  local markdown = agent.agent_export(agent.review_on_disk(state.review, screen.session))
+  local markdown = agent.review_export(agent.review_on_disk(state.review, screen.session))
   screen.frame_count = 0
   timer_start(screen)
   draw(screen)

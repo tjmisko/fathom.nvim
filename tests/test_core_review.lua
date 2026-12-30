@@ -576,6 +576,23 @@ T["submit plan"]["should map decisions to GitHub's events"] = function()
   end
 end
 
+T["review_submit_body"] = MiniTest.new_set()
+
+T["review_submit_body"]["should stand in with the decision only where GitHub refuses an empty body"] = function()
+  local none = { threads = {}, files = {}, replies = {} }
+  local thread = { threads = { {} }, files = {}, replies = {} }
+  local function body(decision, plan, text)
+    return review.review_submit_body({ decision = decision, body = text or " " }, plan)
+  end
+  eq(body("comment", none), "I have reviewed these changes and have no comments.")
+  eq(body("comment", thread), "")
+  eq(body("changes", none), "I am requesting changes.")
+  eq(body("changes", thread), "I am requesting changes.")
+  eq(body("approve", none), "")
+  eq(body("changes", none, "Rename it."), "Rename it.")
+  eq(body("changes", vim.tbl_extend("force", none, { body_entries = "- `a:1` - x" })), "- `a:1` - x")
+end
+
 T["submit plan"]["should never send a line outside the diff inline, even when the diff is empty or not a diff"] = function()
   local r = pr_review()
   review.review_draft_add(r, { body = "x", anchor = line_anchor(2) })
