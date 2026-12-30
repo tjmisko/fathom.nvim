@@ -1,19 +1,18 @@
 # fathom.nvim
 
-Review GitHub pull requests and local changes in Neovim, then send your comments to a coding agent, to GitHub, or to the clipboard.
+Review GitHub pull requests and local changes in Neovim, and send comments, change requests, and questions to a coding agent, to GitHub, or to the clipboard.
 
 - Opens pull requests, the working tree, commits and branches in [codediff.nvim](https://github.com/esmuellert/codediff.nvim)'s side-by-side diff.
 - Works from the prompt editor (Ctrl+G) of Claude Code, Codex and pi, and writes the review into the prompt.
 - Shows GitHub's review threads in the diff. You can reply, comment, approve or request changes.
-- Lets you edit the code during a review of a pull request or the working tree.
+- Allows edits to the code during a review of a pull request or the working tree.
 - Saves your comments as drafts, so you can close a review and continue it later.
-- Does not override Vim's keys in the diff.
 
 ## Requirements
 
 - Neovim 0.10 or newer, and git
 - [codediff.nvim](https://github.com/esmuellert/codediff.nvim)
-- For pull requests: the [gh](https://cli.github.com/) CLI, logged in
+- For pull requests: [gh](https://cli.github.com/) CLI, logged in
 - Optional: [telescope.nvim](https://github.com/nvim-telescope/telescope.nvim), for the pull request picker
 
 ## Install
