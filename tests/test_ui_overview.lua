@@ -150,6 +150,122 @@ T["markdown"]["should collapse runs of blank lines and draw nothing for empty te
   eq(md("\n\n").lines, {})
 end
 
+T["tables"] = MiniTest.new_set()
+
+T["tables"]["should align columns under a ruled header"] = function()
+  eq(md("| PR | What |\n|---|---|\n| #353 | health |\n| #1 | x |").lines, {
+    "  PR    What",
+    "  ────  ──────",
+    "  #353  health",
+    "  #1    x",
+  })
+end
+
+T["tables"]["should wrap a long cell inside its column and keep short columns whole"] = function()
+  eq(md("| PR | What |\n|---|---|\n| #353 | one two three four five |\n| #1 | x |", 20).lines, {
+    "  PR    What",
+    "  ────  ──────────────",
+    "  #353  one two three",
+    "        four five",
+    "  #1    x",
+  })
+end
+
+T["tables"]["should follow the delimiter row's alignments"] = function()
+  eq(md("a | b | c\n:-- | :-: | --:\nleft | mid | 1\nx | y | 1000").lines, {
+    "  a      b      c",
+    "  ────  ───  ────",
+    "  left  mid     1",
+    "  x      y   1000",
+  })
+end
+
+T["tables"]["should split on every pipe but an escaped one"] = function()
+  eq(md("| a | b |\n|---|---|\n| `x \\| y` | \\d |").lines, { "  a        b", "  ───────  ──", "  `x | y`  \\d" })
+  eq(md("| a | b |\n|---|---|\n| `x | y` |").lines, { "  a   b", "  ──  ──", "  `x  y`" })
+end
+
+T["tables"]["should leave missing cells blank and drop extra ones"] = function()
+  eq(md("| a | b |\n|---|---|\n| 1 |\n| 1 | 2 | 3 |\n| | 2 |").lines, { "  a  b", "  ─  ─", "  1", "  1  2", "     2" })
+end
+
+T["tables"]["should measure wide characters by the cells they take"] = function()
+  eq(md("| a | b |\n|---|---|\n| 日本 | x |\n| y | z |").lines, { "  a     b", "  ────  ─", "  日本  x", "  y     z" })
+end
+
+T["tables"]["should list each row when there are too many columns for the width"] = function()
+  local source = "| Name | Result | Detail |\n|---|---|---|\n| alpha service | passed at once | one two three four |\n| beta service | | all is well here |"
+  eq(md(source, 24).lines, {
+    "  Name: alpha service",
+    "  Result: passed at once",
+    "  Detail: one two three",
+    "    four",
+    "",
+    "  Name: beta service",
+    "  Detail: all is well",
+    "    here",
+  })
+end
+
+T["tables"]["should never draw past the width, nor lose a word"] = function()
+  local source = "| Name | Result | Detail |\n|---|:-:|--:|\n| alpha日本語 | passed at once | one two three four five six |"
+  for width = 10, 80 do
+    local canvas = md(source, width)
+    eq(width_max(canvas) <= width + 2, true)
+    local text = text_of(canvas):gsub("%s", "")
+    expect_match(text, "six")
+  end
+end
+
+T["tables"]["should hand each cell to the inline parser where it was drawn"] = function()
+  local canvas = md("| a | b |\n|---|---|\n| `日` | one two three four |\n\nafter `x`", 20)
+  local snippet = canvas.snippets[1]
+  eq(snippet.code, { "`日`", "one two three", "four", "after `x`" })
+  for index, row in ipairs(snippet.rows) do
+    eq(canvas.lines[row.row + 1]:sub(row.col + 1, row.limit), snippet.code[index])
+  end
+end
+
+T["tables"]["should place the inline text of a listed row too"] = function()
+  local canvas = md("| Name | Result | |\n|---|---|---|\n| alpha `service` | passed at once | no header for this one |", 20)
+  local snippet = canvas.snippets[1]
+  eq(#snippet.rows, #snippet.code)
+  for index, row in ipairs(snippet.rows) do
+    eq(canvas.lines[row.row + 1]:sub(row.col + 1, row.limit), snippet.code[index])
+  end
+end
+
+T["tables"]["should stand apart from a paragraph above and end at the next block"] = function()
+  eq(md("text\n| a |\n|---|\n| 1 |\n- item").lines, { "  text", "", "  a", "  ─", "  1", "  • item" })
+  eq(md("| a |\n|---|\n| 1 |\n</details>").lines, { "  a", "  ─", "  1", "  </details>" })
+  eq(md("| a |\n|---|\n| 1 |\n\nafter").lines, { "  a", "  ─", "  1", "", "  after" })
+end
+
+T["tables"]["should keep pipes without a matching delimiter row a paragraph"] = function()
+  eq(md("a | b\nc | d").lines, { "  a | b c | d" })
+  eq(md("| a | b |\n|---|").lines, { "  | a | b | |---|" })
+  eq(md("a\n---").lines, { "  a ---" })
+end
+
+T["tables"]["should leave a table in fenced code as it is"] = function()
+  eq(md("```\n| a |\n|---|\n```").lines, { "  ▎ | a |", "  ▎ |---|" })
+end
+
+T["tables"]["should draw a table with only a header"] = function()
+  eq(md("| a | b |\n|---|---|").lines, { "  a  b", "  ─  ─" })
+  eq(md("| alpha alpha alpha | beta beta beta |\n|---|---|", 20).lines, { "  alpha al…:", "  beta bet…:" })
+end
+
+T["tables"]["should use the whole box in the overview while text stays narrower"] = function()
+  local long = vim.trim(string.rep("word ", 60))
+  local view_table = view()
+  view_table.snapshot = vim.tbl_extend("force", view_table.snapshot, { body = long .. "\n\n| a | b |\n|---|---|\n| 1 | " .. long .. " |" })
+  local canvas = overview.render_body(view_table, 130, 0)
+  local rule = canvas.lines[row_of(canvas, "─  ─") + 1]
+  eq(frame.text_width(rule), 128)
+  eq(frame.text_width(canvas.lines[3]) <= 2 + overview.TEXT_WIDTH, true)
+end
+
 T["header"] = MiniTest.new_set()
 
 T["header"]["should show number, title, state, author, branches, commit and diffstat"] = function()
@@ -581,6 +697,16 @@ end
 
 T["hostile markdown"]["should not open a fence with code in a line that starts with three backticks"] = function()
   eq(md("```x``` is code\n\n- after").lines, { "  ```x``` is code", "", "  • after" })
+end
+
+T["hostile markdown"]["should draw huge and malformed tables at once"] = function()
+  local started = vim.uv.hrtime()
+  local columns = 3000
+  md(string.rep("| a ", columns) .. "|\n" .. string.rep("|-", columns) .. "|\n" .. string.rep("| 1 |\n", 3000))
+  md("| a | b |\n|---|---|\n| " .. string.rep("\\", 30000) .. " | " .. string.rep(" ", 30000) .. "x |")
+  md("| a | b |\n|" .. string.rep("-", 30000) .. "x|---|")
+  md(string.rep("| a | b |\n", 5000))
+  eq((vim.uv.hrtime() - started) / 1e9 < 5, true)
 end
 
 T["hostile markdown"]["should leave out NUL bytes"] = function()
