@@ -11,6 +11,7 @@ local M = {}
 
 local frame = require("fathom.ui.frame")
 local github = require("fathom.github")
+local markdown_table = require("fathom.ui.markdown_table")
 
 M.WIDTH = 130
 M.TEXT_WIDTH = 96
@@ -225,14 +226,16 @@ end
 
 ---Append markdown to a canvas, lightly: headings lose their #s and turn
 ---bold, bullets become dots, fenced code is indented behind a bar and never
----wrapped, quotes get a bar; paragraphs are joined and wrapped at `width`.
+---wrapped, quotes get a bar, tables get aligned columns
+---(ui.markdown_table); paragraphs are joined and wrapped at `width`.
 ---Text rows are handed to the markdown_inline treesitter parser (inline
 ---code, emphasis) through the canvas's snippets.
 ---@param canvas fathom.Canvas
 ---@param text string
 ---@param indent integer columns before the text
 ---@param width integer columns for the text
-function M.markdown_render(canvas, text, indent, width)
+---@param table_width integer|nil columns for a table; `width` when nil
+function M.markdown_render(canvas, text, indent, width, table_width)
   local lead = frame.spaces(indent)
   local inline = { rows = {}, code = {}, lang = "markdown_inline" }
   local emitted, last_blank = false, false
@@ -281,9 +284,10 @@ function M.markdown_render(canvas, text, indent, width)
 
   ---@type string|nil the backticks or tildes that opened the fence we are in
   local fence_open = nil
-  local source = (text or ""):gsub("\r\n", "\n"):gsub("%z", "")
-  for _, raw in ipairs(vim.split(source, "\n", { plain = true })) do
-    local line = raw:gsub("\t", "  ")
+  local table_last = 0 -- the last line of the table drawn last
+  local source = (text or ""):gsub("\r\n", "\n"):gsub("%z", ""):gsub("\t", "  ")
+  local lines = vim.split(source, "\n", { plain = true })
+  for index, line in ipairs(lines) do
     local level, heading = line:match("^%s*(#+)%s+(.*)$")
     local bullet_space, bullet = line:match("^(%s*)[-*+]%s+(.*)$")
     local number_space, number, numbered = line:match("^(%s*)(%d+)[.)]%s+(.*)$")
@@ -294,7 +298,9 @@ function M.markdown_render(canvas, text, indent, width)
     elseif fence_info:find("`", 1, true) then
       fence = nil -- code in a line, not a fence
     end
-    if fence and not fence_open then
+    if index <= table_last then
+      -- Drawn with its table.
+    elseif fence and not fence_open then
       flush()
       fence_open = fence
     elseif fence and fence:sub(1, 1) == fence_open:sub(1, 1) and #fence >= #fence_open and vim.trim(fence_info) == "" then
@@ -323,7 +329,16 @@ function M.markdown_render(canvas, text, indent, width)
         text_row("│ ", "FathomFaint", wrapped)
       end
     else
-      table.insert(paragraph, vim.trim(line))
+      local parsed = markdown_table.parse(lines, index)
+      if parsed then
+        flush()
+        blank()
+        markdown_table.render(canvas, parsed, indent, table_width or width, inline)
+        table_last = parsed.last
+        emitted, last_blank = true, false
+      else
+        table.insert(paragraph, vim.trim(line))
+      end
     end
   end
   flush()
@@ -539,6 +554,7 @@ function M.render_body(view, width, frame_count)
   canvas.items = {}
   local snapshot = view.snapshot or {}
   local text_width = math.max(20, math.min(width - PAD * 2, M.TEXT_WIDTH))
+  local table_width = math.max(text_width, width - PAD * 2)
   local box = PAD * 2 + text_width
   local indent = { frame.spaces(PAD), nil }
   local viewer = snapshot.viewer and snapshot.viewer ~= "" and snapshot.viewer or "you"
@@ -557,7 +573,7 @@ function M.render_body(view, width, frame_count)
   elseif vim.trim(snapshot.body or "") == "" then
     canvas.line({ indent, { "No description.", "FathomFaint" } })
   else
-    M.markdown_render(canvas, snapshot.body, PAD, text_width)
+    M.markdown_render(canvas, snapshot.body, PAD, text_width, table_width)
   end
 
   for _, entry in ipairs(M.entries(view)) do
@@ -611,7 +627,7 @@ function M.render_body(view, width, frame_count)
       end
     elseif type(body) == "string" and vim.trim(body) ~= "" then
       canvas.line()
-      M.markdown_render(canvas, body, PAD, text_width)
+      M.markdown_render(canvas, body, PAD, text_width, table_width)
     end
   end
 

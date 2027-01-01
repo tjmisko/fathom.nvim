@@ -120,6 +120,10 @@ diff. The header shows the title, state, author, base and head, commit,
 diffstat, checks, review state, open threads and the age of the cache. Below
 it are the description and every comment, review and push, oldest first.
 
+Markdown tables are drawn in columns, here and in threads. Long cells wrap
+inside their column. If a table has too many columns for the window, each row
+becomes a list of `header: value` lines.
+
     Key       Does ~
     `]]` `[[`     Next, previous entry
     `c`         Write a PR comment. It posts at once and shows as
